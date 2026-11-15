@@ -36,7 +36,7 @@ No manual setup or terminal commands required — just run **`uphold-setup.exe`*
 
 | | Feature | Description |
 | :---: | :--- | :--- |
-| ⚡ | **Native Rust Core** | Built with `eframe`/`egui`, `rodio`, `symphonia`, and bundled SQLite — no Electron or WebView, under 30 MB idle RAM |
+| ⚡ | **Native Rust Core** | Built with `eframe`/`egui`, `rodio`, `symphonia`, and bundled SQLite — no Electron or WebView, under 70 MB idle RAM |
 | 🎧 | **Local & Streaming Playback** | Plays `.mp3`, `.flac`, `.wav`, `.ogg`, and `.m4a` locally, with chunked streaming and a pure-Rust HTTP fallback |
 | 🎤 | **Synced Karaoke Lyrics** | Real-time LRC lyrics with active-line glow and click-to-seek |
 | 🔁 | **Playlist Transfer & Preload** | Import from Spotify, Apple Music, YouTube Music, `.csv`, `.m3u`, `.m3u8`, and `.json`, export portable files, and preload playlists offline |
