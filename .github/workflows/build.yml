@@ -12,19 +12,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
       - name: Build Desktop & Uninstaller
-        run: cargo build --release --target x86_64-pc-windows-msvc --bin uphold --bin uphold-uninstall
+        run: cargo build --release --bin uphold --bin uphold-uninstall
       - name: Build Setup Installer
-        run: cargo build --release --target x86_64-pc-windows-msvc --bin uphold-setup
+        run: cargo build --release --bin uphold-setup
       - uses: actions/upload-artifact@v4
         with:
           name: uphold-windows-x86_64
           path: |
-            target/x86_64-pc-windows-msvc/release/uphold.exe
-            target/x86_64-pc-windows-msvc/release/uphold-setup.exe
-            target/x86_64-pc-windows-msvc/release/uphold-uninstall.exe
+            target/release/uphold.exe
+            target/release/uphold-setup.exe
+            target/release/uphold-uninstall.exe
 
   linux:
     runs-on: ubuntu-latest
