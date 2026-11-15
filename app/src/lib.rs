@@ -5,7 +5,10 @@ use std::path::PathBuf;
 #[cfg(target_os = "android")]
 use std::sync::{Mutex, OnceLock};
 #[cfg(target_os = "android")]
-use uphold_core::media_bridge::{push_media_command, set_media_metadata_callback, MediaCommand};
+use uphold_core::media_bridge::{
+    push_media_command, push_picked_playlist_file, set_android_clipboard_callback,
+    set_android_file_picker_callback, set_media_metadata_callback, MediaCommand,
+};
 #[cfg(target_os = "android")]
 use uphold_ui::UpholdApp;
 #[cfg(target_os = "android")]
@@ -110,31 +113,7 @@ fn init_android_services(app: &android_activity::AndroidApp) {
                 .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
                 .i()?;
 
-            // needed on Android 13+ for local audio
-            let perm_name = if sdk_int >= 33 {
-                "android.permission.READ_MEDIA_AUDIO"
-            } else {
-                "android.permission.READ_EXTERNAL_STORAGE"
-            };
-            let jperm = env.new_string(perm_name)?;
-            let granted = env
-                .call_method(
-                    &activity,
-                    "checkSelfPermission",
-                    "(Ljava/lang/String;)I",
-                    &[jni::objects::JValue::Object(&jperm)],
-                )?
-                .i()?;
-            if granted != 0 {
-                let str_cls = env.find_class("java/lang/String")?;
-                let perms = env.new_object_array(1, str_cls, &jperm)?;
-                let _ = env.call_method(
-                    &activity,
-                    "requestPermissions",
-                    "([Ljava/lang/String;I)V",
-                    &[jni::objects::JValue::Object(&perms), jni::objects::JValue::Int(101)],
-                )?;
-            }
+            let _ = sdk_int;
             Ok(())
         })();
 
@@ -153,6 +132,8 @@ fn init_android_services(app: &android_activity::AndroidApp) {
                     });
                 }
                 set_media_metadata_callback(send_metadata_to_android);
+                set_android_file_picker_callback(open_android_file_picker);
+                set_android_clipboard_callback(read_android_clipboard_jni);
             }
         }
         std::mem::forget(activity);
@@ -250,5 +231,72 @@ fn stop_android_services() {
     })();
     if result.is_err() && env.exception_check().unwrap_or(false) {
         let _ = env.exception_clear();
+    }
+}
+
+#[cfg(target_os = "android")]
+fn open_android_file_picker() {
+    let Some(slot) = ANDROID_BRIDGE.get() else {
+        return;
+    };
+    let Ok(guard) = slot.lock() else {
+        return;
+    };
+    let Some(bridge) = guard.as_ref() else {
+        return;
+    };
+    let Ok(mut env) = bridge.vm.attach_current_thread() else {
+        return;
+    };
+    let res = env.call_method(
+        bridge.activity.as_obj(),
+        "openPlaylistFilePicker",
+        "()V",
+        &[],
+    );
+    if res.is_err() && env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+}
+
+#[cfg(target_os = "android")]
+fn read_android_clipboard_jni() -> Option<String> {
+    let slot = ANDROID_BRIDGE.get()?;
+    let guard = slot.lock().ok()?;
+    let bridge = guard.as_ref()?;
+    let mut env = bridge.vm.attach_current_thread().ok()?;
+    let val = env
+        .call_method(
+            bridge.activity.as_obj(),
+            "readClipboardText",
+            "()Ljava/lang/String;",
+            &[],
+        )
+        .ok()?;
+    let obj = val.l().ok()?;
+    if obj.is_null() {
+        return None;
+    }
+    let jstr = jni::objects::JString::from(obj);
+    let rust_str: String = env.get_string(&jstr).ok()?.into();
+    if rust_str.trim().is_empty() {
+        None
+    } else {
+        Some(rust_str)
+    }
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_uphold_music_UpholdActivity_onPlaylistFilePicked(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    path: jni::objects::JString,
+) {
+    if let Ok(rust_path) = env.get_string(&path) {
+        let p: String = rust_path.into();
+        if !p.is_empty() {
+            push_picked_playlist_file(p);
+        }
     }
 }

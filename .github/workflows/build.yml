@@ -3,7 +3,17 @@ name: Build UPHOLD
 on:
   push:
     branches: [main, master]
+    paths-ignore:
+      - 'website/**'
+      - 'README.md'
+      - 'assets/banner.png'
+      - 'docs/**'
   pull_request:
+    paths-ignore:
+      - 'website/**'
+      - 'README.md'
+      - 'assets/banner.png'
+      - 'docs/**'
   workflow_dispatch:
 
 jobs:

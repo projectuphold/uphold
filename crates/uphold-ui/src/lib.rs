@@ -1542,6 +1542,10 @@ impl eframe::App for UpholdApp {
                                 views::playlists::PlaylistViewAction::Open(pid) => {
                                     self.selected_playlist_id = Some(pid);
                                 }
+                                views::playlists::PlaylistViewAction::ImportPlaylist => {
+                                    self.selected_playlist_id = None;
+                                    self.current_view = NavView::PlaylistTransfer;
+                                }
                                 views::playlists::PlaylistViewAction::Back => {
                                     self.selected_playlist_id = None;
                                 }

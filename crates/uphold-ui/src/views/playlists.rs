@@ -8,6 +8,7 @@ use uphold_core::models::{Playlist, Track};
 pub enum PlaylistViewAction {
     None,
     Open(String),
+    ImportPlaylist,
     Back,
     Create(String),
     Rename(String, String),
@@ -231,7 +232,28 @@ pub fn render_playlists_view(
 
             ui.add_space(18.0);
 
+            let avail_w = (ui.available_width() - pad_x * 2.0).max(200.0);
+            let cols = if is_mobile {
+                2usize
+            } else {
+                ((avail_w / 205.0).floor() as usize).clamp(2, 5)
+            };
+            let gap = if is_mobile { 14.0 } else { 20.0 };
+            let card_w = ((avail_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(120.0);
+            let cover_sz = card_w - 20.0;
+            let card_h = cover_sz + 64.0;
+
             if playlists.is_empty() {
+                if is_mobile {
+                    ui.horizontal(|ui| {
+                        ui.add_space(pad_x);
+                        if render_import_playlist_card(ui, palette, card_w, card_h, cover_sz) {
+                            action = PlaylistViewAction::ImportPlaylist;
+                        }
+                    });
+                    ui.add_space(120.0);
+                    return;
+                }
                 ui.horizontal(|ui| {
                     ui.add_space(pad_x);
                     ui.label(
@@ -243,17 +265,6 @@ pub fn render_playlists_view(
                 ui.add_space(100.0);
                 return;
             }
-
-            let avail_w = (ui.available_width() - pad_x * 2.0).max(200.0);
-            let cols = if is_mobile {
-                2usize
-            } else {
-                ((avail_w / 205.0).floor() as usize).clamp(2, 5)
-            };
-            let gap = if is_mobile { 14.0 } else { 20.0 };
-            let card_w = ((avail_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(120.0);
-            let cover_sz = card_w - 20.0;
-            let card_h = cover_sz + 64.0;
 
             let mut active_press_id = ui.ctx().data_mut(|d| d.get_temp::<Option<String>>(press_id_key).flatten());
             let mut press_start = ui.ctx().data_mut(|d| d.get_temp::<f64>(press_start_key).unwrap_or(0.0));
@@ -444,6 +455,22 @@ pub fn render_playlists_view(
                             FontId::proportional(11.5),
                             palette.text_secondary,
                         );
+                    }
+                    if is_mobile && row.len() < cols && playlists.last().map(|p| p.id.as_str()) == row.last().map(|p| p.id.as_str()) {
+                        ui.add_space(gap);
+                        if render_import_playlist_card(ui, palette, card_w, card_h, cover_sz) {
+                            action = PlaylistViewAction::ImportPlaylist;
+                        }
+                    }
+                });
+                ui.add_space(gap);
+            }
+
+            if is_mobile && playlists.len() % cols == 0 {
+                ui.horizontal(|ui| {
+                    ui.add_space(pad_x);
+                    if render_import_playlist_card(ui, palette, card_w, card_h, cover_sz) {
+                        action = PlaylistViewAction::ImportPlaylist;
                     }
                 });
                 ui.add_space(gap);
@@ -885,4 +912,81 @@ pub fn playlist_icon_for(pl: &Playlist) -> Icon {
     } else {
         Icon::Disc
     }
+}
+
+fn render_import_playlist_card(
+    ui: &mut Ui,
+    palette: &ThemePalette,
+    card_w: f32,
+    card_h: f32,
+    cover_sz: f32,
+) -> bool {
+    let (card_rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+    let hovered = resp.hovered();
+    let press_t = ui.ctx().animate_bool_with_time(
+        ui.id().with("pl_import_card_prs"),
+        resp.is_pointer_button_down_on(),
+        0.10,
+    );
+    let draw_rect = card_rect.shrink(press_t * 3.0);
+    let bg = if hovered { palette.bg_hover } else { palette.bg_card };
+    let p = ui.painter();
+    widgets::glass_surface(
+        p,
+        draw_rect,
+        if palette.is_liquid { 18.0 } else { 14.0 },
+        hovered,
+        palette.is_liquid,
+        bg,
+        Color32::TRANSPARENT,
+    );
+    if !palette.is_liquid {
+        p.rect_stroke(
+            draw_rect,
+            14.0,
+            egui::Stroke::new(1.0_f32, Color32::from_white_alpha(if hovered { 34 } else { 14 })),
+        );
+    }
+
+    let art_rect = Rect::from_min_size(
+        Pos2::new(draw_rect.min.x + 10.0, draw_rect.min.y + 10.0),
+        Vec2::splat((cover_sz - press_t * 6.0).max(60.0)),
+    );
+    p.rect_filled(art_rect, 10.0, widgets::with_alpha(palette.accent, 22));
+    p.rect_stroke(art_rect, 10.0, egui::Stroke::new(1.0_f32, widgets::with_alpha(palette.accent, 75)));
+    widgets::paint_icon(
+        p,
+        Rect::from_center_size(art_rect.center(), Vec2::splat((cover_sz * 0.34).clamp(24.0, 44.0))),
+        Icon::Plus,
+        palette.accent,
+    );
+
+    let text_w = (card_w - 24.0).max(60.0);
+    widgets::text_fit(
+        p,
+        Pos2::new(card_rect.min.x + 12.0, art_rect.max.y + 16.0),
+        text_w,
+        "Import Playlist",
+        FontId::new(13.5, widgets::bold()),
+        palette.text_primary,
+    );
+    widgets::text_fit(
+        p,
+        Pos2::new(card_rect.min.x + 12.0, art_rect.max.y + 36.0),
+        text_w,
+        "Link or file",
+        FontId::proportional(11.5),
+        palette.text_secondary,
+    );
+
+    let clicked = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+    widgets::click_ripple(
+        ui,
+        ui.id().with("pl_import_card_rip"),
+        draw_rect.center(),
+        18.0,
+        palette.accent,
+        clicked,
+    );
+    clicked
 }

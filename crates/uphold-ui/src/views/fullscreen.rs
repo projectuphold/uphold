@@ -658,13 +658,13 @@ pub fn render_fullscreen_view(
     }
 
     let dock_w = (screen_rect.width() - 80.0).clamp(480.0, 760.0);
-    let dock_h = 76.0;
+    let dock_h = 92.0;
     let dock_rect = Rect::from_center_size(
-        pos2(screen_rect.center().x, screen_rect.max.y - 54.0),
+        pos2(screen_rect.center().x, screen_rect.max.y - 60.0),
         vec2(dock_w, dock_h),
     );
 
-    let seek_y = dock_rect.min.y + 16.0;
+    let seek_y = dock_rect.min.y + 14.0;
     let seek_w = dock_w - 150.0;
     let seek_rect = Rect::from_center_size(pos2(dock_rect.center().x, seek_y), vec2(seek_w, 18.0));
 
@@ -676,7 +676,7 @@ pub fn render_fullscreen_view(
         audio.seek(f as f64 * dur);
     }
 
-    let ctrl_y = dock_rect.min.y + 45.0;
+    let ctrl_y = dock_rect.min.y + 56.0;
     let cx = dock_rect.center().x;
 
     if toggle_icon_at(ui, pos2(cx - 96.0, ctrl_y), 32.0, Icon::Shuffle, audio.is_shuffle(), fg_primary, fg_dim, is_light_bg, "fs_dock_shuffle").clicked() {
@@ -811,6 +811,7 @@ fn render_mobile_fullscreen(
     let pad_x = 26.0;
     let content_w = (screen_rect.width() - pad_x * 2.0).max(220.0);
 
+    // Top-right close button for explicit tap exit
     let close_c = pos2(screen_rect.max.x - 28.0, screen_rect.min.y + 36.0);
     let close_resp = ui.interact(Rect::from_center_size(close_c, vec2(36.0, 36.0)), ui.id().with("mob_fs_close"), Sense::click());
     let c_fb = widgets::button_feedback(ui, &close_resp, close_c, 22.0, fg_primary);
@@ -830,6 +831,7 @@ fn render_mobile_fullscreen(
     let stage_top = screen_rect.min.y + 52.0;
 
     if *mode == FullscreenMode::Lyrics && !lyrics.lines.is_empty() {
+        // Compact header row: small art + title/artist + heart
         let hdr_rect = Rect::from_min_size(pos2(screen_rect.min.x + pad_x, stage_top), vec2(content_w, 60.0));
         let mini_art = Rect::from_min_size(hdr_rect.min, vec2(56.0, 56.0));
         painter.rect_filled(mini_art.translate(vec2(0.0, 3.0)), 10.0, Color32::from_black_alpha(70));
@@ -861,6 +863,7 @@ fn render_mobile_fullscreen(
             }
         }
 
+        // Full-height Apple Music style Lyrics Stage
         let lyrics_top = hdr_rect.max.y + 18.0;
         let lyrics_h = (dock_top - lyrics_top - 12.0).max(160.0);
         let lyrics_rect = Rect::from_min_size(pos2(screen_rect.min.x + pad_x, lyrics_top), vec2(content_w, lyrics_h));
@@ -994,6 +997,7 @@ fn render_mobile_fullscreen(
             }
         }
     } else {
+        // Now Playing Artwork view (Apple Music style)
         let avail_h = (dock_top - stage_top - 96.0).max(160.0);
         let art_sz = content_w.min(avail_h).clamp(180.0, 310.0);
         let art_rect = Rect::from_center_size(
@@ -1036,6 +1040,7 @@ fn render_mobile_fullscreen(
         }
     }
 
+    // Unified bottom player dock
     let seek_rect = Rect::from_min_size(pos2(screen_rect.min.x + pad_x, dock_top), vec2(content_w, 28.0));
     let mut seek_ui = ui.new_child(egui::UiBuilder::new().max_rect(seek_rect));
     if let Some(f) = widgets::seek_bar(&mut seek_ui, content_w, (pos / dur) as f32, Color32::from_white_alpha(230), track_rail) {
@@ -1059,6 +1064,7 @@ fn render_mobile_fullscreen(
         *on_prev_next = Some(true);
     }
 
+    // Volume slider row
     let vol_y = ctrl_y + 50.0;
     let vol_w = (content_w - 64.0).max(140.0);
     let vol_rect = Rect::from_center_size(pos2(cx, vol_y), vec2(vol_w, 22.0));
@@ -1073,6 +1079,7 @@ fn render_mobile_fullscreen(
     }
     widgets::paint_icon(&painter, Rect::from_center_size(pos2(vol_rect.max.x + 20.0, vol_y), vec2(15.0, 15.0)), Icon::Volume, fg_dim);
 
+    // Bottom utility row: Lyrics toggle | Shuffle | Repeat (generous 48x48 hit targets)
     let util_y = vol_y + 44.0;
     let lyr_c = pos2(cx - 104.0, util_y);
     let has_lyrics = !lyrics.lines.is_empty();
