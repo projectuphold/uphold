@@ -1,0 +1,3 @@
+ErrorDocument 404 /404.html
+RewriteEngine On
+RewriteRule ^(robots\.txt|sitemap\.xml|downloads\.js|landing\.js|_redirects)$ - [R=404,L]

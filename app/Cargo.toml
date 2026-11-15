@@ -1,0 +1,81 @@
+[package]
+name = "uphold-app"
+version = "1.0.0"
+edition = "2021"
+
+[lib]
+name = "uphold_app"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "uphold"
+path = "src/main.rs"
+
+[[bin]]
+name = "uphold-setup"
+path = "src/bin/uphold-setup.rs"
+
+[[bin]]
+name = "uphold-uninstall"
+path = "src/bin/uphold-uninstall.rs"
+
+[dependencies]
+uphold-core = { path = "../crates/uphold-core" }
+uphold-audio = { path = "../crates/uphold-audio" }
+uphold-db = { path = "../crates/uphold-db" }
+uphold-transfer = { path = "../crates/uphold-transfer" }
+uphold-ytdlp = { path = "../crates/uphold-ytdlp" }
+uphold-metadata = { path = "../crates/uphold-metadata" }
+uphold-ui = { path = "../crates/uphold-ui" }
+eframe = { workspace = true }
+rodio = { workspace = true }
+log = { workspace = true }
+image = { workspace = true }
+ureq = { workspace = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.29", features = ["android-native-activity"] }
+android-activity = "0.6"
+winit = "0.30"
+jni = "0.21"
+
+[package.metadata.android]
+package = "com.uphold.music"
+apk_name = "uphold"
+resources = "res"
+build_targets = ["aarch64-linux-android", "x86_64-linux-android"]
+
+[package.metadata.android.application]
+label = "UPHOLD"
+icon = "@mipmap/ic_launcher"
+
+[package.metadata.android.sdk]
+min_sdk_version = 24
+target_sdk_version = 37
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.READ_MEDIA_AUDIO"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.READ_EXTERNAL_STORAGE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.WAKE_LOCK"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.FOREGROUND_SERVICE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.POST_NOTIFICATIONS"
+
+[[package.metadata.android.application.service]]
+name = "com.uphold.music.UpholdMediaService"
+exported = false
+foreground_service_type = "mediaPlayback"

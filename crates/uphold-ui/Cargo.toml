@@ -1,0 +1,28 @@
+[package]
+name = "uphold-ui"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+uphold-core = { path = "../uphold-core" }
+uphold-audio = { path = "../uphold-audio" }
+uphold-db = { path = "../uphold-db" }
+uphold-transfer = { path = "../uphold-transfer" }
+uphold-ytdlp = { path = "../uphold-ytdlp" }
+uphold-metadata = { path = "../uphold-metadata" }
+eframe = { workspace = true }
+egui = { workspace = true }
+image = { workspace = true }
+log = { workspace = true }
+chrono = { workspace = true }
+parking_lot = { workspace = true }
+ureq = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+raw-window-handle = "0.6"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+souvlaki = "0.8"
+tray-icon = "0.19"
+discord-rich-presence = "0.2"
+rfd = "0.15"

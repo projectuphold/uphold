@@ -1,0 +1,104 @@
+name: Build UPHOLD
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build Desktop & Uninstaller
+        run: cargo build --release --target x86_64-pc-windows-msvc --bin uphold --bin uphold-uninstall
+      - name: Build Setup Installer
+        run: cargo build --release --target x86_64-pc-windows-msvc --bin uphold-setup
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uphold-windows-x86_64
+          path: |
+            target/x86_64-pc-windows-msvc/release/uphold.exe
+            target/x86_64-pc-windows-msvc/release/uphold-setup.exe
+            target/x86_64-pc-windows-msvc/release/uphold-uninstall.exe
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libayatana-appindicator3-dev fuse libfuse2
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Linux binary
+        run: cargo build --release --bin uphold
+      - name: Package AppImage
+        run: |
+          mkdir -p AppDir/usr/bin AppDir/usr/share/icons/hicolor/256x256/apps
+          cp target/release/uphold AppDir/usr/bin/uphold
+          chmod +x AppDir/usr/bin/uphold
+          cp assets/brand/uphold-logo.png AppDir/uphold.png
+          cp assets/brand/uphold-logo.png AppDir/usr/share/icons/hicolor/256x256/apps/uphold.png
+          cat << 'EOF' > AppDir/uphold.desktop
+          [Desktop Entry]
+          Name=UPHOLD
+          Exec=uphold
+          Icon=uphold
+          Type=Application
+          Categories=AudioVideo;Audio;Player;
+          EOF
+          cat << 'EOF' > AppDir/AppRun
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/uphold" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir UPHOLD-x86_64.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uphold-linux-AppImage
+          path: UPHOLD-x86_64.AppImage
+
+  macos:
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build macOS binary
+        run: cargo build --release --target ${{ matrix.target }} --bin uphold
+      - name: Package .app & .dmg
+        run: |
+          mkdir -p UPHOLD.app/Contents/MacOS UPHOLD.app/Contents/Resources
+          cp target/${{ matrix.target }}/release/uphold UPHOLD.app/Contents/MacOS/uphold
+          chmod +x UPHOLD.app/Contents/MacOS/uphold
+          cat << 'EOF' > UPHOLD.app/Contents/Info.plist
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>UPHOLD</string>
+            <key>CFBundleDisplayName</key><string>UPHOLD</string>
+            <key>CFBundleIdentifier</key><string>com.uphold.music</string>
+            <key>CFBundleVersion</key><string>1.0.0</string>
+            <key>CFBundleExecutable</key><string>uphold</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+          </dict>
+          </plist>
+          EOF
+          hdiutil create -volname "UPHOLD" -srcfolder UPHOLD.app -ov -format UDZO UPHOLD-${{ matrix.target }}.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uphold-macos-${{ matrix.target }}
+          path: UPHOLD-${{ matrix.target }}.dmg

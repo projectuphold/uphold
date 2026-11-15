@@ -1,0 +1,164 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (UPHOLD / vaultdroplol)
+// ===============================================================
+//
+// Collection: users/{userId}
+//   - displayName: string (optional, <= 100 chars)
+//   - email: string (optional, valid email, <= 254 chars)
+//   - username: string (optional, 3..32 chars, ^[a-zA-Z0-9._-]+$)
+//   - updatedAt: timestamp | ISO-8601 string (required)
+//
+// Collection: usernames/{usernameLower}
+//   - uid: string (required, immutable, == request.auth.uid)
+//   - username: string (required, immutable, 3..32 chars)
+//   - usernameLower: string (required, immutable, == doc ID, ^[a-z0-9._-]{3,32}$)
+//   - createdAt: timestamp | ISO-8601 string (required, immutable)
+//
+// Subcollection: users/{userId}/songs/{songId}
+//   - id: string (required, immutable, 1..128 chars)
+//   - title: string (required, 1..300 chars)
+//   - artist: string (optional, <= 300 chars)
+//   - album: string (optional, <= 300 chars)
+//   - duration: number (optional, 0..100000000)
+//   - liked: bool (required)
+//   - updatedAt: timestamp | ISO-8601 string (required)
+//
+// Subcollection: users/{userId}/playlists/{playlistId}
+//   - id: string (required, immutable, 1..128 chars)
+//   - title: string (required, 1..200 chars)
+//   - description: string (optional, <= 2000 chars)
+//   - tracks: list (optional, <= 2000 items; maps or track IDs)
+//   - updatedAt: timestamp | ISO-8601 string (required)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 254 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() <= 64 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z?$");
+    }
+
+    function isValidTimestampOrDate(val) {
+      return val is timestamp || isValidDateString(val);
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+         data[field].size() >= minLen &&
+         data[field].size() <= maxLen);
+    }
+
+    function isValidUser(data) {
+      return hasOnlyAllowedFields(['displayName', 'email', 'username', 'updatedAt']) &&
+        hasRequiredFields(['updatedAt']) &&
+        isValidOptionalString(data, 'displayName', 0, 100) &&
+        (!('email' in data) || isValidEmail(data.email)) &&
+        (!('username' in data) || (
+          data.username is string &&
+          data.username.size() >= 3 &&
+          data.username.size() <= 32 &&
+          data.username.matches("^[a-zA-Z0-9._-]+$")
+        )) &&
+        isValidTimestampOrDate(data.updatedAt);
+    }
+
+    function isValidUsernameClaim(data, usernameLower) {
+      return hasOnlyAllowedFields(['uid', 'username', 'usernameLower', 'createdAt']) &&
+        hasRequiredFields(['uid', 'username', 'usernameLower', 'createdAt']) &&
+        usernameLower == data.usernameLower &&
+        usernameLower.matches("^[a-z0-9._-]{3,32}$") &&
+        data.uid == request.auth.uid &&
+        data.username is string &&
+        data.username.size() >= 3 &&
+        data.username.size() <= 32 &&
+        isValidTimestampOrDate(data.createdAt);
+    }
+
+    function isValidSong(data) {
+      return hasOnlyAllowedFields(['id', 'title', 'artist', 'album', 'duration', 'liked', 'updatedAt']) &&
+        hasRequiredFields(['id', 'title', 'liked', 'updatedAt']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 300 &&
+        isValidOptionalString(data, 'artist', 0, 300) &&
+        isValidOptionalString(data, 'album', 0, 300) &&
+        (!('duration' in data) || (data.duration is number && data.duration >= 0 && data.duration <= 100000000)) &&
+        data.liked is bool &&
+        isValidTimestampOrDate(data.updatedAt);
+    }
+
+    function isValidPlaylist(data) {
+      return hasOnlyAllowedFields(['id', 'title', 'description', 'tracks', 'updatedAt']) &&
+        hasRequiredFields(['id', 'title', 'updatedAt']) &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+        isValidOptionalString(data, 'description', 0, 2000) &&
+        (!('tracks' in data) || (data.tracks is list && data.tracks.size() <= 2000)) &&
+        isValidTimestampOrDate(data.updatedAt);
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) && isValidUser(request.resource.data);
+      allow delete: if isOwner(userId);
+
+      match /songs/{songId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidSong(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isValidSong(request.resource.data) &&
+          request.resource.data.id == resource.data.id;
+        allow delete: if isOwner(userId);
+      }
+
+      match /playlists/{playlistId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidPlaylist(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isValidPlaylist(request.resource.data) &&
+          request.resource.data.id == resource.data.id;
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    match /usernames/{usernameLower} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isAuthenticated() && isValidUsernameClaim(request.resource.data, usernameLower);
+      allow update: if false;
+      allow delete: if isAuthenticated() && resource.data.uid == request.auth.uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

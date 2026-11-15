@@ -1,0 +1,12 @@
+[package]
+name = "uphold-db"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+uphold-core = { path = "../uphold-core" }
+rusqlite = { workspace = true }
+log = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }

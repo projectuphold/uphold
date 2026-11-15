@@ -1,0 +1,20 @@
+# Rust build outputs
+/target/
+*.pdb
+
+# Local user data, databases, session tokens, and configs
+/data/
+*.db
+*.db-wal
+*.db-shm
+config.toml
+firebase_session.json
+Launch UPHOLD.bat
+
+# Built root executables
+/uphold.exe
+/uphold-setup.exe
+
+# Environment / secrets
+.env
+.env.*

@@ -1,0 +1,463 @@
+use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, Ui};
+use std::path::PathBuf;
+use uphold_core::models::Track;
+use uphold_transfer::{TransferEngine, TransferSession};
+use crate::theme::ThemePalette;
+use crate::widgets::{self, Icon};
+
+const PAD: f32 = 40.0;
+
+pub fn render_transfer_view(
+    ui: &mut Ui,
+    palette: &ThemePalette,
+    transfer_url: &mut String,
+    transfer_session: &mut Option<TransferSession>,
+    is_fetching: &mut bool,
+    status_message: &mut Option<String>,
+    existing_library: &[Track],
+    on_commit_transfer: &mut Option<(String, Option<String>, Vec<Track>)>,
+) {
+    let full = ui.max_rect();
+    widgets::radial_glow(
+        ui.painter(),
+        pos2(full.min.x + full.width() * 0.4, full.min.y - 40.0),
+        full.width().max(600.0) * 0.55,
+        widgets::with_alpha(palette.accent, 34),
+    );
+
+    let selected_file_id = egui::Id::new("transfer_selected_file_path");
+    let mut selected_file: Option<PathBuf> = ui.ctx().data_mut(|d| d.get_temp(selected_file_id).flatten());
+
+    egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+        let is_mobile = ui.available_width() < 640.0;
+        let pad = if is_mobile { 20.0 } else { PAD };
+        let w = (ui.available_width() - pad * 2.0).max(260.0);
+        ui.add_space(if is_mobile { 20.0 } else { 28.0 });
+
+        ui.horizontal(|ui| {
+            ui.add_space(pad);
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Playlist Transfer")
+                            .family(widgets::bold())
+                            .size(if is_mobile { 24.0 } else { 28.0 })
+                            .color(palette.text_primary),
+                    );
+                    ui.add_space(10.0);
+                    let (badge_rect, _) = ui.allocate_exact_size(vec2(108.0, 24.0), Sense::hover());
+                    ui.painter().rect_filled(badge_rect, 12.0, Color32::from_white_alpha(14));
+                    ui.painter().text(
+                        badge_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "LINK & FILE",
+                        FontId::new(10.0, widgets::semibold()),
+                        palette.accent,
+                    );
+                });
+
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("Import a public playlist link or load an exported playlist file (.uphold, .json, .m3u, .csv).")
+                        .size(13.5)
+                        .color(palette.text_secondary),
+                );
+            });
+        });
+
+        ui.add_space(22.0);
+
+        let side_by_side = w >= 660.0;
+        let gap = 18.0;
+        let card_w = if side_by_side { (w - gap) * 0.5 } else { w };
+        let card_h = 184.0;
+
+        if side_by_side {
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                render_paste_link_card(ui, palette, card_w, card_h, transfer_url, transfer_session, is_fetching, status_message, existing_library);
+                ui.add_space(gap);
+                render_load_file_card(ui, palette, card_w, card_h, &mut selected_file, transfer_session, status_message, existing_library);
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                render_paste_link_card(ui, palette, card_w, card_h, transfer_url, transfer_session, is_fetching, status_message, existing_library);
+            });
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                render_load_file_card(ui, palette, card_w, card_h, &mut selected_file, transfer_session, status_message, existing_library);
+            });
+        }
+
+        if let Some(msg) = status_message {
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                let (rect, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
+                ui.painter().rect_filled(rect, 8.0, Color32::from_white_alpha(10));
+                widgets::paint_icon(ui.painter(), Rect::from_center_size(pos2(rect.min.x + 18.0, rect.center().y), vec2(12.0, 12.0)), Icon::Note, palette.accent);
+                ui.painter().text(pos2(rect.min.x + 34.0, rect.center().y), Align2::LEFT_CENTER, msg, FontId::new(12.5, widgets::semibold()), palette.accent);
+            });
+        }
+
+        ui.add_space(20.0);
+
+        if let Some(session) = transfer_session {
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                let (card_rect, _) = ui.allocate_exact_size(vec2(w, 88.0), Sense::hover());
+                let painter = ui.painter().clone();
+                painter.rect_filled(card_rect, 14.0, palette.bg_surface);
+                painter.rect_stroke(card_rect, 14.0, Stroke::new(1.0_f32, palette.border_light));
+
+                painter.text(pos2(card_rect.min.x + 24.0, card_rect.min.y + 28.0), Align2::LEFT_CENTER, &session.playlist_title, FontId::new(22.0, widgets::bold()), palette.text_primary);
+                let info = format!("Source: {}  ·  {} tracks ready to import", session.platform.label(), session.total_count());
+                painter.text(pos2(card_rect.min.x + 24.0, card_rect.min.y + 58.0), Align2::LEFT_CENTER, info, FontId::proportional(13.0), palette.text_secondary);
+
+                let save_rect = Rect::from_min_size(pos2(card_rect.max.x - 200.0, card_rect.center().y - 20.0), vec2(180.0, 40.0));
+                let save = ui.interact(save_rect, ui.id().with("transfer_save"), Sense::click());
+                let s_fb = widgets::button_feedback(ui, &save, save_rect.center(), 36.0, Color32::WHITE);
+                let dsave = Rect::from_center_size(save_rect.center(), save_rect.size() * s_fb);
+                let save_bg = if save.hovered() { widgets::mix(palette.accent, Color32::WHITE, 0.12) } else { palette.accent };
+                painter.rect_filled(dsave, 20.0 * s_fb, save_bg);
+                widgets::paint_icon(&painter, Rect::from_center_size(pos2(dsave.min.x + 26.0 * s_fb, dsave.center().y), vec2(12.0, 12.0) * s_fb), Icon::Plus, Color32::WHITE);
+                painter.text(pos2(dsave.min.x + 42.0 * s_fb, dsave.center().y), Align2::LEFT_CENTER, "Save to Library", FontId::new(13.5 * s_fb, widgets::semibold()), Color32::WHITE);
+                if save.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    let confirmed_tracks: Vec<Track> = session
+                        .items
+                        .iter()
+                        .filter(|i| i.is_confirmed)
+                        .filter_map(|i| i.matched_track.clone())
+                        .collect();
+                    *on_commit_transfer = Some((
+                        session.playlist_title.clone(),
+                        session.playlist_artwork_url.clone(),
+                        confirmed_tracks,
+                    ));
+                }
+            });
+
+            ui.add_space(20.0);
+
+            let check_w = 34.0;
+            let flex = (w - check_w - 40.0).max(200.0);
+            let imp_w = flex * 0.56;
+            let match_w = flex * 0.44 - 16.0;
+            let x_check = pad + 12.0;
+            let x_imp = x_check + check_w + 10.0;
+            let x_match = x_imp + imp_w + 16.0;
+
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                let (rect, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+                let painter = ui.painter();
+                let y = rect.center().y;
+                let ox = rect.min.x - pad;
+                let f = FontId::new(11.0, widgets::semibold());
+                painter.text(pos2(ox + x_check, y), Align2::LEFT_CENTER, "SYNC", f.clone(), palette.text_dim);
+                painter.text(pos2(ox + x_imp, y), Align2::LEFT_CENTER, "TRACK", f.clone(), palette.text_dim);
+                painter.text(pos2(ox + x_match, y), Align2::LEFT_CENTER, "ALBUM / SOURCE", f.clone(), palette.text_dim);
+                painter.line_segment([pos2(rect.min.x, rect.max.y), pos2(rect.max.x, rect.max.y)], Stroke::new(1.0_f32, palette.border));
+            });
+
+            ui.add_space(6.0);
+
+            for (idx, item) in session.items.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    let (rect, resp) = ui.allocate_exact_size(vec2(w, 52.0), Sense::click());
+                    let ox = rect.min.x - pad;
+                    let y = rect.center().y;
+                    let painter = ui.painter().clone();
+
+                    if resp.hovered() {
+                        painter.rect_filled(rect, 8.0, Color32::from_white_alpha(10));
+                    }
+
+                    let check_box_rect = Rect::from_center_size(pos2(ox + x_check + 8.0, y), vec2(18.0, 18.0));
+                    let check_inter = ui.interact(check_box_rect, ui.id().with(("tr_check", idx)), Sense::click());
+                    let chk_bg = if item.is_confirmed { palette.accent } else { Color32::from_white_alpha(14) };
+                    painter.rect_filled(check_box_rect, 4.0, chk_bg);
+                    painter.rect_stroke(check_box_rect, 4.0, Stroke::new(1.0_f32, if item.is_confirmed { palette.accent } else { palette.border }));
+                    if item.is_confirmed {
+                        painter.text(check_box_rect.center(), Align2::CENTER_CENTER, "✓", FontId::new(12.0, widgets::bold()), Color32::WHITE);
+                    }
+                    if check_inter.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        item.is_confirmed = !item.is_confirmed;
+                    }
+
+                    widgets::text_fit(&painter, pos2(ox + x_imp, y - 16.0), imp_w, &item.imported.title, FontId::new(13.5, widgets::semibold()), palette.text_primary);
+                    widgets::text_fit(&painter, pos2(ox + x_imp, y + 2.0), imp_w, &item.imported.artist, FontId::proportional(12.0), palette.text_secondary);
+
+                    let album_label = item
+                        .imported
+                        .album
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Stream Ready");
+                    widgets::text_fit(&painter, pos2(ox + x_match, y - 8.0), match_w, album_label, FontId::proportional(12.5), palette.text_secondary);
+                });
+            }
+            ui.add_space(20.0);
+        }
+
+        ui.horizontal(|ui| {
+            ui.add_space(pad);
+            let (card_rect, _) = ui.allocate_exact_size(vec2(w, 136.0), Sense::hover());
+            let painter = ui.painter();
+            painter.rect_filled(card_rect, 14.0, palette.bg_surface);
+            painter.rect_stroke(card_rect, 14.0, Stroke::new(1.0_f32, palette.border));
+            painter.text(
+                pos2(card_rect.min.x + 24.0, card_rect.min.y + 28.0),
+                Align2::LEFT_CENTER,
+                "What happens when you import",
+                FontId::new(15.5, widgets::bold()),
+                palette.text_primary,
+            );
+            let steps = [
+                "1. Paste a public Spotify, Apple Music, or YouTube Music playlist URL, or load an exported playlist file.",
+                "2. UPHOLD extracts the tracklist and lets you review or uncheck songs before saving.",
+                "3. Click Save to Library to add the playlist to your sidebar and play tracks immediately.",
+            ];
+            for (idx, step) in steps.iter().enumerate() {
+                widgets::text_fit(
+                    painter,
+                    pos2(card_rect.min.x + 24.0, card_rect.min.y + 52.0 + idx as f32 * 24.0),
+                    w - 48.0,
+                    *step,
+                    FontId::proportional(13.0),
+                    palette.text_secondary,
+                );
+            }
+        });
+
+        ui.add_space(48.0);
+    });
+
+    ui.ctx().data_mut(|d| d.insert_temp(selected_file_id, selected_file));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_paste_link_card(
+    ui: &mut Ui,
+    palette: &ThemePalette,
+    cw: f32,
+    card_h: f32,
+    transfer_url: &mut String,
+    transfer_session: &mut Option<TransferSession>,
+    is_fetching: &mut bool,
+    status_message: &mut Option<String>,
+    existing_library: &[Track],
+) {
+    let (rect, _) = ui.allocate_exact_size(vec2(cw, card_h), Sense::hover());
+    let painter = ui.painter().clone();
+    widgets::glass_surface(
+        &painter,
+        rect,
+        if palette.is_liquid { 18.0 } else { 14.0 },
+        false,
+        palette.is_liquid,
+        palette.bg_card,
+        palette.border_light,
+    );
+
+    painter.text(
+        pos2(rect.min.x + 22.0, rect.min.y + 28.0),
+        Align2::LEFT_CENTER,
+        "Paste Link",
+        FontId::new(17.0, widgets::bold()),
+        palette.text_primary,
+    );
+
+    let input_rect = Rect::from_min_size(pos2(rect.min.x + 22.0, rect.min.y + 54.0), vec2(cw - 44.0, 44.0));
+    painter.rect_filled(input_rect, 12.0, Color32::from_white_alpha(10));
+    painter.rect_stroke(input_rect, 12.0, Stroke::new(1.0_f32, palette.border));
+    widgets::paint_icon(
+        &painter,
+        Rect::from_center_size(pos2(input_rect.min.x + 20.0, input_rect.center().y), vec2(16.0, 16.0)),
+        Icon::Transfer,
+        palette.accent,
+    );
+
+    let edit_rect = Rect::from_min_max(
+        pos2(input_rect.min.x + 38.0, input_rect.min.y + 8.0),
+        pos2(input_rect.max.x - 12.0, input_rect.max.y - 8.0),
+    );
+    let resp = ui.put(
+        edit_rect,
+        egui::TextEdit::singleline(transfer_url)
+            .hint_text(egui::RichText::new("Spotify, Apple Music, or YouTube URL...").color(palette.text_dim))
+            .text_color(palette.text_primary)
+            .font(FontId::proportional(13.0))
+            .frame(false),
+    );
+    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        trigger_import(transfer_url, transfer_session, is_fetching, status_message, existing_library);
+    }
+
+    let btn_rect = Rect::from_min_size(pos2(rect.min.x + 22.0, rect.max.y - 58.0), vec2(cw - 44.0, 38.0));
+    let btn = ui.interact(btn_rect, ui.id().with("transfer_link_import_btn"), Sense::click());
+    let b_fb = widgets::button_feedback(ui, &btn, btn_rect.center(), 32.0, Color32::WHITE);
+    let dbtn = Rect::from_center_size(btn_rect.center(), btn_rect.size() * b_fb);
+    let btn_bg = if btn.hovered() { widgets::mix(palette.accent, Color32::WHITE, 0.12) } else { palette.accent };
+    painter.rect_filled(dbtn, 11.0 * b_fb, btn_bg);
+    painter.text(dbtn.center(), Align2::CENTER_CENTER, "Import", FontId::new(13.5 * b_fb, widgets::semibold()), Color32::WHITE);
+    if btn.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        trigger_import(transfer_url, transfer_session, is_fetching, status_message, existing_library);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_load_file_card(
+    ui: &mut Ui,
+    palette: &ThemePalette,
+    cw: f32,
+    card_h: f32,
+    sel_file: &mut Option<PathBuf>,
+    transfer_session: &mut Option<TransferSession>,
+    status_message: &mut Option<String>,
+    existing_library: &[Track],
+) {
+    let (rect, _) = ui.allocate_exact_size(vec2(cw, card_h), Sense::hover());
+    let painter = ui.painter().clone();
+    widgets::glass_surface(
+        &painter,
+        rect,
+        if palette.is_liquid { 18.0 } else { 14.0 },
+        false,
+        palette.is_liquid,
+        palette.bg_card,
+        palette.border_light,
+    );
+
+    painter.text(
+        pos2(rect.min.x + 22.0, rect.min.y + 28.0),
+        Align2::LEFT_CENTER,
+        "Load playlist",
+        FontId::new(17.0, widgets::bold()),
+        palette.text_primary,
+    );
+
+    let pick_rect = Rect::from_min_size(pos2(rect.min.x + 22.0, rect.min.y + 54.0), vec2(cw - 44.0, 52.0));
+    let pick = ui.interact(pick_rect, ui.id().with("transfer_select_file_btn"), Sense::click());
+    let pf_fb = widgets::button_feedback(ui, &pick, pick_rect.center(), 32.0, palette.accent);
+    let dpick = Rect::from_center_size(pick_rect.center(), pick_rect.size() * pf_fb);
+    painter.rect_filled(
+        dpick,
+        12.0 * pf_fb,
+        Color32::from_white_alpha(if pick.hovered() { 18 } else { 10 }),
+    );
+    painter.rect_stroke(dpick, 12.0 * pf_fb, Stroke::new(1.0_f32, palette.border_light));
+    widgets::paint_icon(
+        &painter,
+        Rect::from_center_size(pos2(dpick.min.x + 22.0 * pf_fb, dpick.center().y), vec2(16.0, 16.0) * pf_fb),
+        Icon::Folder,
+        palette.accent,
+    );
+    let file_label = sel_file
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("Select file (.uphold, .json, .m3u, .csv)");
+    widgets::text_fit(
+        &painter,
+        pos2(dpick.min.x + 40.0 * pf_fb, dpick.center().y - 7.0),
+        cw - 96.0,
+        file_label,
+        FontId::new(13.0 * pf_fb, widgets::semibold()),
+        if sel_file.is_some() { palette.text_primary } else { palette.text_secondary },
+    );
+    if pick.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if let Some(picked) = pick_playlist_file() {
+            *sel_file = Some(picked);
+        }
+    }
+
+    let btn_rect = Rect::from_min_size(pos2(rect.min.x + 22.0, rect.max.y - 58.0), vec2(cw - 44.0, 38.0));
+    let btn = ui.interact(btn_rect, ui.id().with("transfer_file_import_btn"), Sense::click());
+    let b_fb = widgets::button_feedback(ui, &btn, btn_rect.center(), 32.0, Color32::WHITE);
+    let dbtn = Rect::from_center_size(btn_rect.center(), btn_rect.size() * b_fb);
+    let btn_bg = if btn.hovered() { widgets::mix(palette.accent, Color32::WHITE, 0.12) } else { palette.accent };
+    painter.rect_filled(dbtn, 11.0 * b_fb, btn_bg);
+    painter.text(dbtn.center(), Align2::CENTER_CENTER, "Import", FontId::new(13.5 * b_fb, widgets::semibold()), Color32::WHITE);
+    if btn.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if let Some(ref path) = sel_file {
+            trigger_file_import(path, transfer_session, status_message, existing_library);
+        } else if let Some(picked) = pick_playlist_file() {
+            *sel_file = Some(picked.clone());
+            trigger_file_import(&picked, transfer_session, status_message, existing_library);
+        } else {
+            *status_message = Some("Please select a playlist file first.".to_string());
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn pick_playlist_file() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .add_filter("Playlist files", &["uphold", "json", "m3u", "m3u8", "csv"])
+        .pick_file()
+}
+
+#[cfg(target_os = "android")]
+fn pick_playlist_file() -> Option<PathBuf> {
+    None
+}
+
+fn trigger_import(
+    url: &str,
+    session: &mut Option<TransferSession>,
+    is_fetching: &mut bool,
+    status: &mut Option<String>,
+    library: &[Track],
+) {
+    let clean = url.trim();
+    if clean.is_empty() {
+        *status = Some("Please paste a valid playlist URL link".to_string());
+        return;
+    }
+
+    *is_fetching = true;
+    *status = Some("Extracting metadata and audio streams from link...".to_string());
+
+    match TransferEngine::parse_url_with_artwork(clean) {
+        Ok((title, artwork_url, platform, tracks)) => {
+            let mut s = TransferEngine::match_tracks(&title, clean, platform, &tracks, library);
+            s.playlist_artwork_url = artwork_url;
+            *status = Some(format!("Successfully imported {} tracks from {}!", s.total_count(), platform.label()));
+            *session = Some(s);
+        }
+        Err(e) => {
+            *status = Some(format!("Transfer error: {}", e));
+        }
+    }
+    *is_fetching = false;
+}
+
+fn trigger_file_import(
+    path: &PathBuf,
+    session: &mut Option<TransferSession>,
+    status: &mut Option<String>,
+    library: &[Track],
+) {
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("playlist.uphold");
+    match std::fs::read_to_string(path) {
+        Ok(content) => match TransferEngine::parse_playlist_file(name, &content, library) {
+            Ok(s) => {
+                *status = Some(format!("Loaded {} tracks from {}!", s.total_count(), name));
+                *session = Some(s);
+            }
+            Err(e) => {
+                *status = Some(format!("Import error: {}", e));
+            }
+        },
+        Err(e) => {
+            *status = Some(format!("Could not read file: {}", e));
+        }
+    }
+}

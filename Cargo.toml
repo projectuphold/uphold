@@ -1,0 +1,44 @@
+[workspace]
+members = [
+    "crates/uphold-core",
+    "crates/uphold-audio",
+    "crates/uphold-db",
+    "crates/uphold-ytdlp",
+    "crates/uphold-transfer",
+    "crates/uphold-metadata",
+    "crates/uphold-ui",
+    "app",
+]
+resolver = "2"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.29", features = ["v4", "serde"] }
+parking_lot = "0.12"
+once_cell = "1.21"
+thiserror = "1.0"
+log = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+rodio = { version = "0.20", features = ["symphonia-all"] }
+eframe = "0.29"
+egui = "0.29"
+walkdir = "2.5"
+regex = "1.13"
+ureq = { version = "2.10", features = ["json"] }
+
+[profile.dev]
+debug = 0
+strip = "debuginfo"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[patch.crates-io]
+egui_glow = { path = "crates/egui_glow" }

@@ -1,0 +1,13 @@
+[package]
+name = "uphold-transfer"
+version = "1.0.0"
+edition = "2021"
+
+[dependencies]
+uphold-core = { path = "../uphold-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+log = { workspace = true }
+regex = { workspace = true }
+ureq = { workspace = true }
+uuid = { workspace = true }
