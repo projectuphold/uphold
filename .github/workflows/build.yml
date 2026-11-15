@@ -42,7 +42,7 @@ jobs:
       - name: Install Linux system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libayatana-appindicator3-dev libxdo-dev fuse libfuse2
+          sudo apt-get install -y libasound2-dev libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libayatana-appindicator3-dev libxdo-dev
       - uses: dtolnay/rust-toolchain@stable
       - name: Build Linux binary
         run: cargo build --release --bin uphold
@@ -51,7 +51,6 @@ jobs:
           mkdir -p AppDir/usr/bin AppDir/usr/share/icons/hicolor/256x256/apps
           cp target/release/uphold AppDir/usr/bin/uphold
           chmod +x AppDir/usr/bin/uphold
-          cp assets/brand/uphold-logo.png AppDir/uphold.png
           cp assets/brand/uphold-logo.png AppDir/usr/share/icons/hicolor/256x256/apps/uphold.png
           cat << 'EOF' > AppDir/uphold.desktop
           [Desktop Entry]
@@ -61,15 +60,22 @@ jobs:
           Type=Application
           Categories=AudioVideo;Audio;Player;
           EOF
-          cat << 'EOF' > AppDir/AppRun
-          #!/bin/sh
-          HERE="$(dirname "$(readlink -f "$0")")"
-          exec "$HERE/usr/bin/uphold" "$@"
-          EOF
-          chmod +x AppDir/AppRun
-          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
-          chmod +x appimagetool
-          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir UPHOLD-x86_64.AppImage
+          curl -fsSL -o linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage
+          EXTRA_LIBS=""
+          APPIND_LIB=$(ldconfig -p | awk '/libayatana-appindicator3\.so\.1/{print $NF; exit}')
+          if [ -n "$APPIND_LIB" ]; then
+            EXTRA_LIBS="--library $APPIND_LIB"
+          fi
+          OUTPUT=UPHOLD-x86_64.AppImage ARCH=x86_64 ./linuxdeploy-x86_64.AppImage \
+            --appimage-extract-and-run \
+            --appdir AppDir \
+            --executable AppDir/usr/bin/uphold \
+            --desktop-file AppDir/uphold.desktop \
+            --icon-file AppDir/usr/share/icons/hicolor/256x256/apps/uphold.png \
+            $EXTRA_LIBS \
+            --output appimage
+          mv UPHOLD*.AppImage UPHOLD-x86_64.AppImage || true
       - uses: actions/upload-artifact@v4
         with:
           name: uphold-linux-AppImage
@@ -89,9 +95,20 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }} --bin uphold
       - name: Package .app & .dmg
         run: |
-          mkdir -p UPHOLD.app/Contents/MacOS UPHOLD.app/Contents/Resources
+          mkdir -p UPHOLD.app/Contents/MacOS UPHOLD.app/Contents/Resources uphold.iconset
           cp target/${{ matrix.target }}/release/uphold UPHOLD.app/Contents/MacOS/uphold
           chmod +x UPHOLD.app/Contents/MacOS/uphold
+          sips -z 16 16     assets/brand/uphold-logo.png --out uphold.iconset/icon_16x16.png
+          sips -z 32 32     assets/brand/uphold-logo.png --out uphold.iconset/icon_16x16@2x.png
+          sips -z 32 32     assets/brand/uphold-logo.png --out uphold.iconset/icon_32x32.png
+          sips -z 64 64     assets/brand/uphold-logo.png --out uphold.iconset/icon_32x32@2x.png
+          sips -z 128 128   assets/brand/uphold-logo.png --out uphold.iconset/icon_128x128.png
+          sips -z 256 256   assets/brand/uphold-logo.png --out uphold.iconset/icon_128x128@2x.png
+          sips -z 256 256   assets/brand/uphold-logo.png --out uphold.iconset/icon_256x256.png
+          sips -z 512 512   assets/brand/uphold-logo.png --out uphold.iconset/icon_256x256@2x.png
+          sips -z 512 512   assets/brand/uphold-logo.png --out uphold.iconset/icon_512x512.png
+          sips -z 1024 1024 assets/brand/uphold-logo.png --out uphold.iconset/icon_512x512@2x.png
+          iconutil -c icns uphold.iconset -o UPHOLD.app/Contents/Resources/uphold.icns
           cat << 'EOF' > UPHOLD.app/Contents/Info.plist
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -100,12 +117,17 @@ jobs:
             <key>CFBundleName</key><string>UPHOLD</string>
             <key>CFBundleDisplayName</key><string>UPHOLD</string>
             <key>CFBundleIdentifier</key><string>com.uphold.music</string>
-            <key>CFBundleVersion</key><string>1.0.1</string>
+            <key>CFBundleVersion</key><string>1.0.2</string>
+            <key>CFBundleShortVersionString</key><string>1.0.2</string>
             <key>CFBundleExecutable</key><string>uphold</string>
+            <key>CFBundleIconFile</key><string>uphold</string>
             <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
           </dict>
           </plist>
           EOF
+          codesign --force --deep --sign - UPHOLD.app
           hdiutil create -volname "UPHOLD" -srcfolder UPHOLD.app -ov -format UDZO UPHOLD-${{ matrix.target }}.dmg
       - uses: actions/upload-artifact@v4
         with:

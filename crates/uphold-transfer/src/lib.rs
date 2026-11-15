@@ -2,6 +2,8 @@ use log::info;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Command;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use uphold_core::error::{Result, UpholdError};
 use uphold_core::models::{Playlist, Track};
 
@@ -339,14 +341,17 @@ impl TransferEngine {
     }
 
     fn parse_youtube(url: &str, platform: TransferPlatform) -> Result<(String, Option<String>, TransferPlatform, Vec<ImportedTrackEntry>)> {
-        let output = Command::new("yt-dlp")
-            .args(&[
-                "--dump-single-json",
-                "--flat-playlist",
-                "--no-warnings",
-                "--no-check-certificates",
-                url,
-            ])
+        let mut cmd = Command::new("yt-dlp");
+        cmd.args(&[
+            "--dump-single-json",
+            "--flat-playlist",
+            "--no-warnings",
+            "--no-check-certificates",
+            url,
+        ]);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        let output = cmd
             .output()
             .map_err(|e| UpholdError::Transfer(format!("Failed to run yt-dlp: {}", e)))?;
 

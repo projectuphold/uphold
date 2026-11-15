@@ -4643,7 +4643,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "uphold-app"
-version = "1.0.0"
+version = "1.0.2"
 dependencies = [
  "android-activity",
  "eframe",
@@ -4729,12 +4729,13 @@ dependencies = [
 
 [[package]]
 name = "uphold-ui"
-version = "1.0.0"
+version = "1.0.2"
 dependencies = [
  "chrono",
  "discord-rich-presence",
  "eframe",
  "egui",
+ "gtk",
  "image",
  "log",
  "parking_lot",

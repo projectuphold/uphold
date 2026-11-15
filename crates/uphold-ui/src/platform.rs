@@ -134,85 +134,94 @@ impl PlatformIntegration {
             });
         }
 
-        let menu = Menu::new();
-        let show_item = MenuItem::new("Show / Hide UPHOLD", true, None);
-        let play_item = MenuItem::new("Play / Pause", true, None);
-        let next_item = MenuItem::new("Next Track", true, None);
-        let prev_item = MenuItem::new("Previous Track", true, None);
-        let quit_item = MenuItem::new("Quit UPHOLD", true, None);
-
-        let tray_show_id = show_item.id().0.clone();
-        let tray_play_id = play_item.id().0.clone();
-        let tray_next_id = next_item.id().0.clone();
-        let tray_prev_id = prev_item.id().0.clone();
-        let tray_quit_id = quit_item.id().0.clone();
-
         let (rpc_tx, rpc_rx) = mpsc::channel::<RpcMsg>();
         std::thread::spawn(move || discord_rpc_worker(rpc_rx));
 
-        {
-            let tx_menu = tx.clone();
-            let wake_menu = cc.egui_ctx.clone();
-            let hidden_menu = Arc::clone(&hidden_flag);
-            let rpc_menu = rpc_tx.clone();
-            let s_id = tray_show_id.clone();
-            let p_id = tray_play_id.clone();
-            let n_id = tray_next_id.clone();
-            let pr_id = tray_prev_id.clone();
-            let q_id = tray_quit_id.clone();
-            MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
-                let id = &ev.id.0;
-                if id == &s_id {
-                    toggle_window_visibility(hwnd_isize, &hidden_menu, &tx_menu, &wake_menu);
-                } else if id == &p_id {
-                    let _ = tx_menu.send(PlatformEvent::Toggle);
-                    wake_menu.request_repaint();
-                } else if id == &n_id {
-                    let _ = tx_menu.send(PlatformEvent::Next);
-                    wake_menu.request_repaint();
-                } else if id == &pr_id {
-                    let _ = tx_menu.send(PlatformEvent::Previous);
-                    wake_menu.request_repaint();
-                } else if id == &q_id {
-                    let _ = rpc_menu.send(RpcMsg::Clear);
-                    let _ = tx_menu.send(PlatformEvent::TrayQuit);
-                    std::process::exit(0);
-                }
-            }));
-        }
+        #[cfg(target_os = "linux")]
+        let gtk_ready = gtk::init().is_ok();
+        #[cfg(not(target_os = "linux"))]
+        let gtk_ready = true;
 
-        {
-            let tx_tray = tx.clone();
-            let wake_tray = cc.egui_ctx.clone();
-            let hidden_tray = Arc::clone(&hidden_flag);
-            TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
-                if let TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } = ev
-                {
-                    toggle_window_visibility(hwnd_isize, &hidden_tray, &tx_tray, &wake_tray);
-                }
-            }));
-        }
+        let tray_icon = if gtk_ready {
+            let menu = Menu::new();
+            let show_item = MenuItem::new("Show / Hide UPHOLD", true, None);
+            let play_item = MenuItem::new("Play / Pause", true, None);
+            let next_item = MenuItem::new("Next Track", true, None);
+            let prev_item = MenuItem::new("Previous Track", true, None);
+            let quit_item = MenuItem::new("Quit UPHOLD", true, None);
 
-        let _ = menu.append(&show_item);
-        let _ = menu.append(&PredefinedMenuItem::separator());
-        let _ = menu.append(&play_item);
-        let _ = menu.append(&prev_item);
-        let _ = menu.append(&next_item);
-        let _ = menu.append(&PredefinedMenuItem::separator());
-        let _ = menu.append(&quit_item);
+            let tray_show_id = show_item.id().0.clone();
+            let tray_play_id = play_item.id().0.clone();
+            let tray_next_id = next_item.id().0.clone();
+            let tray_prev_id = prev_item.id().0.clone();
+            let tray_quit_id = quit_item.id().0.clone();
 
-        let tray_icon = load_tray_icon(logo_bytes).and_then(|icon| {
-            TrayIconBuilder::new()
-                .with_menu(Box::new(menu))
-                .with_tooltip("UPHOLD")
-                .with_icon(icon)
-                .build()
-                .ok()
-        });
+            {
+                let tx_menu = tx.clone();
+                let wake_menu = cc.egui_ctx.clone();
+                let hidden_menu = Arc::clone(&hidden_flag);
+                let rpc_menu = rpc_tx.clone();
+                let s_id = tray_show_id.clone();
+                let p_id = tray_play_id.clone();
+                let n_id = tray_next_id.clone();
+                let pr_id = tray_prev_id.clone();
+                let q_id = tray_quit_id.clone();
+                MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
+                    let id = &ev.id.0;
+                    if id == &s_id {
+                        toggle_window_visibility(hwnd_isize, &hidden_menu, &tx_menu, &wake_menu);
+                    } else if id == &p_id {
+                        let _ = tx_menu.send(PlatformEvent::Toggle);
+                        wake_menu.request_repaint();
+                    } else if id == &n_id {
+                        let _ = tx_menu.send(PlatformEvent::Next);
+                        wake_menu.request_repaint();
+                    } else if id == &pr_id {
+                        let _ = tx_menu.send(PlatformEvent::Previous);
+                        wake_menu.request_repaint();
+                    } else if id == &q_id {
+                        let _ = rpc_menu.send(RpcMsg::Clear);
+                        let _ = tx_menu.send(PlatformEvent::TrayQuit);
+                        std::process::exit(0);
+                    }
+                }));
+            }
+
+            {
+                let tx_tray = tx.clone();
+                let wake_tray = cc.egui_ctx.clone();
+                let hidden_tray = Arc::clone(&hidden_flag);
+                TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = ev
+                    {
+                        toggle_window_visibility(hwnd_isize, &hidden_tray, &tx_tray, &wake_tray);
+                    }
+                }));
+            }
+
+            let _ = menu.append(&show_item);
+            let _ = menu.append(&PredefinedMenuItem::separator());
+            let _ = menu.append(&play_item);
+            let _ = menu.append(&prev_item);
+            let _ = menu.append(&next_item);
+            let _ = menu.append(&PredefinedMenuItem::separator());
+            let _ = menu.append(&quit_item);
+
+            load_tray_icon(logo_bytes).and_then(|icon| {
+                TrayIconBuilder::new()
+                    .with_menu(Box::new(menu))
+                    .with_tooltip("UPHOLD")
+                    .with_icon(icon)
+                    .build()
+                    .ok()
+            })
+        } else {
+            None
+        };
 
         Self {
             rx,
@@ -228,6 +237,12 @@ impl PlatformIntegration {
     }
 
     pub fn poll_events(&self) -> Vec<PlatformEvent> {
+        #[cfg(target_os = "linux")]
+        {
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
+        }
         let mut events = Vec::new();
         while let Ok(ev) = self.rx.try_recv() {
             events.push(ev);

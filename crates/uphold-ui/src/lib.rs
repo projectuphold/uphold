@@ -611,7 +611,7 @@ impl eframe::App for UpholdApp {
             return;
         }
 
-        let palette = ThemePalette::for_mode(self.config.appearance.theme);
+        let palette = ThemePalette::from_config(&self.config.appearance);
         theme::apply_style(ctx, &palette);
 
         let audio_status = self.audio.status();

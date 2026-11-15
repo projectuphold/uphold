@@ -1,4 +1,5 @@
 use egui::{Color32, FontFamily, FontId, Rounding, Stroke, TextStyle};
+use uphold_core::config::AppearanceConfig;
 pub use uphold_core::models::ThemeMode;
 
 #[derive(Clone, Copy)]
@@ -23,7 +24,75 @@ fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
+fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let [ar, ag, ab, aa] = a.to_array();
+    let [br, bg, bb, ba] = b.to_array();
+    Color32::from_rgba_unmultiplied(
+        (ar as f32 + (br as f32 - ar as f32) * t).round() as u8,
+        (ag as f32 + (bg as f32 - ag as f32) * t).round() as u8,
+        (ab as f32 + (bb as f32 - ab as f32) * t).round() as u8,
+        (aa as f32 + (ba as f32 - aa as f32) * t).round() as u8,
+    )
+}
+
+pub fn parse_hex_color(hex: &str, fallback: Color32) -> Color32 {
+    let s = hex.trim().trim_start_matches('#');
+    if s.len() != 6 {
+        return fallback;
+    }
+    let Ok(r) = u8::from_str_radix(&s[0..2], 16) else { return fallback; };
+    let Ok(g) = u8::from_str_radix(&s[2..4], 16) else { return fallback; };
+    let Ok(b) = u8::from_str_radix(&s[4..6], 16) else { return fallback; };
+    Color32::from_rgb(r, g, b)
+}
+
+pub fn format_hex_color(c: Color32) -> String {
+    let [r, g, b, _] = c.to_array();
+    format!("#{:02X}{:02X}{:02X}", r, g, b)
+}
+
 impl ThemePalette {
+    pub fn from_config(appearance: &AppearanceConfig) -> Self {
+        if appearance.theme == ThemeMode::Custom {
+            let accent = parse_hex_color(&appearance.custom_primary, Color32::from_rgb(139, 92, 246));
+            let secondary = parse_hex_color(&appearance.custom_secondary, Color32::from_rgb(24, 24, 34));
+            let base = parse_hex_color(&appearance.custom_background, Color32::from_rgb(10, 10, 14));
+            let text_primary = parse_hex_color(&appearance.custom_text, Color32::from_rgb(244, 244, 246));
+
+            let [br, bg, bb, _] = base.to_array();
+            let is_light = (0.299 * br as f32 + 0.587 * bg as f32 + 0.114 * bb as f32) > 140.0;
+            let [ar, ag, ab, _] = accent.to_array();
+
+            let surface = mix_color(base, secondary, 0.55);
+            let hover = if is_light {
+                mix_color(secondary, Color32::BLACK, 0.08)
+            } else {
+                mix_color(secondary, Color32::WHITE, 0.08)
+            };
+            let border = if is_light { rgba(0, 0, 0, 22) } else { rgba(255, 255, 255, 16) };
+            let border_light = if is_light { rgba(0, 0, 0, 42) } else { rgba(255, 255, 255, 34) };
+
+            return Self {
+                bg_base: base,
+                bg_surface: surface,
+                bg_card: secondary,
+                bg_hover: hover,
+                border,
+                border_light,
+                accent,
+                accent_glow: rgba(ar, ag, ab, 64),
+                text_primary,
+                text_secondary: mix_color(text_primary, base, 0.35),
+                text_dim: mix_color(text_primary, base, 0.58),
+                player_bg: mix_color(base, secondary, 0.45),
+                corner_radius: 12.0,
+                is_liquid: false,
+            };
+        }
+        Self::for_mode(appearance.theme)
+    }
+
     pub fn for_mode(mode: ThemeMode) -> Self {
         let is_liquid = mode == ThemeMode::Liquid;
         if is_liquid {

@@ -114,6 +114,7 @@ pub fn render_settings_view(
                         ThemeMode::Synthwave,
                         ThemeMode::Pixel,
                         ThemeMode::Monochrome,
+                        ThemeMode::Custom,
                     ];
 
                     ui.horizontal_wrapped(|ui| {
@@ -151,6 +152,76 @@ pub fn render_settings_view(
                             }
                         }
                     });
+
+                    if config.appearance.theme == ThemeMode::Custom {
+                        ui.add_space(14.0);
+                        egui::Frame::none()
+                            .fill(Color32::from_white_alpha(8))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(18)))
+                            .rounding(12.0)
+                            .inner_margin(egui::Margin::symmetric(14.0, 12.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        egui::RichText::new("Custom Theme Colors")
+                                            .family(widgets::semibold())
+                                            .size(13.0)
+                                            .color(palette.text_primary),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let reset = ui.add(
+                                            egui::Button::new(
+                                                egui::RichText::new("Reset")
+                                                    .size(11.5)
+                                                    .color(palette.text_secondary),
+                                            )
+                                            .fill(Color32::from_white_alpha(12))
+                                            .rounding(8.0),
+                                        );
+                                        if reset.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                            config.appearance.custom_primary = "#8B5CF6".to_string();
+                                            config.appearance.custom_secondary = "#181822".to_string();
+                                            config.appearance.custom_background = "#0A0A0E".to_string();
+                                            config.appearance.custom_text = "#F4F4F6".to_string();
+                                            *on_save_config = true;
+                                        }
+                                    });
+                                });
+                                ui.add_space(8.0);
+                                custom_color_row(
+                                    ui,
+                                    "Primary (Accent)",
+                                    &mut config.appearance.custom_primary,
+                                    Color32::from_rgb(139, 92, 246),
+                                    palette,
+                                    on_save_config,
+                                );
+                                custom_color_row(
+                                    ui,
+                                    "Secondary (Cards & Surface)",
+                                    &mut config.appearance.custom_secondary,
+                                    Color32::from_rgb(24, 24, 34),
+                                    palette,
+                                    on_save_config,
+                                );
+                                custom_color_row(
+                                    ui,
+                                    "Background",
+                                    &mut config.appearance.custom_background,
+                                    Color32::from_rgb(10, 10, 14),
+                                    palette,
+                                    on_save_config,
+                                );
+                                custom_color_row(
+                                    ui,
+                                    "Text",
+                                    &mut config.appearance.custom_text,
+                                    Color32::from_rgb(244, 244, 246),
+                                    palette,
+                                    on_save_config,
+                                );
+                            });
+                    }
 
                     ui.add_space(12.0);
                     toggle_row(ui, "anim_toggle", &mut config.appearance.animations_enabled, "Smooth UI Animations", palette, on_save_config);
@@ -540,4 +611,31 @@ fn toggle_row(
         *value = !*value;
         *on_save_config = true;
     }
+}
+
+fn custom_color_row(
+    ui: &mut Ui,
+    label: &str,
+    hex_value: &mut String,
+    fallback: Color32,
+    palette: &ThemePalette,
+    on_save_config: &mut bool,
+) {
+    let mut color = crate::theme::parse_hex_color(hex_value, fallback);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(label).size(13.0).color(palette.text_primary));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if egui::color_picker::color_edit_button_srgba(ui, &mut color, egui::color_picker::Alpha::Opaque).changed() {
+                *hex_value = crate::theme::format_hex_color(color);
+                *on_save_config = true;
+            }
+            ui.label(
+                egui::RichText::new(hex_value.as_str())
+                    .family(egui::FontFamily::Monospace)
+                    .size(11.5)
+                    .color(palette.text_dim),
+            );
+        });
+    });
+    ui.add_space(4.0);
 }

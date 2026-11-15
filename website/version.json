@@ -1,5 +1,5 @@
 {
-  "version": "1.0.1",
+  "version": "1.0.2",
   "download_url": "https://upld.top/downloads",
-  "notes": "Improved Playlist Transfer layout and clipboard paste, added mobile playlist import, and on-demand Android file picker permissions."
+  "notes": "Added Custom Theme color pickers, fixed Linux GTK startup and AppImage bundling, fixed macOS .app signing/icon/Retina support, and moved config/data to writable per-user directories."
 }

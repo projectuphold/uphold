@@ -223,6 +223,7 @@ pub fn render_artist_detail_view(
 
         ui.add_space(if compact { 14.0 } else { 20.0 });
 
+        // Hero Banner
         ui.horizontal(|ui| {
             ui.add_space(pad);
             let hero_h = if compact { 176.0 } else { 190.0 };
@@ -301,6 +302,7 @@ pub fn render_artist_detail_view(
 
         ui.add_space(if compact { 22.0 } else { 30.0 });
 
+        // Top Songs
         ui.horizontal(|ui| {
             ui.add_space(pad);
             ui.label(egui::RichText::new("Top Songs").family(widgets::bold()).size(20.0).color(palette.text_primary));
@@ -402,6 +404,7 @@ pub fn render_artist_detail_view(
             }
         }
 
+        // Albums & Releases
         if !artist.albums.is_empty() {
             ui.add_space(if compact { 24.0 } else { 32.0 });
             ui.horizontal(|ui| {

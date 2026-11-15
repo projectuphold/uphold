@@ -18,17 +18,42 @@ fn main() -> eframe::Result<()> {
         .unwrap_or_else(|| PathBuf::from("."));
 
     let bin_dir = exe_dir.join("bin");
+    let mut extra_paths: Vec<PathBuf> = Vec::new();
     if bin_dir.is_dir() {
-        let mut paths = vec![bin_dir];
-        if let Some(existing) = std::env::var_os("PATH") {
-            paths.extend(std::env::split_paths(&existing));
+        extra_paths.push(bin_dir);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for p in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            let pb = PathBuf::from(p);
+            if pb.is_dir() {
+                extra_paths.push(pb);
+            }
         }
-        if let Ok(joined) = std::env::join_paths(paths) {
+    }
+    #[cfg(unix)]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            let local_bin = PathBuf::from(home).join(".local").join("bin");
+            if local_bin.is_dir() {
+                extra_paths.push(local_bin);
+            }
+        }
+        let nix_sw = PathBuf::from("/run/current-system/sw/bin");
+        if nix_sw.is_dir() {
+            extra_paths.push(nix_sw);
+        }
+    }
+    if !extra_paths.is_empty() {
+        if let Some(existing) = std::env::var_os("PATH") {
+            extra_paths.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(extra_paths) {
             std::env::set_var("PATH", joined);
         }
     }
 
-    let config_path = exe_dir.join("config.toml");
+    let config_path = resolve_config_path(&exe_dir);
 
     let icon_data = load_app_icon();
 
@@ -55,6 +80,51 @@ fn main() -> eframe::Result<()> {
         native_options,
         Box::new(move |cc| Ok(Box::new(UpholdApp::new(cc, config_path)))),
     )
+}
+
+fn resolve_config_path(exe_dir: &PathBuf) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let portable = exe_dir.join("config.toml");
+        if portable.exists() {
+            return portable;
+        }
+        let probe = exe_dir.join(".uphold_write_probe");
+        if std::fs::write(&probe, b"").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            return portable;
+        }
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return PathBuf::from(appdata).join("UPHOLD").join("config.toml");
+        }
+        portable
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("UPHOLD")
+                .join("config.toml");
+        }
+        exe_dir.join("config.toml")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+            if !xdg.is_empty() {
+                return PathBuf::from(xdg).join("uphold").join("config.toml");
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home)
+                .join(".config")
+                .join("uphold")
+                .join("config.toml");
+        }
+        exe_dir.join("config.toml")
+    }
 }
 
 fn load_app_icon() -> Option<egui::IconData> {

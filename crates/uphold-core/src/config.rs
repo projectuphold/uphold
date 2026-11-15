@@ -27,10 +27,34 @@ fn default_true() -> bool {
     true
 }
 
+fn default_custom_primary() -> String {
+    "#8B5CF6".to_string()
+}
+
+fn default_custom_secondary() -> String {
+    "#181822".to_string()
+}
+
+fn default_custom_background() -> String {
+    "#0A0A0E".to_string()
+}
+
+fn default_custom_text() -> String {
+    "#F4F4F6".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppearanceConfig {
     pub theme: ThemeMode,
     pub accent_color: String,
+    #[serde(default = "default_custom_primary")]
+    pub custom_primary: String,
+    #[serde(default = "default_custom_secondary")]
+    pub custom_secondary: String,
+    #[serde(default = "default_custom_background")]
+    pub custom_background: String,
+    #[serde(default = "default_custom_text")]
+    pub custom_text: String,
     pub animations_enabled: bool,
     pub blur_enabled: bool,
     pub compact_mode: bool,
@@ -87,6 +111,10 @@ impl Default for AppConfig {
             appearance: AppearanceConfig {
                 theme: ThemeMode::Liquid,
                 accent_color: "#8B5CF6".to_string(),
+                custom_primary: default_custom_primary(),
+                custom_secondary: default_custom_secondary(),
+                custom_background: default_custom_background(),
+                custom_text: default_custom_text(),
                 animations_enabled: true,
                 blur_enabled: true,
                 compact_mode: false,
