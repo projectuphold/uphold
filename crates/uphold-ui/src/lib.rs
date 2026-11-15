@@ -3246,8 +3246,9 @@ fn spawn_update_check(tx: Sender<AsyncPlaybackMsg>, ctx: egui::Context) {
             .timeout(std::time::Duration::from_secs(5))
             .build();
         let Ok(resp) = agent
-            .get("https://upld.top/version.json")
+            .get("https://api.github.com/repos/4blocksdown/uphold/releases/latest")
             .set("User-Agent", "UPHOLD-Updater/1.0")
+            .set("Accept", "application/vnd.github+json")
             .call()
         else {
             return;
@@ -3255,23 +3256,27 @@ fn spawn_update_check(tx: Sender<AsyncPlaybackMsg>, ctx: egui::Context) {
         let Ok(json) = resp.into_json::<serde_json::Value>() else {
             return;
         };
-        let Some(remote_ver) = json.get("version").and_then(|v| v.as_str()) else {
+        let has_assets = json
+            .get("assets")
+            .and_then(|a| a.as_array())
+            .is_some_and(|a| !a.is_empty());
+        if !has_assets {
+            return;
+        }
+        let Some(tag_name) = json.get("tag_name").and_then(|v| v.as_str()) else {
             return;
         };
+        let remote_ver = tag_name.trim().trim_start_matches(['v', 'V']);
         let current_ver = env!("CARGO_PKG_VERSION");
         if parse_semver_tuple(remote_ver) > parse_semver_tuple(current_ver) {
-            let download_url = json
-                .get("download_url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("https://upld.top/downloads")
-                .to_string();
+            let download_url = "https://upld.top/downloads".to_string();
             let notes = json
-                .get("notes")
+                .get("body")
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
             let _ = tx.send(AsyncPlaybackMsg::UpdateAvailable {
-                version: remote_ver.trim().to_string(),
+                version: remote_ver.to_string(),
                 download_url,
                 notes,
             });
