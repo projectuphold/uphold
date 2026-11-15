@@ -238,18 +238,28 @@ impl SetupWizardApp {
 
             let _ = tx.send(InstallMsg::Progress(0.92, "Saving configuration & shortcuts...".to_string()));
 
-            let mut config = AppConfig::default();
-            config.general.user_name = user_name;
+            let config_path = install_dir.join("config.toml");
+            let mut config = if config_path.exists() {
+                AppConfig::load_or_create(&config_path).unwrap_or_default()
+            } else {
+                let mut c = AppConfig::default();
+                c.general.user_name = user_name;
+                c.appearance.theme = selected_theme;
+                c.storage.music_dir = music_dir;
+                c.storage.cache_dir = cache_dir;
+                c.storage.artwork_dir = artwork_dir;
+                c.storage.database_path = db_path;
+                c
+            };
             config.general.first_run_completed = true;
-            config.appearance.theme = selected_theme;
-            config.storage.music_dir = music_dir;
-            config.storage.cache_dir = cache_dir;
-            config.storage.artwork_dir = artwork_dir;
-            config.storage.database_path = db_path;
-            config.advanced.yt_dlp_path = ytdlp_path;
-            config.advanced.ffmpeg_path = ffmpeg_path;
+            if config.advanced.yt_dlp_path.trim().is_empty() {
+                config.advanced.yt_dlp_path = ytdlp_path;
+            }
+            if config.advanced.ffmpeg_path.trim().is_empty() {
+                config.advanced.ffmpeg_path = ffmpeg_path;
+            }
 
-            let _ = config.save(&install_dir.join("config.toml"));
+            let _ = config.save(&config_path);
             let _ = fs::write(install_dir.join("Launch UPHOLD.bat"), "@echo off\r\nstart \"\" uphold.exe\r\n");
 
             let uninstall_exe = install_dir.join("uninstall.exe");
@@ -705,11 +715,20 @@ fn run_cli_setup() {
         let _ = fs::remove_file(&zip_path);
     }
     let _ = Database::open(&data_dir.join("uphold.db"));
-    let mut config = AppConfig::default();
+    let config_path = exe_dir.join("config.toml");
+    let mut config = if config_path.exists() {
+        AppConfig::load_or_create(&config_path).unwrap_or_default()
+    } else {
+        AppConfig::default()
+    };
     config.general.first_run_completed = true;
-    config.advanced.yt_dlp_path = ytdlp_path;
-    config.advanced.ffmpeg_path = ffmpeg_path;
-    let _ = config.save(&exe_dir.join("config.toml"));
+    if config.advanced.yt_dlp_path.trim().is_empty() {
+        config.advanced.yt_dlp_path = ytdlp_path;
+    }
+    if config.advanced.ffmpeg_path.trim().is_empty() {
+        config.advanced.ffmpeg_path = ffmpeg_path;
+    }
+    let _ = config.save(&config_path);
     let target_exe = exe_dir.join("uphold.exe");
     let uninstall_exe = exe_dir.join("uninstall.exe");
     let _ = fs::write(&uninstall_exe, EMBEDDED_UNINSTALL_EXE);
