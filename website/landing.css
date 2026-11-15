@@ -260,7 +260,7 @@ ul, ol { list-style: none; }
 .footer-links { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; }
 .footer-links a { color: var(--fg-muted); text-decoration: none; transition: color 0.2s ease; }
 .footer-links a:hover { color: var(--fg); }
-.footer-gh, .footer-social { display: inline-flex; }
+.footer-gh { display: inline-flex; }
 .legal-note { margin-top: 18px; font-size: 0.8rem; line-height: 1.55; max-width: 780px; }
 
 
