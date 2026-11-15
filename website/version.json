@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.0.1",
   "download_url": "https://upld.top/downloads",
-  "notes": "Latest stable release of UPHOLD."
+  "notes": "Improved Playlist Transfer layout and clipboard paste, added mobile playlist import, and on-demand Android file picker permissions."
 }

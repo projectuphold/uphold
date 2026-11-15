@@ -99,7 +99,7 @@ jobs:
             <key>CFBundleName</key><string>UPHOLD</string>
             <key>CFBundleDisplayName</key><string>UPHOLD</string>
             <key>CFBundleIdentifier</key><string>com.uphold.music</string>
-            <key>CFBundleVersion</key><string>1.0.0</string>
+            <key>CFBundleVersion</key><string>1.0.1</string>
             <key>CFBundleExecutable</key><string>uphold</string>
             <key>CFBundlePackageType</key><string>APPL</string>
           </dict>
