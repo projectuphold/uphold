@@ -1,5 +1,5 @@
 {
-  "version": "1.0.2",
+  "version": "1.0.3",
   "download_url": "https://upld.top/downloads",
-  "notes": "Added Custom Theme color pickers, fixed Linux GTK startup and AppImage bundling, fixed macOS .app signing/icon/Retina support, and moved config/data to writable per-user directories."
+  "notes": "Fixed blank window when restoring UPHOLD from the system tray, plus Custom Theme color pickers, Linux GTK/AppImage fixes, macOS .app signing/Retina support, and per-user data directories."
 }
