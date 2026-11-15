@@ -619,6 +619,30 @@ impl eframe::App for UpholdApp {
             audio_status.state,
             uphold_audio::PlaybackState::Playing | uphold_audio::PlaybackState::Buffering
         );
+        let platform_events = self.platform.poll_events();
+        for pev in &platform_events {
+            match pev {
+                PlatformEvent::TraySetVisible(visible) => {
+                    self.hidden_to_tray = !visible;
+                    self.bg_hidden_flag.store(self.hidden_to_tray, std::sync::atomic::Ordering::Relaxed);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(*visible));
+                    if *visible {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        platform::restore_and_focus_window();
+                    }
+                }
+                PlatformEvent::TrayQuit => {
+                    self.audio.stop();
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    std::process::exit(0);
+                }
+                _ => {}
+            }
+        }
+
         let is_minimized = ctx.input(|i| i.viewport().minimized == Some(true));
         if self.hidden_to_tray {
             let cur = audio_status.current_track.as_ref();
@@ -693,7 +717,7 @@ impl eframe::App for UpholdApp {
         let mut on_open_artist: Option<String> = None;
         let mut on_open_album: Option<Album> = None;
 
-        for pev in self.platform.poll_events() {
+        for pev in platform_events {
             match pev {
                 PlatformEvent::Play => self.audio.resume(),
                 PlatformEvent::Pause => self.audio.pause(),
@@ -701,23 +725,7 @@ impl eframe::App for UpholdApp {
                 PlatformEvent::Next => on_prev_next = Some(true),
                 PlatformEvent::Previous => on_prev_next = Some(false),
                 PlatformEvent::Stop => self.audio.stop(),
-                PlatformEvent::TraySetVisible(visible) => {
-                    self.hidden_to_tray = !visible;
-                    self.bg_hidden_flag.store(self.hidden_to_tray, std::sync::atomic::Ordering::Relaxed);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(visible));
-                    if visible {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                        platform::restore_and_focus_window();
-                    }
-                }
-                PlatformEvent::TrayQuit => {
-                    self.audio.stop();
-                    self.allow_close = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    std::process::exit(0);
-                }
+                PlatformEvent::TraySetVisible(_) | PlatformEvent::TrayQuit => {}
             }
         }
 
