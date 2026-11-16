@@ -96,12 +96,22 @@ fn main() -> eframe::Result<()> {
     {
         if let Ok(exe) = std::env::current_exe() {
             let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-            let status = std::process::Command::new(exe)
-                .args(args)
+            let mut cmd = std::process::Command::new(&exe);
+            cmd.args(args)
                 .env("UPHOLD_X11_FALLBACK", "1")
                 .env("WINIT_UNIX_BACKEND", "x11")
-                .env_remove("WAYLAND_DISPLAY")
-                .status();
+                .env_remove("WAYLAND_DISPLAY");
+            if let Some(lib_dir) = exe.parent().and_then(|p| p.parent()).map(|p| p.join("lib")) {
+                if lib_dir.is_dir() {
+                    let existing = std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
+                    let mut paths = vec![lib_dir];
+                    paths.extend(std::env::split_paths(&existing));
+                    if let Ok(joined) = std::env::join_paths(paths) {
+                        cmd.env("LD_LIBRARY_PATH", joined);
+                    }
+                }
+            }
+            let status = cmd.status();
             if let Ok(s) = status {
                 if s.success() {
                     return Ok(());
