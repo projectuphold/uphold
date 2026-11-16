@@ -94,15 +94,19 @@ impl Seek for ChunkedAudioStream {
             SeekFrom::Start(n) => n as i64,
             SeekFrom::Current(off) => self.pos as i64 + off,
             SeekFrom::End(off) => {
-                let total = if let Some(t) = *self.state.total_size.lock() {
+                let mut total_opt = *self.state.total_size.lock();
+                while total_opt.is_none()
+                    && !self.state.finished.load(Ordering::Acquire)
+                    && !self.state.cancelled.load(Ordering::Acquire)
+                {
+                    let mut guard = self.state.notify_lock.lock();
+                    self.state.notify_cvar.wait_for(&mut guard, Duration::from_millis(100));
+                    total_opt = *self.state.total_size.lock();
+                }
+                let total = if let Some(t) = total_opt {
                     t
-                } else if self.state.finished.load(Ordering::Acquire) {
-                    self.state.downloaded.load(Ordering::Acquire)
                 } else {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "Stream length unknown while downloading chunks",
-                    ));
+                    self.state.downloaded.load(Ordering::Acquire)
                 };
                 total as i64 + off
             }

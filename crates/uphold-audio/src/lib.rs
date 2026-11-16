@@ -164,8 +164,11 @@ impl AudioEngineInner {
             }
         };
 
-        let decoder = Decoder::new(BufReader::new(stream))
-            .map_err(|e| format!("Could not decode chunked audio stream: {}", e))?;
+        let decoder = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Decoder::new(BufReader::new(stream))
+        }))
+        .map_err(|_| "Audio decoder panicked while probing stream".to_string())?
+        .map_err(|e| format!("Could not decode chunked audio stream: {}", e))?;
 
         if let Some(old_sink) = self.sink.take() {
             old_sink.stop();
