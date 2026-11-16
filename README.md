@@ -20,7 +20,7 @@
 ---
 
 > [!TIP]
-> ** UPHOLD is free, time isn't. If you wish to support this project, please donate here: https://ko-fi.com/4pixels
+> **UPHOLD is free, time isn't. If you wish to support this project, please donate here: https://ko-fi.com/4pixels**
 
 ## ⚡ Installation
 
