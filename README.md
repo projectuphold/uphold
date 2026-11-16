@@ -20,7 +20,7 @@
 ---
 
 > [!TIP]
-> **As simple as double-clicking a file.** Download [`uphold-setup.exe`](https://upld.top/downloads), double-click it, and let the installer handle the rest.
+> **UPHOLD is free, time isn't. If you wish to support this project, please donate here: https://ko-fi.com/4pixels
 
 ## ⚡ Installation
 
