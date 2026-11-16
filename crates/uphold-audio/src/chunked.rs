@@ -349,15 +349,41 @@ pub fn start_ytdlp_chunked_stream(
         .open(&part_path)
         .map_err(|e| format!("Failed to create part file {:?}: {}", part_path, e))?;
 
+    let mut ff_probe = Command::new(ffmpeg_bin);
+    ff_probe
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    ff_probe.creation_flags(0x08000000);
+    let has_ffmpeg = ff_probe.status().map(|s| s.success()).unwrap_or(false);
+
+    let mut qjs_probe = Command::new("qjs");
+    qjs_probe
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    qjs_probe.creation_flags(0x08000000);
+    let has_qjs = qjs_probe.status().map(|s| s.success()).unwrap_or(false);
+
+    let fmt = if has_ffmpeg {
+        "bestaudio/best"
+    } else {
+        "bestaudio[ext=webm]/bestaudio"
+    };
     let mut ytdlp_args = vec![
         "-f",
-        "bestaudio/best",
+        fmt,
         "--match-filter",
         "!is_live & duration >= 20 & duration <= 1200",
         "-o",
         "-",
         "--no-warnings",
     ];
+    if has_qjs {
+        ytdlp_args.extend(["--js-runtimes", "quickjs"]);
+    }
     if target.starts_with("ytsearch") || target.contains("music.youtube.com/search") {
         ytdlp_args.extend(["--playlist-items", "1:1"]);
     } else {
@@ -382,48 +408,53 @@ pub fn start_ytdlp_chunked_stream(
         .take()
         .ok_or_else(|| "Failed to capture yt-dlp stdout".to_string())?;
 
-    let mut ffmpeg_cmd = Command::new(ffmpeg_bin);
-    ffmpeg_cmd
-        .args(&[
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            "pipe:0",
-            "-vn",
-            "-f",
-            "mp3",
-            "-b:a",
-            "192k",
-            "pipe:1",
-        ])
-        .stdin(ytdlp_stdout)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    ffmpeg_cmd.creation_flags(0x08000000);
+    let (mut ffmpeg_child, mut audio_reader): (Option<std::process::Child>, Box<dyn Read + Send>) =
+        if has_ffmpeg {
+            let mut ffmpeg_cmd = Command::new(ffmpeg_bin);
+            ffmpeg_cmd
+                .args(&[
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    "pipe:0",
+                    "-vn",
+                    "-f",
+                    "mp3",
+                    "-b:a",
+                    "192k",
+                    "pipe:1",
+                ])
+                .stdin(ytdlp_stdout)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            #[cfg(windows)]
+            ffmpeg_cmd.creation_flags(0x08000000);
 
-    let mut ffmpeg_child = ffmpeg_cmd
-        .spawn()
-        .map_err(|e| {
-            let _ = ytdlp_child.kill();
-            format!("Failed to spawn ffmpeg: {}", e)
-        })?;
-
-    let mut ffmpeg_stdout = ffmpeg_child
-        .stdout
-        .take()
-        .ok_or_else(|| "Failed to capture ffmpeg stdout".to_string())?;
+            let mut child = ffmpeg_cmd.spawn().map_err(|e| {
+                let _ = ytdlp_child.kill();
+                format!("Failed to spawn ffmpeg: {}", e)
+            })?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| "Failed to capture ffmpeg stdout".to_string())?;
+            (Some(child), Box::new(stdout))
+        } else {
+            (None, Box::new(ytdlp_stdout))
+        };
 
     // wait for first 48kb chunk before playing
     let mut initial_buf = Vec::with_capacity(64 * 1024);
     let mut tmp = [0u8; 16 * 1024];
     while initial_buf.len() < 48 * 1024 {
-        match ffmpeg_stdout.read(&mut tmp) {
+        match audio_reader.read(&mut tmp) {
             Ok(0) => break,
             Ok(n) => initial_buf.extend_from_slice(&tmp[..n]),
             Err(e) => {
-                let _ = ffmpeg_child.kill();
+                if let Some(ref mut ff) = ffmpeg_child {
+                    let _ = ff.kill();
+                }
                 let _ = ytdlp_child.kill();
                 return Err(format!("Failed reading initial audio chunk: {}", e));
             }
@@ -431,9 +462,11 @@ pub fn start_ytdlp_chunked_stream(
     }
 
     if initial_buf.is_empty() {
-        let _ = ffmpeg_child.kill();
+        if let Some(ref mut ff) = ffmpeg_child {
+            let _ = ff.kill();
+        }
         let _ = ytdlp_child.kill();
-        return Err("yt-dlp/ffmpeg produced empty audio stream".to_string());
+        return Err("yt-dlp produced empty audio stream".to_string());
     }
 
     writer.write_all(&initial_buf).map_err(|e| e.to_string())?;
@@ -464,13 +497,15 @@ pub fn start_ytdlp_chunked_stream(
         let mut buf = vec![0u8; 32 * 1024];
         loop {
             if bg_state.cancelled.load(Ordering::Acquire) {
-                let _ = ffmpeg_child.kill();
+                if let Some(ref mut ff) = ffmpeg_child {
+                    let _ = ff.kill();
+                    let _ = ff.wait();
+                }
                 let _ = ytdlp_child.kill();
-                let _ = ffmpeg_child.wait();
                 let _ = ytdlp_child.wait();
                 return;
             }
-            match ffmpeg_stdout.read(&mut buf) {
+            match audio_reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
                     if writer.write_all(&buf[..n]).is_err() || writer.flush().is_err() {
@@ -482,14 +517,18 @@ pub fn start_ytdlp_chunked_stream(
                 Err(e) => {
                     *bg_state.error.lock() = Some(e.to_string());
                     bg_state.notify_cvar.notify_all();
-                    let _ = ffmpeg_child.kill();
+                    if let Some(ref mut ff) = ffmpeg_child {
+                        let _ = ff.kill();
+                    }
                     let _ = ytdlp_child.kill();
                     return;
                 }
             }
         }
 
-        let _ = ffmpeg_child.wait();
+        if let Some(ref mut ff) = ffmpeg_child {
+            let _ = ff.wait();
+        }
         let _ = ytdlp_child.wait();
         let _ = writer.flush();
         drop(writer);

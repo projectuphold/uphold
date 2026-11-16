@@ -46,6 +46,9 @@ pub fn render_sidebar(
             0.0,
         );
     } else {
+        if palette.is_apple {
+            ui.painter().rect_filled(full, 0.0, palette.bg_surface);
+        }
         ui.painter().line_segment([full.right_top(), full.right_bottom()], Stroke::new(1.0_f32, palette.border));
     }
 

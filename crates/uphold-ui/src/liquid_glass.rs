@@ -107,17 +107,19 @@ pub fn paint_liquid_group(
         let gl = glow_painter.gl();
         GL_RENDERER.with(|cell| {
             let mut slot = cell.borrow_mut();
-            let renderer = slot.get_or_insert_with(|| LiquidGlassGl::new(gl));
-            renderer.draw(
-                gl,
-                &info,
-                count,
-                &prim_arr,
-                &radii_arr,
-                smin_k,
-                hover_f,
-                press_amt,
-            );
+            let renderer_opt = slot.get_or_insert_with(|| LiquidGlassGl::new(gl));
+            if let Some(renderer) = renderer_opt.as_mut() {
+                renderer.draw(
+                    gl,
+                    &info,
+                    count,
+                    &prim_arr,
+                    &radii_arr,
+                    smin_k,
+                    hover_f,
+                    press_amt,
+                );
+            }
         });
     });
 
@@ -128,7 +130,7 @@ pub fn paint_liquid_group(
 }
 
 thread_local! {
-    static GL_RENDERER: RefCell<Option<LiquidGlassGl>> = const { RefCell::new(None) };
+    static GL_RENDERER: RefCell<Option<Option<LiquidGlassGl>>> = const { RefCell::new(None) };
 }
 
 struct LiquidGlassGl {
@@ -287,7 +289,7 @@ void main() {
 "#;
 
 impl LiquidGlassGl {
-    fn new(gl: &glow::Context) -> Self {
+    fn new(gl: &glow::Context) -> Option<Self> {
         let (v_hdr, f_hdr) = if cfg!(target_os = "android") {
             ("#version 300 es\n", "#version 300 es\nprecision highp float;\n")
         } else {
@@ -298,20 +300,25 @@ impl LiquidGlassGl {
         let fs_src = format!("{f_hdr}{FRAG_BODY}");
 
         unsafe {
-            let program = gl.create_program().expect("create_program");
-            let vs = compile_shader(gl, glow::VERTEX_SHADER, &vs_src);
-            let fs = compile_shader(gl, glow::FRAGMENT_SHADER, &fs_src);
+            let program = gl.create_program().ok()?;
+            let vs = compile_shader(gl, glow::VERTEX_SHADER, &vs_src)?;
+            let fs = compile_shader(gl, glow::FRAGMENT_SHADER, &fs_src)?;
             gl.attach_shader(program, vs);
             gl.attach_shader(program, fs);
             gl.link_program(program);
-            if !gl.get_program_link_status(program) {
+            let linked = gl.get_program_link_status(program);
+            if !linked {
                 log::error!("LiquidGlass link error: {}", gl.get_program_info_log(program));
             }
             gl.delete_shader(vs);
             gl.delete_shader(fs);
+            if !linked {
+                gl.delete_program(program);
+                return None;
+            }
 
-            let vao = gl.create_vertex_array().expect("create_vertex_array");
-            let vbo = gl.create_buffer().expect("create_buffer");
+            let vao = gl.create_vertex_array().ok()?;
+            let vbo = gl.create_buffer().ok()?;
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
             let quad: [f32; 8] = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
@@ -321,7 +328,7 @@ impl LiquidGlassGl {
             gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
             gl.bind_vertex_array(None);
 
-            let backdrop_tex = gl.create_texture().expect("create_texture");
+            let backdrop_tex = gl.create_texture().ok()?;
             gl.bind_texture(glow::TEXTURE_2D, Some(backdrop_tex));
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
@@ -329,7 +336,7 @@ impl LiquidGlassGl {
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
             gl.bind_texture(glow::TEXTURE_2D, None);
 
-            Self {
+            Some(Self {
                 u_copy_origin: gl.get_uniform_location(program, "u_copy_origin"),
                 u_copy_size: gl.get_uniform_location(program, "u_copy_size"),
                 u_uv_max: gl.get_uniform_location(program, "u_uv_max"),
@@ -347,7 +354,7 @@ impl LiquidGlassGl {
                 backdrop_tex,
                 tex_w: 0,
                 tex_h: 0,
-            }
+            })
         }
     }
 
@@ -367,6 +374,9 @@ impl LiquidGlassGl {
         let screen_w = info.screen_size_px[0] as i32;
         let screen_h = info.screen_size_px[1] as i32;
         let clip = info.clip_rect_in_pixels();
+        if screen_w <= 1 || screen_h <= 1 || clip.width_px <= 0 || clip.height_px <= 0 {
+            return;
+        }
 
         let pad = (28.0 * ppp).ceil() as i32;
         let copy_x = (clip.left_px - pad).max(0);
@@ -461,12 +471,14 @@ impl LiquidGlassGl {
     }
 }
 
-unsafe fn compile_shader(gl: &glow::Context, shader_type: u32, src: &str) -> glow::Shader {
-    let shader = gl.create_shader(shader_type).expect("create_shader");
+unsafe fn compile_shader(gl: &glow::Context, shader_type: u32, src: &str) -> Option<glow::Shader> {
+    let shader = gl.create_shader(shader_type).ok()?;
     gl.shader_source(shader, src);
     gl.compile_shader(shader);
     if !gl.get_shader_compile_status(shader) {
         log::error!("LiquidGlass shader compile error: {}", gl.get_shader_info_log(shader));
+        gl.delete_shader(shader);
+        return None;
     }
-    shader
+    Some(shader)
 }

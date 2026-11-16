@@ -148,23 +148,15 @@ pub extern "C" fn android_main(app: android_activity::AndroidApp) {
         .internal_data_path()
         .unwrap_or_else(|| PathBuf::from("/data/local/tmp"));
     let _ = std::fs::create_dir_all(&data_dir);
-    let panic_path = data_dir.join("panic.log");
-    if panic_path.exists() {
-        let _ = std::fs::rename(&panic_path, data_dir.join("panic_prev.log"));
-    }
-    let panic_path_hook = panic_path.clone();
-    std::panic::set_hook(Box::new(move |info| {
-        use std::io::Write;
-        eprintln!("UPHOLD PANIC: {}", info);
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&panic_path_hook)
-        {
-            let _ = writeln!(f, "PANIC: {}", info);
-        }
-    }));
     let config_path = data_dir.join("config.toml");
+    let initial_cfg = uphold_core::config::AppConfig::load_or_create(&config_path).unwrap_or_default();
+    let log_dir = initial_cfg
+        .storage
+        .database_path
+        .parent()
+        .unwrap_or_else(|| data_dir.as_path())
+        .join("logs");
+    uphold_core::logging::init_logging(&log_dir, initial_cfg.advanced.debug_logging, env!("CARGO_PKG_VERSION"));
 
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let native_options = eframe::NativeOptions {

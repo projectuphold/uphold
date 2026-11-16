@@ -36,13 +36,13 @@ jobs:
             target/release/uphold-uninstall.exe
 
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libayatana-appindicator3-dev libxdo-dev imagemagick
+          sudo apt-get install -y libasound2-dev libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libayatana-appindicator3-dev libxdo-dev libfribidi-dev libwayland-dev imagemagick
       - uses: dtolnay/rust-toolchain@stable
       - name: Build Linux binary
         run: cargo build --release --bin uphold
@@ -51,6 +51,7 @@ jobs:
           mkdir -p AppDir/usr/bin AppDir/usr/share/icons/hicolor/256x256/apps
           cp target/release/uphold AppDir/usr/bin/uphold
           chmod +x AppDir/usr/bin/uphold
+
           convert assets/brand/uphold-logo.png -resize 256x256 AppDir/usr/share/icons/hicolor/256x256/apps/uphold.png
           cat << 'EOF' > AppDir/uphold.desktop
           [Desktop Entry]
@@ -63,10 +64,12 @@ jobs:
           curl -fsSL -o linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           chmod +x linuxdeploy-x86_64.AppImage
           EXTRA_LIBS=""
-          APPIND_LIB=$(ldconfig -p | awk '/libayatana-appindicator3\.so\.1/{print $NF; exit}')
-          if [ -n "$APPIND_LIB" ]; then
-            EXTRA_LIBS="--library $APPIND_LIB"
-          fi
+          for libname in libayatana-appindicator3.so.1 libfribidi.so.0 libxdo.so.3 libwayland-client.so.0 libwayland-egl.so.1 libxkbcommon.so.0 libgtk-3.so.0; do
+            LIB_PATH=$(ldconfig -p | awk -v l="$libname" '$1 == l {print $NF; exit}')
+            if [ -n "$LIB_PATH" ]; then
+              EXTRA_LIBS="$EXTRA_LIBS --library $LIB_PATH"
+            fi
+          done
           OUTPUT=UPHOLD-x86_64.AppImage ARCH=x86_64 ./linuxdeploy-x86_64.AppImage \
             --appimage-extract-and-run \
             --appdir AppDir \
@@ -117,8 +120,8 @@ jobs:
             <key>CFBundleName</key><string>UPHOLD</string>
             <key>CFBundleDisplayName</key><string>UPHOLD</string>
             <key>CFBundleIdentifier</key><string>com.uphold.music</string>
-            <key>CFBundleVersion</key><string>1.0.3</string>
-            <key>CFBundleShortVersionString</key><string>1.0.3</string>
+            <key>CFBundleVersion</key><string>1.0.4</string>
+            <key>CFBundleShortVersionString</key><string>1.0.4</string>
             <key>CFBundleExecutable</key><string>uphold</string>
             <key>CFBundleIconFile</key><string>uphold</string>
             <key>CFBundlePackageType</key><string>APPL</string>
@@ -148,7 +151,6 @@ jobs:
         run: |
           mkdir -p release-assets
           cp dist/uphold-windows-x86_64/uphold-setup.exe release-assets/uphold-setup-x86_64.exe
-          cp dist/uphold-windows-x86_64/uphold.exe release-assets/uphold.exe
           cp dist/uphold-linux-AppImage/UPHOLD-x86_64.AppImage release-assets/UPHOLD-x86_64.AppImage
           cp dist/uphold-macos-aarch64-apple-darwin/UPHOLD-aarch64-apple-darwin.dmg release-assets/UPHOLD-aarch64-apple-darwin.dmg
           cp dist/uphold-macos-x86_64-apple-darwin/UPHOLD-x86_64-apple-darwin.dmg release-assets/UPHOLD-x86_64-apple-darwin.dmg

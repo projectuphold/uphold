@@ -54,6 +54,14 @@ fn main() -> eframe::Result<()> {
     }
 
     let config_path = resolve_config_path(&exe_dir);
+    let initial_cfg = uphold_core::config::AppConfig::load_or_create(&config_path).unwrap_or_default();
+    let log_dir = initial_cfg
+        .storage
+        .database_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("logs");
+    uphold_core::logging::init_logging(&log_dir, initial_cfg.advanced.debug_logging, env!("CARGO_PKG_VERSION"));
 
     let icon_data = load_app_icon();
 

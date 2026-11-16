@@ -126,7 +126,17 @@ impl MetadataScanner {
         info!("Querying LRCLIB API for '{}' by '{}'", title, artist);
 
         let clean_title = title.split('(').next().unwrap_or(title).split('-').next().unwrap_or(title).trim();
-        let clean_artist = artist.split('(').next().unwrap_or(artist).trim();
+        let clean_artist = artist
+            .split(',')
+            .next()
+            .unwrap_or(artist)
+            .split(" - ")
+            .next()
+            .unwrap_or(artist)
+            .split('(')
+            .next()
+            .unwrap_or(artist)
+            .trim();
 
         let mut url = format!(
             "https://lrclib.net/api/get?track_name={}&artist_name={}",
@@ -185,12 +195,49 @@ impl MetadataScanner {
             .call()
         {
             if let Ok(arr) = resp.into_json::<Vec<serde_json::Value>>() {
+                let want_t = clean_title.to_lowercase();
+                let want_a = clean_artist.to_lowercase();
+                let primary_a = want_a.split_whitespace().next().unwrap_or("");
                 for item in arr {
+                    let cand_t = item
+                        .get("trackName")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_lowercase();
+                    let cand_a = item
+                        .get("artistName")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_lowercase();
+                    let title_ok = !want_t.is_empty()
+                        && (cand_t.contains(&want_t) || want_t.contains(&cand_t));
+                    let artist_ok = !primary_a.is_empty()
+                        && (cand_a.contains(&want_a)
+                            || want_a.contains(&cand_a)
+                            || cand_a.contains(primary_a));
+                    let dur_ok = match (duration, item.get("duration").and_then(|v| v.as_f64())) {
+                        (Some(d1), Some(d2)) if d1 > 1.0 && d2 > 1.0 => (d1 - d2).abs() <= 15.0,
+                        _ => true,
+                    };
+                    if !(title_ok && artist_ok && dur_ok) {
+                        continue;
+                    }
                     if let Some(synced) = item.get("syncedLyrics").and_then(|v| v.as_str()) {
                         if !synced.trim().is_empty() {
                             let mut data = Self::parse_lrc(synced);
                             data.source = "LRCLIB".to_string();
                             return Some(data);
+                        }
+                    }
+                    if let Some(plain) = item.get("plainLyrics").and_then(|v| v.as_str()) {
+                        if !plain.trim().is_empty() {
+                            return Some(LyricsData {
+                                found: true,
+                                synced: false,
+                                lines: Vec::new(),
+                                plain_lyrics: plain.to_string(),
+                                source: "LRCLIB Plain".to_string(),
+                            });
                         }
                     }
                 }

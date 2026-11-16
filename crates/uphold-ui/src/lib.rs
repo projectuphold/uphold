@@ -4,6 +4,7 @@ pub mod firebase;
 pub mod liquid_glass;
 pub mod platform;
 pub mod theme;
+pub mod updater;
 pub mod views;
 pub mod widgets;
 
@@ -20,7 +21,7 @@ use uphold_metadata::MetadataScanner;
 use uphold_transfer::TransferSession;
 use uphold_ytdlp::YtDlpService;
 
-use components::player_bar::render_player_bar;
+use components::player_bar::{render_apple_top_player_bar, render_player_bar};
 use components::queue_drawer::{render_audio_fx_window, render_queue_drawer, SleepTimerMode};
 use components::sidebar::{render_sidebar, NavView};
 use platform::{PlatformEvent, PlatformIntegration};
@@ -138,11 +139,55 @@ pub struct UpholdApp {
     last_cloud_sync: std::time::Instant,
     preload_toast: Option<(String, usize, usize, std::time::Instant)>,
     available_update: Option<(String, String, Option<String>)>,
+    update_state: std::sync::Arc<std::sync::Mutex<updater::UpdateState>>,
+    show_updated_modal: bool,
+    show_updated_whats_new: bool,
+    pending_crash_report: Option<String>,
+    cache_stats: (u64, u64),
+    cache_status: Option<String>,
+    diagnostics_status: Option<String>,
 }
 
 impl UpholdApp {
     pub fn new(cc: &eframe::CreationContext<'_>, config_path: PathBuf) -> Self {
-        let config = AppConfig::load_or_create(&config_path).unwrap_or_default();
+        let mut config = AppConfig::load_or_create(&config_path).unwrap_or_default();
+        let log_dir = config
+            .storage
+            .database_path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("logs");
+        #[cfg(not(target_os = "android"))]
+        {
+            let bin_dir = config
+                .storage
+                .database_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("bin");
+            uphold_ytdlp::prepend_bin_to_path(&bin_dir);
+            let bin_dir_bg = bin_dir.clone();
+            std::thread::spawn(move || {
+                uphold_ytdlp::ensure_runtime_tools(&bin_dir_bg);
+            });
+        }
+        uphold_core::logging::init_logging(&log_dir, config.advanced.debug_logging, updater::CURRENT_VERSION);
+        let pending_crash_report = uphold_core::logging::read_pending_crash(&log_dir);
+        let show_updated_modal = if !config.general.last_seen_version.is_empty()
+            && config.general.last_seen_version != updater::CURRENT_VERSION
+        {
+            true
+        } else {
+            if config.general.last_seen_version.is_empty() {
+                config.general.last_seen_version = updater::CURRENT_VERSION.to_string();
+                let _ = config.save(&config_path);
+            }
+            false
+        };
+        let cache_stats = (
+            dir_size_bytes(&config.storage.cache_dir),
+            dir_size_bytes(&config.storage.artwork_dir),
+        );
         let db = Database::open(&config.storage.database_path)
             .unwrap_or_else(|_| Database::in_memory().unwrap());
         let audio = AudioEngine::shared();
@@ -317,8 +362,29 @@ impl UpholdApp {
             last_cloud_sync: std::time::Instant::now(),
             preload_toast: None,
             available_update: None,
+            update_state: std::sync::Arc::new(std::sync::Mutex::new(updater::UpdateState::default())),
+            show_updated_modal,
+            show_updated_whats_new: false,
+            pending_crash_report,
+            cache_stats,
+            cache_status: None,
+            diagnostics_status: None,
         };
 
+        if app.config.general.check_updates {
+            let updates_dir = app
+                .config
+                .storage
+                .database_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("updates");
+            updater::check_for_updates_async(
+                std::sync::Arc::clone(&app.update_state),
+                updates_dir,
+                app.config.general.auto_update,
+            );
+        }
         spawn_update_check(app.playback_tx.clone(), cc.egui_ctx.clone());
 
         if let Some(sess) = app.firebase_session.clone() {
@@ -432,7 +498,18 @@ impl eframe::App for UpholdApp {
                         self.audio.stop();
                     }
                 }
-                AsyncPlaybackMsg::ArtistProfileReady(artist) => {
+                AsyncPlaybackMsg::ArtistProfileReady(mut artist) => {
+                    if let Some(ref prev) = self.active_artist {
+                        if artist.top_tracks.is_empty() && !prev.top_tracks.is_empty() {
+                            artist.top_tracks = prev.top_tracks.clone();
+                        }
+                        if artist.albums.is_empty() && !prev.albums.is_empty() {
+                            artist.albums = prev.albums.clone();
+                        }
+                        if artist.image_url.is_none() {
+                            artist.image_url = prev.image_url.clone();
+                        }
+                    }
                     self.covers.ensure_artist_cover(ctx, &artist);
                     for t in &artist.top_tracks {
                         self.covers.ensure_track_cover(ctx, t);
@@ -643,8 +720,11 @@ impl eframe::App for UpholdApp {
             }
         }
 
-        let is_minimized = ctx.input(|i| i.viewport().minimized == Some(true));
-        if self.hidden_to_tray {
+        let screen_rect = ctx.screen_rect();
+        let is_minimized = ctx.input(|i| i.viewport().minimized == Some(true))
+            || screen_rect.width() <= 1.0
+            || screen_rect.height() <= 1.0;
+        if self.hidden_to_tray || is_minimized {
             let cur = audio_status.current_track.as_ref();
             self.platform.sync_playback(
                 cur.map(|t| t.title.as_str()),
@@ -660,9 +740,7 @@ impl eframe::App for UpholdApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
             return;
         }
-        if is_minimized {
-            ctx.request_repaint_after(std::time::Duration::from_millis(1000));
-        } else if is_active_playback || self.pending_monitor_swap > 0 {
+        if is_active_playback || self.pending_monitor_swap > 0 {
             let interval_ms = if self.is_fullscreen {
                 if cfg!(target_os = "android") { 28 } else { 28 }
             } else if self.is_mini_player || self.show_lyrics_drawer {
@@ -1184,15 +1262,17 @@ impl eframe::App for UpholdApp {
                                     egui::pos2(info_r.min.x + 2.0, info_r.center().y - 19.0),
                                     egui::vec2(38.0, 38.0),
                                 );
-                                widgets::cover_equalizer_halo(
-                                    ui.painter(),
-                                    art_r,
-                                    7.0,
-                                    self.covers.color_for_track(tr),
-                                    &status.spectrum_bands,
-                                    is_playing,
-                                    ui.input(|i| i.time),
-                                );
+                                if !palette.is_apple {
+                                    widgets::cover_equalizer_halo(
+                                        ui.painter(),
+                                        art_r,
+                                        7.0,
+                                        self.covers.color_for_track(tr),
+                                        &status.spectrum_bands,
+                                        is_playing,
+                                        ui.input(|i| i.time),
+                                    );
+                                }
                                 widgets::artwork(ui, art_r, self.covers.get_for_track(tr), 7.0, palette.bg_card);
                                 let tx = art_r.max.x + 12.0;
                                 let tw = (info_r.max.x - tx).max(40.0);
@@ -1304,28 +1384,63 @@ impl eframe::App for UpholdApp {
                         );
                     });
 
-                egui::TopBottomPanel::bottom("player_panel")
-                    .resizable(false)
-                    .exact_height(84.0)
-                    .frame(egui::Frame::none().fill(if palette.is_liquid { egui::Color32::TRANSPARENT } else { palette.player_bg }))
-                    .show(ctx, |ui| {
-                        render_player_bar(
-                            ui,
-                            &mut self.audio,
-                            &palette,
-                            &self.covers,
-                            &mut self.is_fullscreen,
-                            &mut self.is_mini_player,
-                            &mut self.show_lyrics_drawer,
-                            &mut self.show_queue_drawer,
-                            &mut self.show_audio_fx,
-                            self.sleep_timer != SleepTimerMode::Off,
-                            &mut on_toggle_like,
-                            &mut on_prev_next,
-                            &mut on_swap_monitor,
-                            &mut on_open_artist,
-                        );
-                    });
+                if palette.is_apple {
+                    egui::TopBottomPanel::top("apple_player_panel")
+                        .resizable(false)
+                        .exact_height(62.0)
+                        .frame(egui::Frame::none().fill(palette.player_bg))
+                        .show(ctx, |ui| {
+                            let prev_rem_time = self.config.playback.show_remaining_time;
+                            render_apple_top_player_bar(
+                                ui,
+                                &mut self.audio,
+                                &palette,
+                                &self.covers,
+                                &mut self.is_fullscreen,
+                                &mut self.is_mini_player,
+                                &mut self.show_lyrics_drawer,
+                                &mut self.show_queue_drawer,
+                                &mut self.show_audio_fx,
+                                self.sleep_timer != SleepTimerMode::Off,
+                                &mut self.config.playback.show_remaining_time,
+                                &mut on_toggle_like,
+                                &mut on_prev_next,
+                                &mut on_swap_monitor,
+                                &mut on_open_artist,
+                            );
+                            if self.config.playback.show_remaining_time != prev_rem_time {
+                                on_save_config = true;
+                            }
+                        });
+                } else {
+                    egui::TopBottomPanel::bottom("player_panel")
+                        .resizable(false)
+                        .exact_height(84.0)
+                        .frame(egui::Frame::none().fill(if palette.is_liquid { egui::Color32::TRANSPARENT } else { palette.player_bg }))
+                        .show(ctx, |ui| {
+                            let prev_rem_time = self.config.playback.show_remaining_time;
+                            render_player_bar(
+                                ui,
+                                &mut self.audio,
+                                &palette,
+                                &self.covers,
+                                &mut self.is_fullscreen,
+                                &mut self.is_mini_player,
+                                &mut self.show_lyrics_drawer,
+                                &mut self.show_queue_drawer,
+                                &mut self.show_audio_fx,
+                                self.sleep_timer != SleepTimerMode::Off,
+                                &mut self.config.playback.show_remaining_time,
+                                &mut on_toggle_like,
+                                &mut on_prev_next,
+                                &mut on_swap_monitor,
+                                &mut on_open_artist,
+                            );
+                            if self.config.playback.show_remaining_time != prev_rem_time {
+                                on_save_config = true;
+                            }
+                        });
+                }
             }
 
             if self.show_queue_drawer {
@@ -1828,6 +1943,19 @@ impl eframe::App for UpholdApp {
                         }
                         NavView::Settings => {
                             let mut auth_action = views::settings::AuthAction::None;
+                            let mut settings_action = views::settings::SettingsAction::None;
+                            let log_dir = self
+                                .config
+                                .storage
+                                .database_path
+                                .parent()
+                                .unwrap_or_else(|| std::path::Path::new("."))
+                                .join("logs");
+                            let update_snapshot = self
+                                .update_state
+                                .lock()
+                                .map(|g| g.clone())
+                                .unwrap_or_default();
                             render_settings_view(
                                 ui,
                                 &mut self.config,
@@ -1842,7 +1970,93 @@ impl eframe::App for UpholdApp {
                                 self.pending_guest_sync,
                                 self.playlists.len(),
                                 &mut on_rescan_local,
+                                &mut settings_action,
+                                self.cache_stats,
+                                self.cache_status.as_deref(),
+                                &update_snapshot,
+                                &log_dir,
+                                self.diagnostics_status.as_deref(),
                             );
+                            match settings_action {
+                                views::settings::SettingsAction::ClearAudioCache => {
+                                    let freed = clear_dir_contents(&self.config.storage.cache_dir);
+                                    self.cache_stats = (
+                                        dir_size_bytes(&self.config.storage.cache_dir),
+                                        dir_size_bytes(&self.config.storage.artwork_dir),
+                                    );
+                                    self.cache_status = Some(format!("Cleared audio cache ({:.1} MB freed).", freed as f64 / (1024.0 * 1024.0)));
+                                }
+                                views::settings::SettingsAction::ClearArtworkCache => {
+                                    let freed = clear_dir_contents(&self.config.storage.artwork_dir);
+                                    self.cache_stats = (
+                                        dir_size_bytes(&self.config.storage.cache_dir),
+                                        dir_size_bytes(&self.config.storage.artwork_dir),
+                                    );
+                                    self.cache_status = Some(format!("Cleared artwork cache ({:.1} MB freed).", freed as f64 / (1024.0 * 1024.0)));
+                                }
+                                views::settings::SettingsAction::ClearAllCaches => {
+                                    let freed = clear_dir_contents(&self.config.storage.cache_dir)
+                                        + clear_dir_contents(&self.config.storage.artwork_dir);
+                                    self.cache_stats = (
+                                        dir_size_bytes(&self.config.storage.cache_dir),
+                                        dir_size_bytes(&self.config.storage.artwork_dir),
+                                    );
+                                    self.cache_status = Some(format!("Cleared all caches ({:.1} MB freed).", freed as f64 / (1024.0 * 1024.0)));
+                                }
+                                views::settings::SettingsAction::CheckUpdates => {
+                                    let updates_dir = self
+                                        .config
+                                        .storage
+                                        .database_path
+                                        .parent()
+                                        .unwrap_or_else(|| std::path::Path::new("."))
+                                        .join("updates");
+                                    updater::check_for_updates_async(
+                                        std::sync::Arc::clone(&self.update_state),
+                                        updates_dir,
+                                        self.config.general.auto_update,
+                                    );
+                                }
+                                views::settings::SettingsAction::DownloadUpdate => {
+                                    let updates_dir = self
+                                        .config
+                                        .storage
+                                        .database_path
+                                        .parent()
+                                        .unwrap_or_else(|| std::path::Path::new("."))
+                                        .join("updates");
+                                    updater::download_update_async(
+                                        std::sync::Arc::clone(&self.update_state),
+                                        updates_dir,
+                                    );
+                                }
+                                views::settings::SettingsAction::InstallUpdate => {
+                                    if let Some(dl_path) = update_snapshot.downloaded_path.as_ref() {
+                                        if let Err(err) = updater::apply_downloaded_update(dl_path) {
+                                            if let Ok(mut g) = self.update_state.lock() {
+                                                g.phase = updater::UpdatePhase::Error(err);
+                                            }
+                                        }
+                                    }
+                                }
+                                views::settings::SettingsAction::OpenReleaseNotes => {
+                                    self.show_updated_modal = true;
+                                    self.show_updated_whats_new = true;
+                                }
+                                views::settings::SettingsAction::CopyDiagnosticBundle => {
+                                    let bundle = uphold_core::logging::build_diagnostic_bundle(&log_dir, updater::CURRENT_VERSION);
+                                    ctx.copy_text(bundle);
+                                    self.diagnostics_status = Some("Copied normal & crash logs to clipboard!".to_string());
+                                }
+                                views::settings::SettingsAction::OpenLogsFolder => {
+                                    #[cfg(not(target_os = "android"))]
+                                    {
+                                        open_folder_in_os(&log_dir);
+                                        self.diagnostics_status = Some(format!("Opened {}", log_dir.display()));
+                                    }
+                                }
+                                views::settings::SettingsAction::None => {}
+                            }
                             let session_path = self.config.storage.database_path.with_file_name("firebase_session.json");
                             match auth_action {
                                 views::settings::AuthAction::SignIn => {
@@ -2053,6 +2267,52 @@ impl eframe::App for UpholdApp {
                 self.covers.get_logo(),
                 &mut on_finish_setup,
             );
+        } else if let Some(crash_text) = self.pending_crash_report.clone() {
+            let log_dir = self
+                .config
+                .storage
+                .database_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("logs");
+            let mut close_crash = false;
+            render_crash_modal(
+                ctx,
+                &palette,
+                &crash_text,
+                &log_dir,
+                &mut self.diagnostics_status,
+                &mut close_crash,
+            );
+            if close_crash {
+                uphold_core::logging::dismiss_pending_crash(&log_dir);
+                self.pending_crash_report = None;
+            }
+        } else if self.show_updated_modal {
+            let mut close_updated = false;
+            let notes = {
+                let g = self.update_state.lock().ok();
+                let body = g.as_ref().map(|s| s.release_notes.trim()).unwrap_or("");
+                if body.is_empty() {
+                    updater::built_in_release_notes(updater::CURRENT_VERSION)
+                } else {
+                    body.to_string()
+                }
+            };
+            render_updated_modal(
+                ctx,
+                &palette,
+                updater::CURRENT_VERSION,
+                &notes,
+                &mut self.show_updated_whats_new,
+                &mut close_updated,
+            );
+            if close_updated {
+                self.show_updated_modal = false;
+                self.show_updated_whats_new = false;
+                self.config.general.last_seen_version = updater::CURRENT_VERSION.to_string();
+                on_save_config = true;
+            }
         } else if let Some((ver, dl_url, notes)) = self.available_update.clone() {
             let mut dismiss = false;
             render_update_modal(
@@ -2228,26 +2488,20 @@ impl eframe::App for UpholdApp {
                     };
                     on_play_track = Some(active_list[next_idx].clone());
                 }
-            } else if self.audio.get_position_seconds() > 3.0 {
+            } else if self.config.playback.prev_restarts_after_3s && self.audio.get_position_seconds() > 3.0 {
                 self.audio.seek(0.0);
-            } else if let Some(prev_t) = self.audio.previous() {
-                if Some(&prev_t.id) != current_id.as_ref() {
-                    on_play_track = Some(prev_t);
-                } else if !active_list.is_empty() {
-                    let prev_idx = current_id
-                        .as_deref()
-                        .and_then(|cid| active_list.iter().position(|t| t.id == cid))
-                        .map(|i| (i + active_list.len() - 1) % active_list.len())
-                        .unwrap_or(0);
-                    on_play_track = Some(active_list[prev_idx].clone());
-                }
+            } else if let Some(prev_t) = self.audio.pop_previous() {
+                on_play_track = Some(prev_t);
             } else if !active_list.is_empty() {
                 let prev_idx = current_id
                     .as_deref()
                     .and_then(|cid| active_list.iter().position(|t| t.id == cid))
                     .map(|i| (i + active_list.len() - 1) % active_list.len())
                     .unwrap_or(0);
+                self.audio.mark_skip_next_history_push();
                 on_play_track = Some(active_list[prev_idx].clone());
+            } else {
+                self.audio.seek(0.0);
             }
         }
 
@@ -2595,6 +2849,7 @@ impl eframe::App for UpholdApp {
             if on_finish_setup {
                 self.show_setup_guide = false;
             }
+            uphold_core::logging::set_debug_enabled(self.config.advanced.debug_logging);
             self.audio.set_crossfade_seconds(self.config.playback.crossfade_seconds);
             let _ = self.config.save(&self.config_path);
         }
@@ -3317,7 +3572,7 @@ fn render_update_modal(
         .show(ctx, |ui| {
             egui::Frame::none()
                 .fill(palette.bg_card)
-                .stroke(egui::Stroke::new(1.2, widgets::with_alpha(palette.accent, 110)))
+                .stroke(egui::Stroke::new(1.2_f32, widgets::with_alpha(palette.accent, 110)))
                 .rounding(20.0)
                 .inner_margin(egui::Margin::symmetric(24.0, 22.0))
                 .show(ui, |ui| {
@@ -3406,6 +3661,305 @@ fn render_update_modal(
                         if upd_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             ctx.open_url(egui::OpenUrl::new_tab(download_url));
                             *dismiss = true;
+                        }
+                    });
+                });
+        });
+}
+
+#[cfg(not(target_os = "android"))]
+fn open_folder_in_os(path: &std::path::Path) {
+    let _ = std::fs::create_dir_all(path);
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer").arg(path).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(path).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
+fn dir_size_bytes(path: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                total += dir_size_bytes(&p);
+            } else if let Ok(meta) = entry.metadata() {
+                total += meta.len();
+            }
+        }
+    }
+    total
+}
+
+fn clear_dir_contents(path: &std::path::Path) -> u64 {
+    let mut freed = 0u64;
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                freed += dir_size_bytes(&p);
+                let _ = std::fs::remove_dir_all(&p);
+            } else if let Ok(meta) = entry.metadata() {
+                let len = meta.len();
+                if std::fs::remove_file(&p).is_ok() {
+                    freed += len;
+                }
+            }
+        }
+    }
+    freed
+}
+
+fn render_updated_modal(
+    ctx: &egui::Context,
+    palette: &ThemePalette,
+    version: &str,
+    release_notes: &str,
+    show_whats_new: &mut bool,
+    close: &mut bool,
+) {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new("uphold_updated_backdrop"))
+        .fixed_pos(screen.min)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            let (r, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(190));
+        });
+
+    let card_w = (screen.width() - 32.0).clamp(280.0, 480.0);
+    egui::Area::new(egui::Id::new("uphold_updated_card"))
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            egui::Frame::none()
+                .fill(palette.bg_card)
+                .stroke(egui::Stroke::new(1.2_f32, widgets::with_alpha(palette.accent, 110)))
+                .rounding(20.0)
+                .inner_margin(egui::Margin::symmetric(24.0, 22.0))
+                .show(ui, |ui| {
+                    ui.set_width(card_w - 48.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("UPHOLD was updated")
+                                .family(widgets::bold())
+                                .size(19.0)
+                                .color(palette.text_primary),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            egui::Frame::none()
+                                .fill(widgets::with_alpha(palette.accent, 36))
+                                .rounding(8.0)
+                                .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!("v{}", version))
+                                            .family(widgets::semibold())
+                                            .size(11.0)
+                                            .color(palette.accent),
+                                    );
+                                });
+                        });
+                    });
+
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new("You're now running the latest build of UPHOLD.")
+                            .size(13.0)
+                            .color(palette.text_secondary),
+                    );
+
+                    if *show_whats_new {
+                        ui.add_space(12.0);
+                        egui::Frame::none()
+                            .fill(palette.bg_surface)
+                            .stroke(egui::Stroke::new(1.0_f32, palette.border))
+                            .rounding(12.0)
+                            .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("updated_whats_new_scroll")
+                                    .max_height(220.0)
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            egui::RichText::new(release_notes)
+                                                .size(12.5)
+                                                .color(palette.text_primary),
+                                        );
+                                    });
+                            });
+                    }
+
+                    ui.add_space(18.0);
+                    ui.horizontal(|ui| {
+                        let btn_w = (ui.available_width() - 10.0) * 0.5;
+                        if widgets::pill_button(
+                            ui,
+                            ui.id().with("updated_whats_new_btn"),
+                            if *show_whats_new { "Hide What's New" } else { "Check what's new" },
+                            egui::vec2(btn_w, 38.0),
+                            11.0,
+                            palette.bg_surface,
+                            palette.text_primary,
+                            palette.accent,
+                            false,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            *show_whats_new = !*show_whats_new;
+                        }
+                        ui.add_space(10.0);
+                        if widgets::pill_button(
+                            ui,
+                            ui.id().with("updated_close_btn"),
+                            "Close",
+                            egui::vec2(btn_w, 38.0),
+                            11.0,
+                            palette.accent,
+                            Color32::WHITE,
+                            Color32::WHITE,
+                            true,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            *close = true;
+                        }
+                    });
+                });
+        });
+}
+
+fn render_crash_modal(
+    ctx: &egui::Context,
+    palette: &ThemePalette,
+    crash_text: &str,
+    log_dir: &std::path::Path,
+    diagnostics_status: &mut Option<String>,
+    close: &mut bool,
+) {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new("uphold_crash_backdrop"))
+        .fixed_pos(screen.min)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            let (r, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(200));
+        });
+
+    let card_w = (screen.width() - 32.0).clamp(300.0, 540.0);
+    let err_red = Color32::from_rgb(248, 113, 113);
+    egui::Area::new(egui::Id::new("uphold_crash_card"))
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            egui::Frame::none()
+                .fill(palette.bg_card)
+                .stroke(egui::Stroke::new(1.2_f32, widgets::with_alpha(err_red, 140)))
+                .rounding(18.0)
+                .inner_margin(egui::Margin::symmetric(24.0, 22.0))
+                .show(ui, |ui| {
+                    ui.set_width(card_w - 48.0);
+                    ui.label(
+                        egui::RichText::new("UPHOLD Crashed")
+                            .family(widgets::bold())
+                            .size(19.0)
+                            .color(err_red),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new("UPHOLD closed unexpectedly during your previous session. You can copy the crash & normal logs below to send for debugging.")
+                            .size(13.0)
+                            .color(palette.text_secondary),
+                    );
+                    ui.add_space(10.0);
+
+                    egui::Frame::none()
+                        .fill(Color32::from_black_alpha(110))
+                        .stroke(egui::Stroke::new(1.0_f32, palette.border))
+                        .rounding(10.0)
+                        .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("crash_modal_scroll")
+                                .max_height(210.0)
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(crash_text)
+                                            .family(egui::FontFamily::Monospace)
+                                            .size(11.0)
+                                            .color(palette.text_primary),
+                                    );
+                                });
+                        });
+
+                    if let Some(msg) = diagnostics_status.as_deref() {
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new(msg).size(12.0).color(palette.accent));
+                    }
+
+                    ui.add_space(16.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                        if widgets::pill_button(
+                            ui,
+                            ui.id().with("crash_copy_btn"),
+                            "Copy Crash & Logs",
+                            egui::vec2(158.0, 36.0),
+                            10.0,
+                            palette.accent,
+                            Color32::WHITE,
+                            Color32::WHITE,
+                            true,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            let bundle = uphold_core::logging::build_diagnostic_bundle(log_dir, updater::CURRENT_VERSION);
+                            ctx.copy_text(bundle);
+                            *diagnostics_status = Some("Copied crash & normal logs to clipboard!".to_string());
+                        }
+                        #[cfg(not(target_os = "android"))]
+                        if widgets::pill_button(
+                            ui,
+                            ui.id().with("crash_open_dir_btn"),
+                            "Open Logs Folder",
+                            egui::vec2(140.0, 36.0),
+                            10.0,
+                            palette.bg_surface,
+                            palette.text_primary,
+                            palette.accent,
+                            false,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            open_folder_in_os(log_dir);
+                        }
+                        if widgets::pill_button(
+                            ui,
+                            ui.id().with("crash_close_btn"),
+                            "Close",
+                            egui::vec2(96.0, 36.0),
+                            10.0,
+                            palette.bg_surface,
+                            palette.text_secondary,
+                            palette.accent,
+                            false,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            *close = true;
                         }
                     });
                 });

@@ -57,6 +57,7 @@ struct AudioEngineInner {
     shuffle_mode: bool,
     queue: Vec<Track>,
     history: Vec<Track>,
+    skip_next_history_push: bool,
     active_download: Option<Arc<ChunkedDownloadState>>,
     speed: f32,
     eq_state: Arc<RwLock<EqState>>,
@@ -106,6 +107,7 @@ impl AudioEngineInner {
             shuffle_mode: false,
             queue: Vec::new(),
             history: Vec::new(),
+            skip_next_history_push: false,
             active_download: None,
             speed: 1.0,
             eq_state: Arc::new(RwLock::new(EqState::default())),
@@ -125,8 +127,11 @@ impl AudioEngineInner {
     }
 
     pub fn prepare_buffering(&mut self, track: Track) {
+        let skip_push = std::mem::take(&mut self.skip_next_history_push);
         if let Some(current) = self.current_track.take() {
-            self.history.push(current);
+            if !skip_push && self.history.last().map(|t| t.id != current.id).unwrap_or(true) {
+                self.history.push(current);
+            }
         }
         if let Some(old_sink) = self.sink.take() {
             old_sink.stop();
@@ -159,7 +164,7 @@ impl AudioEngineInner {
             }
         };
 
-        let decoder = Decoder::new_mp3(BufReader::new(stream))
+        let decoder = Decoder::new(BufReader::new(stream))
             .map_err(|e| format!("Could not decode chunked audio stream: {}", e))?;
 
         if let Some(old_sink) = self.sink.take() {
@@ -196,8 +201,11 @@ impl AudioEngineInner {
     }
 
     pub fn play_track(&mut self, track: Track) -> Result<(), String> {
+        let skip_push = std::mem::take(&mut self.skip_next_history_push);
         if let Some(current) = self.current_track.take() {
-            self.history.push(current);
+            if !skip_push && self.history.last().map(|t| t.id != current.id).unwrap_or(true) {
+                self.history.push(current);
+            }
         }
 
         self.current_track = Some(track.clone());
@@ -456,13 +464,33 @@ impl AudioEngineInner {
         }
     }
 
-    pub fn previous(&mut self) -> Option<Track> {
-        if self.get_position_seconds() > 3.0 {
-            self.seek(0.0);
-            return self.current_track.clone();
+    pub fn pop_previous(&mut self) -> Option<Track> {
+        let current_id = self.current_track.as_ref().map(|t| t.id.clone());
+        while let Some(prev) = self.history.pop() {
+            if Some(&prev.id) != current_id.as_ref() {
+                if let Some(current) = self.current_track.clone() {
+                    if self.queue.first().map(|q| q.id != current.id).unwrap_or(true) {
+                        self.queue.insert(0, current);
+                    }
+                }
+                self.skip_next_history_push = true;
+                return Some(prev);
+            }
         }
+        None
+    }
 
-        if let Some(prev) = self.history.pop() {
+    pub fn mark_skip_next_history_push(&mut self) {
+        if let Some(current) = self.current_track.clone() {
+            if self.queue.first().map(|q| q.id != current.id).unwrap_or(true) {
+                self.queue.insert(0, current);
+            }
+        }
+        self.skip_next_history_push = true;
+    }
+
+    pub fn previous(&mut self) -> Option<Track> {
+        if let Some(prev) = self.pop_previous() {
             let _ = self.play_track(prev.clone());
             Some(prev)
         } else {
@@ -802,6 +830,14 @@ impl AudioEngine {
 
     pub fn previous(&self) -> Option<Track> {
         self.inner.lock().previous()
+    }
+
+    pub fn pop_previous(&self) -> Option<Track> {
+        self.inner.lock().pop_previous()
+    }
+
+    pub fn mark_skip_next_history_push(&self) {
+        self.inner.lock().mark_skip_next_history_push();
     }
 
     pub fn get_position_seconds(&self) -> f64 {

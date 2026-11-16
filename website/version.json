@@ -1,5 +1,5 @@
 {
-  "version": "1.0.3",
+  "version": "1.0.4",
   "download_url": "https://upld.top/downloads",
-  "notes": "Fixed blank window when restoring UPHOLD from the system tray, plus Custom Theme color pickers, Linux GTK/AppImage fixes, macOS .app signing/Retina support, and per-user data directories."
+  "notes": "Added the Apple Music redesign theme, categorized Settings with cache clearing and time-left/total-time toggle, built-in background updater with What's New modal, normal & crash logging with crash recovery popup, full Spotify playlist pagination (>100 tracks), Previous button fix, and auto-closing setup updates."
 }

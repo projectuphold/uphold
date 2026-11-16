@@ -228,7 +228,7 @@ impl CoverManager {
             return true;
         }
         if let Some(when) = self.failed_fetches.get(key) {
-            if when.elapsed() < Duration::from_secs(180) {
+            if when.elapsed() < Duration::from_secs(20) {
                 return true;
             }
             self.failed_fetches.remove(key);
@@ -249,7 +249,7 @@ impl CoverManager {
             return;
         }
 
-        if self.active_fetches.load(Ordering::Relaxed) >= 4 {
+        if self.active_fetches.load(Ordering::Relaxed) >= 8 {
             return;
         }
         self.active_fetches.fetch_add(1, Ordering::AcqRel);
@@ -282,7 +282,20 @@ impl CoverManager {
                 let clean_title = clean_search_term(&title);
                 let clean_artist = clean_search_term(artist.split(',').next().unwrap_or(&artist));
                 let primary_q = format!("{} {}", clean_artist, clean_title).trim().to_string();
-                fetched = fetch_itunes_art_verified(&agent, &primary_q, &clean_artist, &clean_title, "song");
+                fetched = fetch_itunes_art_verified(&agent, &primary_q, &clean_artist, &clean_title, "song")
+                    .or_else(|| {
+                        let base_title = clean_title.split('(').next().unwrap_or(&clean_title).trim();
+                        let fallback_q = format!("{} {}", clean_artist, base_title).trim().to_string();
+                        fetch_itunes_art_verified(&agent, &fallback_q, &clean_artist, base_title, "album")
+                    })
+                    .or_else(|| {
+                        let base_title = clean_title.split('(').next().unwrap_or(&clean_title).trim();
+                        fetch_deezer_art(&agent, &clean_artist, base_title)
+                    })
+                    .or_else(|| {
+                        let base_title = clean_title.split('(').next().unwrap_or(&clean_title).trim();
+                        fetch_cover_art_archive(&agent, &clean_artist, base_title)
+                    });
             }
 
             if fetched.is_none() {
@@ -315,7 +328,7 @@ impl CoverManager {
             return;
         }
 
-        if self.active_fetches.load(Ordering::Relaxed) >= 4 {
+        if self.active_fetches.load(Ordering::Relaxed) >= 8 {
             return;
         }
         self.active_fetches.fetch_add(1, Ordering::AcqRel);
@@ -327,7 +340,9 @@ impl CoverManager {
             .artwork_url
             .clone()
             .or_else(|| album.tracks.first().and_then(|t| t.artwork_url.clone()));
-        let query = format!("{} {}", clean_search_term(&album.artist), clean_search_term(&album.title));
+        let clean_alb_artist = clean_search_term(&album.artist);
+        let clean_alb_title = clean_search_term(&album.title);
+        let query = format!("{} {}", clean_alb_artist, clean_alb_title);
 
         std::thread::spawn(move || {
             let _guard = FetchGuard(active);
@@ -343,7 +358,9 @@ impl CoverManager {
 
             if fetched.is_none() {
                 fetched = fetch_itunes_art(&agent, &query, "album")
-                    .or_else(|| fetch_itunes_art(&agent, &query, "song"));
+                    .or_else(|| fetch_itunes_art(&agent, &query, "song"))
+                    .or_else(|| fetch_deezer_album_art(&agent, &clean_alb_artist, &clean_alb_title))
+                    .or_else(|| fetch_cover_art_archive(&agent, &clean_alb_artist, &clean_alb_title));
             }
 
             if let Some(bytes) = fetched {
@@ -369,7 +386,7 @@ impl CoverManager {
             return;
         }
 
-        if self.active_fetches.load(Ordering::Relaxed) >= 4 {
+        if self.active_fetches.load(Ordering::Relaxed) >= 8 {
             return;
         }
         self.active_fetches.fetch_add(1, Ordering::AcqRel);
@@ -529,7 +546,7 @@ impl CoverManager {
             return;
         }
 
-        if self.active_fetches.load(Ordering::Relaxed) >= 4 {
+        if self.active_fetches.load(Ordering::Relaxed) >= 8 {
             return;
         }
         self.active_fetches.fetch_add(1, Ordering::AcqRel);
@@ -787,4 +804,104 @@ fn decode_art_bytes(key: String, bytes: &[u8]) -> Option<DecodedArt> {
         avg,
         pal,
     })
+}
+
+fn fetch_deezer_art(agent: &ureq::Agent, artist: &str, title: &str) -> Option<Vec<u8>> {
+    let q = format!("{} {}", artist, title);
+    let q = q.trim();
+    if q.is_empty() {
+        return None;
+    }
+    let mut enc = String::with_capacity(q.len() * 2);
+    for b in q.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' {
+            enc.push(b as char);
+        } else if b == b' ' {
+            enc.push('+');
+        } else {
+            enc.push_str(&format!("%{:02X}", b));
+        }
+    }
+    let url = format!("https://api.deezer.com/search?q={}&limit=3", enc);
+    let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0").call().ok()?;
+    let json: serde_json::Value = resp.into_json().ok()?;
+    let data = json.get("data")?.as_array()?;
+    let want_t = title.to_lowercase();
+    let want_a = artist.split_whitespace().next().unwrap_or("").to_lowercase();
+    for item in data {
+        let cand_t = item.get("title").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+        let cand_a = item
+            .get("artist")
+            .and_then(|a| a.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let title_ok = want_t.is_empty() || cand_t.contains(&want_t) || want_t.contains(&cand_t);
+        let artist_ok = want_a.is_empty() || cand_a.contains(&want_a);
+        if !(title_ok && artist_ok) {
+            continue;
+        }
+        let img_url = item
+            .get("album")
+            .and_then(|a| a.get("cover_big").or_else(|| a.get("cover_medium")))
+            .and_then(|v| v.as_str())?;
+        if let Some(bytes) = fetch_image_bytes(agent, img_url) {
+            return Some(bytes);
+        }
+    }
+    None
+}
+
+fn fetch_deezer_album_art(agent: &ureq::Agent, artist: &str, album_title: &str) -> Option<Vec<u8>> {
+    let q = format!("{} {}", artist, album_title).trim().to_string();
+    if q.is_empty() {
+        return None;
+    }
+    let enc = url_encode(&q);
+    let url = format!("https://api.deezer.com/search/album?q={}&limit=3", enc);
+    let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0").call().ok()?;
+    let json: serde_json::Value = resp.into_json().ok()?;
+    let data = json.get("data")?.as_array()?;
+    for item in data {
+        let img_url = item
+            .get("cover_xl")
+            .or_else(|| item.get("cover_big"))
+            .or_else(|| item.get("cover_medium"))
+            .and_then(|v| v.as_str());
+        if let Some(u) = img_url {
+            if let Some(bytes) = fetch_image_bytes(agent, u) {
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
+fn fetch_cover_art_archive(agent: &ureq::Agent, artist: &str, title: &str) -> Option<Vec<u8>> {
+    let q = if artist.trim().is_empty() {
+        title.trim().to_string()
+    } else {
+        format!("release:\"{}\" AND artist:\"{}\"", title.trim(), artist.trim())
+    };
+    if q.is_empty() {
+        return None;
+    }
+    let enc = url_encode(&q);
+    let mb_url = format!("https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=2", enc);
+    let resp = agent
+        .get(&mb_url)
+        .set("User-Agent", "UPHOLD/1.0.4 ( https://upld.top )")
+        .call()
+        .ok()?;
+    let json: serde_json::Value = resp.into_json().ok()?;
+    let releases = json.get("releases")?.as_array()?;
+    for rel in releases {
+        if let Some(mbid) = rel.get("id").and_then(|v| v.as_str()) {
+            let caa_url = format!("https://coverartarchive.org/release/{}/front-500", mbid);
+            if let Some(bytes) = fetch_image_bytes(agent, &caa_url) {
+                return Some(bytes);
+            }
+        }
+    }
+    None
 }

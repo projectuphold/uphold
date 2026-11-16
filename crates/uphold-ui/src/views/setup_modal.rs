@@ -157,6 +157,7 @@ pub fn render_setup_modal(
                         ui.add_space(8.0);
 
                         let themes = [
+                            ThemeMode::Apple,
                             ThemeMode::Graphite,
                             ThemeMode::Liquid,
                             ThemeMode::Aurora,
@@ -164,6 +165,7 @@ pub fn render_setup_modal(
                             ThemeMode::Synthwave,
                             ThemeMode::Pixel,
                             ThemeMode::Monochrome,
+                            ThemeMode::Custom,
                         ];
                         let gap = 8.0;
                         ui.horizontal_wrapped(|ui| {

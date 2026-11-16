@@ -290,34 +290,148 @@ impl TransferEngine {
             .to_string();
 
         let mut tracks = Vec::new();
-        if let Some(list) = entity.get("trackList").and_then(|l| l.as_array()) {
-            for item in list {
-                let title = item
-                    .get("title")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                if title.is_empty() {
-                    continue;
-                }
-                let artist = item
-                    .get("subtitle")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Unknown Artist")
-                    .trim()
-                    .to_string();
-                let duration_sec = item
-                    .get("duration")
-                    .and_then(|v| v.as_f64())
-                    .map(|ms| if ms > 1000.0 { ms / 1000.0 } else { ms });
+        if kind == "playlist" {
+            if let Some(token) = root
+                .get("props")
+                .and_then(|p| p.get("pageProps"))
+                .and_then(|p| p.get("state"))
+                .and_then(|s| s.get("settings"))
+                .and_then(|s| s.get("session"))
+                .and_then(|s| s.get("accessToken"))
+                .and_then(|t| t.as_str())
+                .filter(|t| !t.is_empty())
+            {
+                let mut offset: usize = 0;
+                let limit: usize = 100;
+                let mut total_count: Option<usize> = None;
+                let exts = r#"{"persistedQuery":{"version":1,"sha256Hash":"b39f62e9b566aa849b1780927de1450f47e02c54abf1e66e513f96e849591e41"}}"#;
 
-                tracks.push(ImportedTrackEntry {
-                    title,
-                    artist,
-                    album: None,
-                    duration_sec,
-                });
+                for _ in 0..100 {
+                    let vars = format!(
+                        r#"{{"uri":"spotify:playlist:{}","offset":{},"limit":{},"enableWatchFeedEntrypoint":false}}"#,
+                        id, offset, limit
+                    );
+                    let resp = ureq::get("https://api-partner.spotify.com/pathfinder/v1/query")
+                        .query("operationName", "fetchPlaylist")
+                        .query("variables", &vars)
+                        .query("extensions", exts)
+                        .set("Authorization", &format!("Bearer {}", token))
+                        .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                        .set("app-platform", "WebPlayer")
+                        .call();
+
+                    let Ok(r) = resp else { break; };
+                    let Ok(json) = r.into_json::<serde_json::Value>() else { break; };
+                    let Some(content) = json
+                        .get("data")
+                        .and_then(|d| d.get("playlistV2"))
+                        .and_then(|p| p.get("content"))
+                    else {
+                        break;
+                    };
+
+                    if total_count.is_none() {
+                        total_count = content.get("totalCount").and_then(|v| v.as_u64()).map(|n| n as usize);
+                    }
+
+                    let Some(items) = content.get("items").and_then(|v| v.as_array()) else {
+                        break;
+                    };
+                    if items.is_empty() {
+                        break;
+                    }
+
+                    let batch_len = items.len();
+                    for entry in items {
+                        let Some(data) = entry.get("itemV2").and_then(|iv| iv.get("data")) else {
+                            continue;
+                        };
+                        let title = data
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if title.is_empty() {
+                            continue;
+                        }
+                        let artists: Vec<&str> = data
+                            .get("artists")
+                            .and_then(|a| a.get("items"))
+                            .and_then(|a| a.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|it| it.get("profile").and_then(|p| p.get("name")).and_then(|n| n.as_str()))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let artist = if artists.is_empty() {
+                            "Unknown Artist".to_string()
+                        } else {
+                            artists.join(", ")
+                        };
+                        let album = data
+                            .get("albumOfTrack")
+                            .and_then(|a| a.get("name"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        let duration_sec = data
+                            .get("trackDuration")
+                            .and_then(|d| d.get("totalMilliseconds"))
+                            .and_then(|v| v.as_f64())
+                            .map(|ms| if ms > 1000.0 { ms / 1000.0 } else { ms });
+
+                        tracks.push(ImportedTrackEntry {
+                            title,
+                            artist,
+                            album,
+                            duration_sec,
+                        });
+                    }
+
+                    offset += batch_len;
+                    if let Some(total) = total_count {
+                        if offset >= total {
+                            break;
+                        }
+                    } else if batch_len < limit {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if tracks.is_empty() {
+            if let Some(list) = entity.get("trackList").and_then(|l| l.as_array()) {
+                for item in list {
+                    let title = item
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if title.is_empty() {
+                        continue;
+                    }
+                    let artist = item
+                        .get("subtitle")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Unknown Artist")
+                        .trim()
+                        .to_string();
+                    let duration_sec = item
+                        .get("duration")
+                        .and_then(|v| v.as_f64())
+                        .map(|ms| if ms > 1000.0 { ms / 1000.0 } else { ms });
+
+                    tracks.push(ImportedTrackEntry {
+                        title,
+                        artist,
+                        album: None,
+                        duration_sec,
+                    });
+                }
             }
         }
 
@@ -345,6 +459,7 @@ impl TransferEngine {
         cmd.args(&[
             "--dump-single-json",
             "--flat-playlist",
+            "--yes-playlist",
             "--no-warnings",
             "--no-check-certificates",
             url,

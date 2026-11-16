@@ -93,6 +93,7 @@ pub enum ThemeMode {
     #[default]
     Graphite,
     Liquid,
+    Apple,
     Aurora,
     Amoled,
     Synthwave,
@@ -106,6 +107,7 @@ impl ThemeMode {
         match self {
             Self::Graphite => "Graphite",
             Self::Liquid => "Liquid",
+            Self::Apple => "Apple",
             Self::Aurora => "Aurora",
             Self::Amoled => "AMOLED",
             Self::Synthwave => "Synthwave",

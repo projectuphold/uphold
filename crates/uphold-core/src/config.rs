@@ -17,6 +17,10 @@ pub struct GeneralConfig {
     pub user_name: String,
     pub first_run_completed: bool,
     pub check_updates: bool,
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
+    #[serde(default)]
+    pub last_seen_version: String,
     pub minimize_to_tray: bool,
     pub notifications_enabled: bool,
     #[serde(default = "default_true")]
@@ -59,6 +63,10 @@ pub struct AppearanceConfig {
     pub blur_enabled: bool,
     pub compact_mode: bool,
     pub visualizer_style: String,
+    #[serde(default = "default_true")]
+    pub show_visualizer: bool,
+    #[serde(default = "default_true")]
+    pub dynamic_accent_glow: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,6 +77,10 @@ pub struct PlaybackConfig {
     pub crossfade_seconds: u32,
     pub replay_gain: bool,
     pub autoplay_recommendations: bool,
+    #[serde(default)]
+    pub show_remaining_time: bool,
+    #[serde(default)]
+    pub prev_restarts_after_3s: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,6 +116,8 @@ impl Default for AppConfig {
                 user_name: "Listener".to_string(),
                 first_run_completed: false,
                 check_updates: true,
+                auto_update: true,
+                last_seen_version: String::new(),
                 minimize_to_tray: true,
                 notifications_enabled: true,
                 discord_rpc_enabled: true,
@@ -119,6 +133,8 @@ impl Default for AppConfig {
                 blur_enabled: true,
                 compact_mode: false,
                 visualizer_style: "spectrum".to_string(),
+                show_visualizer: true,
+                dynamic_accent_glow: true,
             },
             playback: PlaybackConfig {
                 default_volume: 0.85,
@@ -127,6 +143,8 @@ impl Default for AppConfig {
                 crossfade_seconds: 0,
                 replay_gain: false,
                 autoplay_recommendations: true,
+                show_remaining_time: false,
+                prev_restarts_after_3s: false,
             },
             storage: StorageConfig {
                 music_dir: base_data.join("local_music"),

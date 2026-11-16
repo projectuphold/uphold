@@ -18,6 +18,7 @@ pub struct ThemePalette {
     pub player_bg: Color32,
     pub corner_radius: f32,
     pub is_liquid: bool,
+    pub is_apple: bool,
 }
 
 fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
@@ -88,12 +89,33 @@ impl ThemePalette {
                 player_bg: mix_color(base, secondary, 0.45),
                 corner_radius: 12.0,
                 is_liquid: false,
+                is_apple: false,
             };
         }
         Self::for_mode(appearance.theme)
     }
 
     pub fn for_mode(mode: ThemeMode) -> Self {
+        if mode == ThemeMode::Apple {
+            let accent = Color32::from_rgb(250, 36, 60);
+            return Self {
+                bg_base: Color32::from_rgb(28, 28, 30),
+                bg_surface: rgba(36, 36, 40, 240),
+                bg_card: Color32::from_rgb(44, 44, 46),
+                bg_hover: Color32::from_rgb(58, 58, 60),
+                border: rgba(255, 255, 255, 24),
+                border_light: rgba(255, 255, 255, 44),
+                accent,
+                accent_glow: rgba(250, 36, 60, 44),
+                text_primary: Color32::from_rgb(255, 255, 255),
+                text_secondary: Color32::from_rgb(174, 174, 178),
+                text_dim: Color32::from_rgb(142, 142, 147),
+                player_bg: rgba(38, 38, 42, 242),
+                corner_radius: 12.0,
+                is_liquid: false,
+                is_apple: true,
+            };
+        }
         let is_liquid = mode == ThemeMode::Liquid;
         if is_liquid {
             let accent = Color32::from_rgb(100, 215, 255);
@@ -112,6 +134,7 @@ impl ThemePalette {
                 player_bg: rgba(14, 20, 42, 175),
                 corner_radius: 18.0,
                 is_liquid: true,
+                is_apple: false,
             };
         }
         let (accent, base, surface, card, hover) = match mode {
@@ -167,6 +190,7 @@ impl ThemePalette {
             player_bg: Color32::from_rgb(13, 13, 18),
             corner_radius: 12.0,
             is_liquid: false,
+            is_apple: false,
         }
     }
 }
@@ -202,7 +226,7 @@ pub fn apply_style(ctx: &egui::Context, p: &ThemePalette) {
     v.selection.bg_fill = rgba(ar, ag, ab, 90);
     v.selection.stroke = Stroke::new(1.0_f32, p.accent);
 
-    let r = Rounding::same(if p.is_liquid { 14.0 } else { 8.0 });
+    let r = Rounding::same(if p.is_liquid { 14.0 } else if p.is_apple { 10.0 } else { 8.0 });
     v.widgets.noninteractive.bg_fill = p.bg_card;
     v.widgets.noninteractive.weak_bg_fill = p.bg_card;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);

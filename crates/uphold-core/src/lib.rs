@@ -1,5 +1,6 @@
 pub mod config;
 pub mod error;
+pub mod logging;
 pub mod media_bridge;
 pub mod models;
 

@@ -32,7 +32,8 @@ const DENO_ZIP_URL: &str = "https://github.com/denoland/deno/releases/latest/dow
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--cli" || a == "--silent") {
-        run_cli_setup();
+        let relaunch = args.iter().any(|a| a == "--relaunch");
+        run_cli_setup(relaunch);
         return Ok(());
     }
 
@@ -78,6 +79,7 @@ struct SetupWizardApp {
     selected_theme: ThemeMode,
     last_pixel_font: bool,
     install_dir_str: String,
+    is_update_mode: bool,
     create_desktop_shortcut: bool,
     installed_exe_path: PathBuf,
     logo_texture: Option<TextureHandle>,
@@ -101,15 +103,26 @@ impl SetupWizardApp {
             .and_then(|p| p.parent().map(|p| p.to_path_buf()))
             .unwrap_or_else(|| PathBuf::from("."));
 
-        let default_install_dir = if exe_dir.join("uphold.exe").exists() {
-            exe_dir.clone()
-        } else if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-            PathBuf::from(local_app).join("UPHOLD")
+        let default_install_dir = detect_install_dir(&exe_dir);
+        let is_update_mode = default_install_dir.join("uphold.exe").exists()
+            || default_install_dir.join("config.toml").exists();
+        let existing_cfg = if is_update_mode {
+            AppConfig::load_or_create(&default_install_dir.join("config.toml")).ok()
         } else {
-            exe_dir.clone()
+            None
         };
+        let initial_user = existing_cfg
+            .as_ref()
+            .map(|c| c.general.user_name.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Listener".to_string());
+        let initial_theme = existing_cfg
+            .as_ref()
+            .map(|c| c.appearance.theme)
+            .unwrap_or(ThemeMode::Graphite);
+        let initial_pixel = initial_theme == ThemeMode::Pixel;
 
-        widgets::install_fonts_for_theme(&cc.egui_ctx, false);
+        widgets::install_fonts_for_theme(&cc.egui_ctx, initial_pixel);
 
         let logo_bytes: &[u8] = include_bytes!("../../../assets/brand/uphold_logo_outline.png");
         let logo_texture = image::load_from_memory(logo_bytes).ok().map(|dyn_img| {
@@ -120,10 +133,11 @@ impl SetupWizardApp {
         });
 
         Self {
-            user_name: "Listener".to_string(),
-            selected_theme: ThemeMode::Graphite,
-            last_pixel_font: false,
+            user_name: initial_user,
+            selected_theme: initial_theme,
+            last_pixel_font: initial_pixel,
             install_dir_str: default_install_dir.to_string_lossy().to_string(),
+            is_update_mode,
             create_desktop_shortcut: true,
             installed_exe_path: default_install_dir.join("uphold.exe"),
             logo_texture,
@@ -169,8 +183,10 @@ impl SetupWizardApp {
             let _ = tx.send(InstallMsg::Progress(0.28, "Initialized local SQLite library database".to_string()));
 
             let target_exe = install_dir.join("uphold.exe");
+            let _ = tx.send(InstallMsg::Progress(0.32, "Closing any running UPHOLD instance...".to_string()));
+            close_running_uphold();
             let _ = tx.send(InstallMsg::Progress(0.35, "Installing UPHOLD...".to_string()));
-            if fs::write(&target_exe, EMBEDDED_UPHOLD_EXE).is_ok() {
+            if write_file_with_retry(&target_exe, EMBEDDED_UPHOLD_EXE) {
                 let _ = tx.send(InstallMsg::Progress(0.45, "Installed standalone uphold.exe".to_string()));
             } else {
                 let _ = tx.send(InstallMsg::Progress(0.45, "Could not write uphold.exe (close running instance)".to_string()));
@@ -263,7 +279,7 @@ impl SetupWizardApp {
             let _ = fs::write(install_dir.join("Launch UPHOLD.bat"), "@echo off\r\nstart \"\" uphold.exe\r\n");
 
             let uninstall_exe = install_dir.join("uninstall.exe");
-            let _ = fs::write(&uninstall_exe, EMBEDDED_UNINSTALL_EXE);
+            let _ = write_file_with_retry(&uninstall_exe, EMBEDDED_UNINSTALL_EXE);
 
             if target_exe.exists() {
                 create_shortcut(&target_exe, "Programs");
@@ -409,6 +425,7 @@ impl eframe::App for SetupWizardApp {
                         ui.label(RichText::new("Theme").size(12.0).color(palette.text_secondary));
                         ui.add_space(6.0);
                         let themes = [
+                            ThemeMode::Apple,
                             ThemeMode::Graphite,
                             ThemeMode::Liquid,
                             ThemeMode::Aurora,
@@ -460,7 +477,16 @@ impl eframe::App for SetupWizardApp {
                         ui.add_space(6.0);
                         ui.checkbox(&mut self.create_desktop_shortcut, "Create Desktop shortcut & install yt-dlp + ffmpeg");
 
-                        ui.add_space(18.0);
+                        if self.is_update_mode {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Existing UPHOLD installation detected — running instances will be closed automatically.")
+                                    .size(11.5)
+                                    .color(palette.accent),
+                            );
+                        }
+
+                        ui.add_space(14.0);
                         ui.vertical_centered(|ui| {
                             let (btn_r, btn_resp) = ui.allocate_exact_size(vec2(240.0, 42.0), Sense::click());
                             let hov = ui.ctx().animate_bool_with_time(btn_resp.id.with("h"), btn_resp.hovered(), 0.14);
@@ -472,7 +498,7 @@ impl eframe::App for SetupWizardApp {
                             ui.painter().text(
                                 scaled.center(),
                                 Align2::CENTER_CENTER,
-                                "Install UPHOLD",
+                                if self.is_update_mode { "Update UPHOLD" } else { "Install UPHOLD" },
                                 FontId::new(14.0, widgets::semibold()),
                                 Color32::WHITE,
                             );
@@ -672,18 +698,77 @@ fn register_windows_installed_app(install_dir: &Path, target_exe: &Path, uninsta
     }
 }
 
-fn run_cli_setup() {
+fn detect_install_dir(exe_dir: &Path) -> PathBuf {
+    if exe_dir.join("uphold.exe").exists() {
+        return exe_dir.to_path_buf();
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(out) = hidden_cmd("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\UPHOLD",
+                "/v",
+                "InstallLocation",
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    if line.contains("InstallLocation") && line.contains("REG_SZ") {
+                        if let Some(val) = line.split("REG_SZ").nth(1) {
+                            let pb = PathBuf::from(val.trim());
+                            if !val.trim().is_empty() {
+                                return pb;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        PathBuf::from(local_app).join("UPHOLD")
+    } else {
+        exe_dir.to_path_buf()
+    }
+}
+
+fn close_running_uphold() {
+    #[cfg(windows)]
+    {
+        let _ = hidden_cmd("taskkill")
+            .args(["/F", "/IM", "uphold.exe"])
+            .status();
+        std::thread::sleep(std::time::Duration::from_millis(350));
+    }
+}
+
+fn write_file_with_retry(path: &Path, data: &[u8]) -> bool {
+    for _ in 0..12 {
+        if fs::write(path, data).is_ok() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    false
+}
+
+fn run_cli_setup(relaunch: bool) {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."));
-    let data_dir = exe_dir.join("data");
-    let bin_dir = exe_dir.join("bin");
+    let install_dir = detect_install_dir(&exe_dir);
+    let data_dir = install_dir.join("data");
+    let bin_dir = install_dir.join("bin");
     let _ = fs::create_dir_all(data_dir.join("local_music"));
     let _ = fs::create_dir_all(data_dir.join("audio_cache"));
     let _ = fs::create_dir_all(data_dir.join("artwork_cache"));
     let _ = fs::create_dir_all(&bin_dir);
-    let _ = fs::write(exe_dir.join("uphold.exe"), EMBEDDED_UPHOLD_EXE);
+    close_running_uphold();
+    let _ = write_file_with_retry(&install_dir.join("uphold.exe"), EMBEDDED_UPHOLD_EXE);
     let ytdlp_bin = bin_dir.join("yt-dlp.exe");
     let ytdlp_path = if command_exists("yt-dlp") {
         "yt-dlp".to_string()
@@ -715,7 +800,7 @@ fn run_cli_setup() {
         let _ = fs::remove_file(&zip_path);
     }
     let _ = Database::open(&data_dir.join("uphold.db"));
-    let config_path = exe_dir.join("config.toml");
+    let config_path = install_dir.join("config.toml");
     let mut config = if config_path.exists() {
         AppConfig::load_or_create(&config_path).unwrap_or_default()
     } else {
@@ -729,11 +814,14 @@ fn run_cli_setup() {
         config.advanced.ffmpeg_path = ffmpeg_path;
     }
     let _ = config.save(&config_path);
-    let target_exe = exe_dir.join("uphold.exe");
-    let uninstall_exe = exe_dir.join("uninstall.exe");
-    let _ = fs::write(&uninstall_exe, EMBEDDED_UNINSTALL_EXE);
+    let target_exe = install_dir.join("uphold.exe");
+    let uninstall_exe = install_dir.join("uninstall.exe");
+    let _ = write_file_with_retry(&uninstall_exe, EMBEDDED_UNINSTALL_EXE);
     if target_exe.exists() {
         create_shortcut(&target_exe, "Programs");
-        register_windows_installed_app(&exe_dir, &target_exe, &uninstall_exe);
+        register_windows_installed_app(&install_dir, &target_exe, &uninstall_exe);
+        if relaunch {
+            let _ = Command::new(&target_exe).spawn();
+        }
     }
 }
