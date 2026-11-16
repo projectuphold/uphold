@@ -41,7 +41,7 @@ No manual setup or terminal commands required — just run **`uphold-setup.exe`*
 | 🎤 | **Synced Karaoke Lyrics** | Real-time LRC lyrics with active-line glow and click-to-seek |
 | 🔁 | **Playlist Transfer & Preload** | Import from Spotify, Apple Music, YouTube Music, `.csv`, `.m3u`, `.m3u8`, and `.json`, export portable files, and preload playlists offline |
 | 🎨 | **7 Themes** | Graphite, Liquid Glass, Aurora, Pure AMOLED, Synthwave, Pixel Cyber (`PixelifySans`), and Monochrome |
-| 📱 | **Desktop, Mobile & Web** | Shared Rust core across Desktop and Android, plus the web portal at [`upld.top`](https://upld.top) |
+| 📱 | **Desktop, Mobile & Web** | Shared Rust core across Desktop and Android |
 
 ---
 
