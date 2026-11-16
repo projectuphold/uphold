@@ -10,7 +10,7 @@ if command -v apt-get >/dev/null 2>&1; then
   sudo apt-get update
   sudo apt-get install -y \
     libasound2-dev libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
-    libxcb-xfixes0-dev libxkbcommon-dev libfontconfig1-dev libssl-dev \
+    libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libfontconfig1-dev libssl-dev \
     pkg-config libayatana-appindicator3-dev libxdo-dev libwayland-dev \
     fuse libfuse2 curl file patchelf
 fi
@@ -52,9 +52,8 @@ for lib in \
   libfribidi.so.0 \
   libayatana-appindicator3.so.1 \
   libxdo.so.3 \
-  libwayland-client.so.0 \
-  libwayland-egl.so.1 \
   libxkbcommon.so.0 \
+  libxkbcommon-x11.so.0 \
   libgtk-3.so.0; do
   FOUND="$(ldconfig -p | awk -v l="$lib" '$1 == l {print $NF; exit}')"
   if [ -n "$FOUND" ] && [ -f "$FOUND" ]; then

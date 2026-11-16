@@ -42,7 +42,7 @@ jobs:
       - name: Install Linux system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libayatana-appindicator3-dev libxdo-dev libfribidi-dev libwayland-dev imagemagick
+          sudo apt-get install -y libasound2-dev libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libssl-dev libayatana-appindicator3-dev libxdo-dev libfribidi-dev libwayland-dev imagemagick
       - uses: dtolnay/rust-toolchain@stable
       - name: Build Linux binary
         run: cargo build --release --bin uphold
@@ -64,7 +64,7 @@ jobs:
           curl -fsSL -o linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           chmod +x linuxdeploy-x86_64.AppImage
           EXTRA_LIBS=""
-          for libname in libayatana-appindicator3.so.1 libfribidi.so.0 libxdo.so.3 libwayland-client.so.0 libwayland-egl.so.1 libxkbcommon.so.0 libgtk-3.so.0; do
+          for libname in libayatana-appindicator3.so.1 libfribidi.so.0 libxdo.so.3 libxkbcommon.so.0 libxkbcommon-x11.so.0 libgtk-3.so.0; do
             LIB_PATH=$(ldconfig -p | awk -v l="$libname" '$1 == l {print $NF; exit}')
             if [ -n "$LIB_PATH" ]; then
               EXTRA_LIBS="$EXTRA_LIBS --library $LIB_PATH"

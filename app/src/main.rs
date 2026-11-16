@@ -83,11 +83,34 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let res = eframe::run_native(
         "UPHOLD",
         native_options,
         Box::new(move |cc| Ok(Box::new(UpholdApp::new(cc, config_path)))),
-    )
+    );
+
+    #[cfg(target_os = "linux")]
+    if res.is_err()
+        && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+        && std::env::var_os("UPHOLD_X11_FALLBACK").is_none()
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+            let status = std::process::Command::new(exe)
+                .args(args)
+                .env("UPHOLD_X11_FALLBACK", "1")
+                .env("WINIT_UNIX_BACKEND", "x11")
+                .env_remove("WAYLAND_DISPLAY")
+                .status();
+            if let Ok(s) = status {
+                if s.success() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    res
 }
 
 fn resolve_config_path(exe_dir: &PathBuf) -> PathBuf {
