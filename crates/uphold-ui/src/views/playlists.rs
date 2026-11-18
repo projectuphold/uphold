@@ -166,14 +166,23 @@ pub fn render_playlists_view(
                             .size(if is_mobile { 26.0 } else { 32.0 })
                             .color(palette.text_primary),
                     );
-                    ui.label(
-                        egui::RichText::new(format!(
+                    let sub_hint = if is_mobile {
+                        format!(
+                            "{} playlist{} · Hold for options",
+                            playlists.len(),
+                            if playlists.len() == 1 { "" } else { "s" }
+                        )
+                    } else {
+                        format!(
                             "{} playlist{} · Hold or right-click for options",
                             playlists.len(),
                             if playlists.len() == 1 { "" } else { "s" }
-                        ))
-                        .size(12.5)
-                        .color(palette.text_secondary),
+                        )
+                    };
+                    ui.label(
+                        egui::RichText::new(sub_hint)
+                            .size(12.5)
+                            .color(palette.text_secondary),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

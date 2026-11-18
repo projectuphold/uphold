@@ -56,6 +56,7 @@ struct AudioEngineInner {
     repeat_mode: bool,
     shuffle_mode: bool,
     queue: Vec<Track>,
+    repeat_pool: Vec<Track>,
     history: Vec<Track>,
     skip_next_history_push: bool,
     active_download: Option<Arc<ChunkedDownloadState>>,
@@ -65,6 +66,8 @@ struct AudioEngineInner {
     fading_sink: Option<(Sink, Instant, f64)>,
     fade_in_start: Option<(Instant, f64)>,
     current_file_path: Option<PathBuf>,
+    pause_on_mute: bool,
+    paused_by_mute: bool,
 }
 
 fn spawn_output_stream_handle() -> Option<OutputStreamHandle> {
@@ -106,6 +109,7 @@ impl AudioEngineInner {
             repeat_mode: false,
             shuffle_mode: false,
             queue: Vec::new(),
+            repeat_pool: Vec::new(),
             history: Vec::new(),
             skip_next_history_push: false,
             active_download: None,
@@ -115,6 +119,8 @@ impl AudioEngineInner {
             fading_sink: None,
             fade_in_start: None,
             current_file_path: None,
+            pause_on_mute: false,
+            paused_by_mute: false,
         }
     }
 
@@ -126,12 +132,53 @@ impl AudioEngineInner {
         self.crossfade_seconds
     }
 
-    pub fn prepare_buffering(&mut self, track: Track) {
+    fn create_sink_resilient(&mut self) -> Result<Sink, String> {
+        if let Some(ref handle) = self.stream_handle {
+            if let Ok(sink) = Sink::try_new(handle) {
+                return Ok(sink);
+            }
+            warn!("Existing audio stream handle failed to create sink, reinitializing output device");
+        }
+        let handle = spawn_output_stream_handle()
+            .ok_or_else(|| "Failed to create audio device".to_string())?;
+        let sink = Sink::try_new(&handle)
+            .map_err(|e| format!("Could not create audio sink: {}", e))?;
+        self.stream_handle = Some(handle);
+        Ok(sink)
+    }
+
+    fn effective_initial_volume(&mut self) -> f32 {
+        if let Some((started, dur)) = self.fade_in_start {
+            if self.fading_sink.is_some() && started.elapsed().as_secs_f64() < dur.max(0.1) {
+                return 0.0;
+            }
+            self.fade_in_start = None;
+        }
+        self.volume
+    }
+
+    pub fn prepare_buffering(&mut self, mut track: Track) {
+        let prev_same_path = self
+            .current_track
+            .as_ref()
+            .filter(|t| t.id == track.id)
+            .and_then(|_| self.current_file_path.clone());
+        if track.local_path.is_none() {
+            if let Some(p) = prev_same_path {
+                if p.exists() {
+                    track.local_path = Some(p.to_string_lossy().to_string());
+                }
+            }
+        }
         let skip_push = std::mem::take(&mut self.skip_next_history_push);
         if let Some(current) = self.current_track.take() {
             if !skip_push && self.history.last().map(|t| t.id != current.id).unwrap_or(true) {
-                self.history.push(current);
+                self.push_history_bounded(current);
             }
+        }
+        self.register_in_repeat_pool(&track);
+        if self.fading_sink.is_none() {
+            self.fade_in_start = None;
         }
         if let Some(old_sink) = self.sink.take() {
             old_sink.stop();
@@ -154,16 +201,6 @@ impl AudioEngineInner {
         stream: ChunkedAudioStream,
         dl_state: Arc<ChunkedDownloadState>,
     ) -> Result<(), String> {
-        let handle = match &self.stream_handle {
-            Some(h) => h,
-            None => {
-                let h = spawn_output_stream_handle()
-                    .ok_or_else(|| "Failed to create audio device".to_string())?;
-                self.stream_handle = Some(h);
-                self.stream_handle.as_ref().unwrap()
-            }
-        };
-
         let decoder = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             Decoder::new(BufReader::new(stream))
         }))
@@ -177,9 +214,8 @@ impl AudioEngineInner {
             old_dl.cancel();
         }
 
-        let new_sink = Sink::try_new(handle)
-            .map_err(|e| format!("Could not create audio sink: {}", e))?;
-        let init_vol = if self.fade_in_start.is_some() { 0.0 } else { self.volume };
+        let new_sink = self.create_sink_resilient()?;
+        let init_vol = self.effective_initial_volume();
         new_sink.set_volume(init_vol);
         new_sink.set_speed(self.speed);
         new_sink.append(EqSource::new(
@@ -187,6 +223,7 @@ impl AudioEngineInner {
             self.eq_state.clone(),
             self.spectrum_analyzer.clone(),
         ));
+        new_sink.play();
 
         self.sink = Some(new_sink);
         self.active_download = Some(dl_state);
@@ -203,13 +240,27 @@ impl AudioEngineInner {
         self.active_download.as_ref().map(|d| d.progress())
     }
 
-    pub fn play_track(&mut self, track: Track) -> Result<(), String> {
+    pub fn play_track(&mut self, mut track: Track) -> Result<(), String> {
+        let prev_same_file = self
+            .current_track
+            .as_ref()
+            .filter(|t| t.id == track.id)
+            .and_then(|_| self.current_file_path.clone());
+        if track.local_path.is_none() {
+            if let Some(ref p) = prev_same_file {
+                if p.exists() {
+                    track.local_path = Some(p.to_string_lossy().to_string());
+                }
+            }
+        }
+
         let skip_push = std::mem::take(&mut self.skip_next_history_push);
         if let Some(current) = self.current_track.take() {
             if !skip_push && self.history.last().map(|t| t.id != current.id).unwrap_or(true) {
-                self.history.push(current);
+                self.push_history_bounded(current);
             }
         }
+        self.register_in_repeat_pool(&track);
 
         self.current_track = Some(track.clone());
         self.current_file_path = None;
@@ -231,10 +282,8 @@ impl AudioEngineInner {
             }
         }
 
-        self.state = PlaybackState::Playing;
-        self.playback_start = Some(Instant::now());
-        info!("Playing track metadata stream simulation: {} - {}", track.artist, track.title);
-        Ok(())
+        self.state = PlaybackState::Stopped;
+        Err(format!("No local audio file ready for {} - {}", track.artist, track.title))
     }
 
     pub fn play_file(&mut self, path: &PathBuf) -> Result<(), String> {
@@ -242,15 +291,12 @@ impl AudioEngineInner {
     }
 
     pub fn play_file_at(&mut self, path: &PathBuf, start_pos: Duration) -> Result<(), String> {
-        let handle = match &self.stream_handle {
-            Some(h) => h,
-            None => {
-                let handle = spawn_output_stream_handle()
-                    .ok_or_else(|| "Failed to create audio device".to_string())?;
-                self.stream_handle = Some(handle);
-                self.stream_handle.as_ref().unwrap()
-            }
-        };
+        if let Some(old_sink) = self.sink.take() {
+            old_sink.stop();
+        }
+        if let Some(old_dl) = self.active_download.take() {
+            old_dl.cancel();
+        }
 
         let ext = path
             .extension()
@@ -259,12 +305,8 @@ impl AudioEngineInner {
 
         if matches!(ext.as_deref(), Some("m4a") | Some("mp4")) {
             let source = symphonia_source::SymphoniaSource::open(path)?;
-            if let Some(old_sink) = self.sink.take() {
-                old_sink.stop();
-            }
-            let new_sink = Sink::try_new(handle)
-                .map_err(|e| format!("Could not create audio sink: {}", e))?;
-            let init_vol = if self.fade_in_start.is_some() { 0.0 } else { self.volume };
+            let new_sink = self.create_sink_resilient()?;
+            let init_vol = self.effective_initial_volume();
             new_sink.set_volume(init_vol);
             new_sink.set_speed(self.speed);
             new_sink.append(EqSource::new(
@@ -275,8 +317,14 @@ impl AudioEngineInner {
             if start_pos > Duration::ZERO {
                 let _ = new_sink.try_seek(start_pos);
             }
+            new_sink.play();
             self.sink = Some(new_sink);
             self.current_file_path = Some(path.clone());
+            if let Some(ref mut cur) = self.current_track {
+                if cur.local_path.is_none() {
+                    cur.local_path = Some(path.to_string_lossy().to_string());
+                }
+            }
             self.state = PlaybackState::Playing;
             self.position_offset = start_pos;
             self.playback_start = Some(Instant::now());
@@ -295,14 +343,9 @@ impl AudioEngineInner {
         }
         .map_err(|e| format!("Could not decode audio file: {}", e))?;
 
-        if let Some(old_sink) = self.sink.take() {
-            old_sink.stop();
-        }
+        let new_sink = self.create_sink_resilient()?;
 
-        let new_sink = Sink::try_new(handle)
-            .map_err(|e| format!("Could not create audio sink: {}", e))?;
-
-        let init_vol = if self.fade_in_start.is_some() { 0.0 } else { self.volume };
+        let init_vol = self.effective_initial_volume();
         new_sink.set_volume(init_vol);
         new_sink.set_speed(self.speed);
         new_sink.append(EqSource::new(
@@ -313,9 +356,15 @@ impl AudioEngineInner {
         if start_pos > Duration::ZERO {
             let _ = new_sink.try_seek(start_pos);
         }
+        new_sink.play();
 
         self.sink = Some(new_sink);
         self.current_file_path = Some(path.clone());
+        if let Some(ref mut cur) = self.current_track {
+            if cur.local_path.is_none() {
+                cur.local_path = Some(path.to_string_lossy().to_string());
+            }
+        }
         self.state = PlaybackState::Playing;
         self.position_offset = start_pos;
         self.playback_start = Some(Instant::now());
@@ -366,6 +415,10 @@ impl AudioEngineInner {
         if let Some(sink) = &self.sink {
             sink.stop();
         }
+        if let Some((fading, _, _)) = self.fading_sink.take() {
+            fading.stop();
+        }
+        self.fade_in_start = None;
         if let Some(dl) = self.active_download.take() {
             dl.cancel();
         }
@@ -406,10 +459,22 @@ impl AudioEngineInner {
     }
 
     pub fn set_volume(&mut self, volume: f32) {
+        let was_audible = self.volume > 0.001;
         let clamped = volume.clamp(0.0, 1.0);
         self.volume = clamped;
         if let Some(sink) = &self.sink {
             sink.set_volume(clamped);
+        }
+        if was_audible && clamped <= 0.001 {
+            if self.pause_on_mute && self.state == PlaybackState::Playing {
+                self.pause();
+                self.paused_by_mute = true;
+            }
+        } else if !was_audible && clamped > 0.001 && self.paused_by_mute {
+            self.paused_by_mute = false;
+            if self.state == PlaybackState::Paused {
+                self.resume();
+            }
         }
     }
 
@@ -422,16 +487,109 @@ impl AudioEngineInner {
         }
     }
 
+    pub fn set_pause_on_mute(&mut self, enabled: bool) {
+        self.pause_on_mute = enabled;
+        if !enabled {
+            self.paused_by_mute = false;
+        }
+    }
+
+    pub fn set_mono_audio(&self, mono: bool) {
+        let mut s = self.eq_state.write();
+        if s.mono != mono {
+            s.mono = mono;
+            s.generation = s.generation.wrapping_add(1);
+        }
+    }
+
+    fn push_history_bounded(&mut self, track: Track) {
+        if self.history.last().map(|t| t.id == track.id).unwrap_or(false) {
+            return;
+        }
+        self.history.push(track);
+        if self.history.len() > 100 {
+            let drain_n = self.history.len() - 100;
+            self.history.drain(0..drain_n);
+        }
+    }
+
+    fn register_in_repeat_pool(&mut self, track: &Track) {
+        if let Some(existing) = self.repeat_pool.iter_mut().find(|t| t.id == track.id) {
+            if existing.local_path.is_none() && track.local_path.is_some() {
+                existing.local_path = track.local_path.clone();
+            }
+        } else {
+            self.repeat_pool.insert(0, track.clone());
+        }
+    }
+
+    fn refill_repeat_pool(&mut self) -> Option<Track> {
+        let last_id = self.current_track.as_ref().map(|t| t.id.clone());
+        let mut pool = self.repeat_pool.clone();
+        if pool.is_empty() {
+            for h in &self.history {
+                if !pool.iter().any(|p| p.id == h.id) {
+                    pool.push(h.clone());
+                }
+            }
+            if let Some(ref cur) = self.current_track {
+                if !pool.iter().any(|p| p.id == cur.id) {
+                    pool.push(cur.clone());
+                }
+            }
+        } else if let Some(ref cur) = self.current_track {
+            if let Some(existing) = pool.iter_mut().find(|p| p.id == cur.id) {
+                if existing.local_path.is_none() && cur.local_path.is_some() {
+                    existing.local_path = cur.local_path.clone();
+                }
+            } else {
+                pool.insert(0, cur.clone());
+            }
+        }
+
+        if pool.is_empty() {
+            return None;
+        }
+
+        if pool.len() == 1 {
+            self.skip_next_history_push = true;
+            return pool.into_iter().next();
+        }
+
+        if let Some(cur) = self.current_track.take() {
+            self.push_history_bounded(cur);
+        }
+
+        if self.shuffle_mode {
+            shuffle_tracks(&mut pool);
+            if pool.len() > 1 && last_id.as_deref() == Some(pool[0].id.as_str()) {
+                pool.swap(0, 1);
+            }
+        }
+
+        let next_track = pool.remove(0);
+        self.queue = pool;
+        self.skip_next_history_push = true;
+        Some(next_track)
+    }
+
     pub fn queue_track(&mut self, track: Track) {
+        if !self.repeat_pool.iter().any(|t| t.id == track.id) {
+            self.repeat_pool.push(track.clone());
+        }
         self.queue.push(track);
     }
 
     pub fn queue_next(&mut self, track: Track) {
+        if !self.repeat_pool.iter().any(|t| t.id == track.id) {
+            self.repeat_pool.push(track.clone());
+        }
         self.queue.insert(0, track);
     }
 
     pub fn clear_queue(&mut self) {
         self.queue.clear();
+        self.repeat_pool.clear();
     }
 
     pub fn queue_len(&self) -> usize {
@@ -439,6 +597,16 @@ impl AudioEngineInner {
     }
 
     pub fn set_queue(&mut self, mut tracks: Vec<Track>) {
+        let mut pool = Vec::with_capacity(tracks.len() + 1);
+        if let Some(ref cur) = self.current_track {
+            pool.push(cur.clone());
+        }
+        for t in &tracks {
+            if !pool.iter().any(|p| p.id == t.id) {
+                pool.push(t.clone());
+            }
+        }
+        self.repeat_pool = pool;
         if self.shuffle_mode {
             shuffle_tracks(&mut tracks);
         }
@@ -449,22 +617,28 @@ impl AudioEngineInner {
         self.queue.first().cloned()
     }
 
-    pub fn next(&mut self) -> Option<Track> {
+    pub fn pop_next(&mut self) -> Option<Track> {
         if !self.queue.is_empty() {
-            let next_track = self.queue.remove(0);
-            let _ = self.play_track(next_track.clone());
-            Some(next_track)
-        } else if self.repeat_mode {
-            if let Some(current) = self.current_track.clone() {
-                let _ = self.play_track(current.clone());
-                Some(current)
-            } else {
-                None
+            let skip_push = std::mem::take(&mut self.skip_next_history_push);
+            if let Some(cur) = self.current_track.take() {
+                if !skip_push {
+                    self.push_history_bounded(cur);
+                }
             }
+            self.skip_next_history_push = true;
+            Some(self.queue.remove(0))
+        } else if self.repeat_mode {
+            self.refill_repeat_pool()
         } else {
             self.stop();
             None
         }
+    }
+
+    pub fn next(&mut self) -> Option<Track> {
+        let next_track = self.pop_next()?;
+        let _ = self.play_track(next_track.clone());
+        Some(next_track)
     }
 
     pub fn pop_previous(&mut self) -> Option<Track> {
@@ -548,9 +722,11 @@ impl AudioEngineInner {
             let total = self.total_duration.as_secs_f64();
 
             let xf = self.crossfade_seconds as f64;
+            let can_crossfade_next = !self.queue.is_empty()
+                || (self.repeat_mode && self.repeat_pool.len() > 1);
             if xf > 0.0
                 && self.fading_sink.is_none()
-                && !self.queue.is_empty()
+                && can_crossfade_next
                 && total > xf + 1.5
                 && (total - pos) <= xf
             {
@@ -558,11 +734,7 @@ impl AudioEngineInner {
                     self.fading_sink = Some((old_sink, Instant::now(), xf));
                 }
                 self.fade_in_start = Some((Instant::now(), xf));
-                if let Some(cur) = self.current_track.take() {
-                    self.history.push(cur);
-                }
-                let next_track = self.queue.remove(0);
-                return Some(next_track);
+                return self.pop_next();
             }
 
             let finished = if let Some(sink) = &self.sink {
@@ -572,17 +744,10 @@ impl AudioEngineInner {
             };
 
             if finished {
-                if !self.queue.is_empty() {
-                    if let Some(cur) = self.current_track.take() {
-                        self.history.push(cur);
-                    }
-                    let next_track = self.queue.remove(0);
-                    self.stop();
-                    return Some(next_track);
-                } else if self.repeat_mode {
-                    if let Some(current) = self.current_track.clone() {
+                if !self.queue.is_empty() || self.repeat_mode {
+                    if let Some(next_track) = self.pop_next() {
                         self.stop();
-                        return Some(current);
+                        return Some(next_track);
                     }
                 }
                 self.stop();
@@ -636,7 +801,9 @@ impl AudioEngineInner {
     fn sync_media_metadata(&self) {
         if let Some(ref t) = self.current_track {
             let playing = matches!(self.state, PlaybackState::Playing | PlaybackState::Buffering);
-            notify_media_metadata(&t.title, &t.artist, playing);
+            let title = uphold_core::content_filter::maybe_censor(&t.title);
+            let artist = uphold_core::content_filter::maybe_censor(&t.artist);
+            notify_media_metadata(&title, &artist, playing);
         } else {
             notify_media_metadata("UPHOLD", "Ready to play", false);
         }
@@ -803,6 +970,14 @@ impl AudioEngine {
         self.inner.lock().toggle_mute();
     }
 
+    pub fn set_pause_on_mute(&self, enabled: bool) {
+        self.inner.lock().set_pause_on_mute(enabled);
+    }
+
+    pub fn set_mono_audio(&self, mono: bool) {
+        self.inner.lock().set_mono_audio(mono);
+    }
+
     pub fn queue_track(&self, track: Track) {
         self.inner.lock().queue_track(track);
     }
@@ -825,6 +1000,10 @@ impl AudioEngine {
 
     pub fn peek_next(&self) -> Option<Track> {
         self.inner.lock().peek_next()
+    }
+
+    pub fn pop_next(&self) -> Option<Track> {
+        self.inner.lock().pop_next()
     }
 
     pub fn next(&self) -> Option<Track> {
@@ -923,13 +1102,16 @@ impl AudioEngine {
 }
 
 fn shuffle_tracks(tracks: &mut [Track]) {
+    static SHUFFLE_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     if tracks.len() < 2 {
         return;
     }
+    let nonce = SHUFFLE_NONCE
+        .fetch_add(0x9e37_79b9_7f4a_7c15, std::sync::atomic::Ordering::Relaxed);
     let mut state = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x9e37_79b9_7f4a_7c15)
+        .map(|d| (d.as_nanos() as u64) ^ nonce)
+        .unwrap_or(nonce)
         | 1;
     for i in (1..tracks.len()).rev() {
         state ^= state << 13;
@@ -937,5 +1119,83 @@ fn shuffle_tracks(tracks: &mut [Track]) {
         state ^= state << 17;
         let j = (state as usize) % (i + 1);
         tracks.swap(i, j);
+    }
+}
+
+#[cfg(test)]
+mod repeat_shuffle_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn make_track(id: &str) -> Track {
+        let mut t = Track::new(id, format!("Title {}", id), "Artist");
+        t.duration = 120.0;
+        t
+    }
+
+    #[test]
+    fn test_repeat_and_shuffle_cycles_full_playlist_without_single_song_loop() {
+        let mut inner = AudioEngineInner::new();
+        inner.repeat_mode = true;
+        inner.shuffle_mode = true;
+
+        let tracks: Vec<Track> = ["t1", "t2", "t3", "t4"]
+            .into_iter()
+            .map(make_track)
+            .collect();
+
+        inner.prepare_buffering(tracks[0].clone());
+        inner.set_queue(tracks[1..].to_vec());
+
+        let mut played = vec![tracks[0].id.clone()];
+        for _ in 0..15 {
+            let next = inner.pop_next().expect("repeat+shuffle should always yield next track");
+            assert_ne!(
+                played.last().map(String::as_str),
+                Some(next.id.as_str()),
+                "should not repeat the exact same song back-to-back across playlist wrap"
+            );
+            played.push(next.id.clone());
+            inner.prepare_buffering(next);
+        }
+
+        let unique: HashSet<&str> = played.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), 4, "all 4 tracks should rotate across multiple repeat+shuffle cycles");
+    }
+
+    #[test]
+    fn test_repeat_sequential_preserves_order_across_loops() {
+        let mut inner = AudioEngineInner::new();
+        inner.repeat_mode = true;
+        inner.shuffle_mode = false;
+
+        let tracks: Vec<Track> = ["a", "b", "c"].into_iter().map(make_track).collect();
+        inner.prepare_buffering(tracks[0].clone());
+        inner.set_queue(tracks[1..].to_vec());
+
+        let mut seq = vec![tracks[0].id.clone()];
+        for _ in 0..8 {
+            let next = inner.pop_next().expect("sequential repeat should wrap");
+            seq.push(next.id.clone());
+            inner.prepare_buffering(next);
+        }
+
+        assert_eq!(seq, vec!["a", "b", "c", "a", "b", "c", "a", "b", "c"]);
+    }
+
+    #[test]
+    fn test_repeat_single_track_loops_cleanly() {
+        let mut inner = AudioEngineInner::new();
+        inner.repeat_mode = true;
+        inner.shuffle_mode = true;
+
+        let only = make_track("solo");
+        inner.prepare_buffering(only);
+
+        for _ in 0..5 {
+            let next = inner.pop_next().expect("single track with repeat should loop");
+            assert_eq!(next.id, "solo");
+            inner.prepare_buffering(next);
+        }
     }
 }

@@ -73,9 +73,19 @@ pub struct Playlist {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LyricWord {
+    pub time_sec: f64,
+    #[serde(default)]
+    pub end_sec: Option<f64>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LyricLine {
     pub time_sec: f64,
     pub text: String,
+    #[serde(default)]
+    pub words: Vec<LyricWord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

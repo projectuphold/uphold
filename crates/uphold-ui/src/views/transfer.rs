@@ -37,26 +37,27 @@ pub fn render_transfer_view(
         let is_mobile = ui.available_width() < 640.0;
         let pad = if is_mobile { 20.0 } else { PAD };
         let w = (ui.available_width() - pad * 2.0).max(260.0);
-        ui.add_space(if is_mobile { 20.0 } else { 28.0 });
+        ui.add_space(if is_mobile { 28.0 } else { 28.0 });
 
         ui.horizontal(|ui| {
             ui.add_space(pad);
             ui.vertical(|ui| {
-                ui.horizontal(|ui| {
+                ui.set_max_width(w);
+                ui.horizontal_wrapped(|ui| {
                     ui.label(
                         egui::RichText::new("Playlist Transfer")
                             .family(widgets::bold())
-                            .size(if is_mobile { 24.0 } else { 28.0 })
+                            .size(if is_mobile { 22.5 } else { 28.0 })
                             .color(palette.text_primary),
                     );
-                    ui.add_space(10.0);
-                    let (badge_rect, _) = ui.allocate_exact_size(vec2(108.0, 24.0), Sense::hover());
-                    ui.painter().rect_filled(badge_rect, 12.0, Color32::from_white_alpha(14));
+                    ui.add_space(8.0);
+                    let (badge_rect, _) = ui.allocate_exact_size(vec2(98.0, 22.0), Sense::hover());
+                    ui.painter().rect_filled(badge_rect, 11.0, Color32::from_white_alpha(14));
                     ui.painter().text(
                         badge_rect.center(),
                         Align2::CENTER_CENTER,
                         "LINK & FILE",
-                        FontId::new(10.0, widgets::semibold()),
+                        FontId::new(9.5, widgets::semibold()),
                         palette.accent,
                     );
                 });
@@ -64,7 +65,7 @@ pub fn render_transfer_view(
                 ui.add_space(4.0);
                 ui.label(
                     egui::RichText::new("Import a public playlist link or load an exported playlist file (.uphold, .json, .m3u, .csv).")
-                        .size(13.5)
+                        .size(if is_mobile { 12.5 } else { 13.5 })
                         .color(palette.text_secondary),
                 );
             });
@@ -76,7 +77,11 @@ pub fn render_transfer_view(
         let gap = 24.0;
         let card_w = if side_by_side { (w - gap) * 0.5 } else { w };
         let card_h = if is_mobile {
-            280.0
+            if transfer_session.is_some() {
+                244.0
+            } else {
+                320.0
+            }
         } else {
             (ui.available_height() - 120.0).clamp(360.0, 440.0)
         };
@@ -108,10 +113,18 @@ pub fn render_transfer_view(
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 ui.add_space(pad);
-                let (rect, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
-                ui.painter().rect_filled(rect, 8.0, Color32::from_white_alpha(10));
-                widgets::paint_icon(ui.painter(), Rect::from_center_size(pos2(rect.min.x + 18.0, rect.center().y), vec2(12.0, 12.0)), Icon::Note, palette.accent);
-                ui.painter().text(pos2(rect.min.x + 34.0, rect.center().y), Align2::LEFT_CENTER, msg, FontId::new(12.5, widgets::semibold()), palette.accent);
+                let (rect, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
+                let painter = ui.painter();
+                painter.rect_filled(rect, 8.0, Color32::from_white_alpha(10));
+                widgets::paint_icon(painter, Rect::from_center_size(pos2(rect.min.x + 18.0, rect.center().y), vec2(12.0, 12.0)), Icon::Note, palette.accent);
+                widgets::text_fit(
+                    painter,
+                    pos2(rect.min.x + 34.0, rect.center().y - 7.5),
+                    (w - 46.0).max(120.0),
+                    msg,
+                    FontId::new(12.5, widgets::semibold()),
+                    palette.accent,
+                );
             });
         }
 
@@ -120,23 +133,88 @@ pub fn render_transfer_view(
         if let Some(session) = transfer_session {
             ui.horizontal(|ui| {
                 ui.add_space(pad);
-                let (card_rect, _) = ui.allocate_exact_size(vec2(w, 88.0), Sense::hover());
+                let stack_banner = is_mobile || w < 540.0;
+                let banner_h = if stack_banner { 132.0 } else { 88.0 };
+                let (card_rect, _) = ui.allocate_exact_size(vec2(w, banner_h), Sense::hover());
                 let painter = ui.painter().clone();
                 painter.rect_filled(card_rect, 14.0, palette.bg_surface);
                 painter.rect_stroke(card_rect, 14.0, Stroke::new(1.0_f32, palette.border_light));
 
-                painter.text(pos2(card_rect.min.x + 24.0, card_rect.min.y + 28.0), Align2::LEFT_CENTER, &session.playlist_title, FontId::new(22.0, widgets::bold()), palette.text_primary);
-                let info = format!("Source: {}  ·  {} tracks ready to import", session.platform.label(), session.total_count());
-                painter.text(pos2(card_rect.min.x + 24.0, card_rect.min.y + 58.0), Align2::LEFT_CENTER, info, FontId::proportional(13.0), palette.text_secondary);
+                let info = format!(
+                    "Source: {}  ·  {} tracks ready to import",
+                    session.platform.label(),
+                    session.total_count()
+                );
 
-                let save_rect = Rect::from_min_size(pos2(card_rect.max.x - 200.0, card_rect.center().y - 20.0), vec2(180.0, 40.0));
+                let save_rect = if stack_banner {
+                    let tx_w = (w - 36.0).max(120.0);
+                    widgets::text_fit(
+                        &painter,
+                        pos2(card_rect.min.x + 18.0, card_rect.min.y + 16.0),
+                        tx_w,
+                        &session.playlist_title,
+                        FontId::new(19.5, widgets::bold()),
+                        palette.text_primary,
+                    );
+                    widgets::text_fit(
+                        &painter,
+                        pos2(card_rect.min.x + 18.0, card_rect.min.y + 44.0),
+                        tx_w,
+                        &info,
+                        FontId::proportional(12.5),
+                        palette.text_secondary,
+                    );
+                    Rect::from_min_size(
+                        pos2(card_rect.min.x + 18.0, card_rect.max.y - 52.0),
+                        vec2(tx_w, 38.0),
+                    )
+                } else {
+                    let tx_w = (w - 236.0).max(140.0);
+                    widgets::text_fit(
+                        &painter,
+                        pos2(card_rect.min.x + 24.0, card_rect.min.y + 18.0),
+                        tx_w,
+                        &session.playlist_title,
+                        FontId::new(22.0, widgets::bold()),
+                        palette.text_primary,
+                    );
+                    widgets::text_fit(
+                        &painter,
+                        pos2(card_rect.min.x + 24.0, card_rect.min.y + 50.0),
+                        tx_w,
+                        &info,
+                        FontId::proportional(13.0),
+                        palette.text_secondary,
+                    );
+                    Rect::from_min_size(
+                        pos2(card_rect.max.x - 200.0, card_rect.center().y - 20.0),
+                        vec2(180.0, 40.0),
+                    )
+                };
+
                 let save = ui.interact(save_rect, ui.id().with("transfer_save"), Sense::click());
                 let s_fb = widgets::button_feedback(ui, &save, save_rect.center(), 36.0, Color32::WHITE);
                 let dsave = Rect::from_center_size(save_rect.center(), save_rect.size() * s_fb);
                 let save_bg = if save.hovered() { widgets::mix(palette.accent, Color32::WHITE, 0.12) } else { palette.accent };
-                painter.rect_filled(dsave, 20.0 * s_fb, save_bg);
-                widgets::paint_icon(&painter, Rect::from_center_size(pos2(dsave.min.x + 26.0 * s_fb, dsave.center().y), vec2(12.0, 12.0) * s_fb), Icon::Plus, Color32::WHITE);
-                painter.text(pos2(dsave.min.x + 42.0 * s_fb, dsave.center().y), Align2::LEFT_CENTER, "Save to Library", FontId::new(13.5 * s_fb, widgets::semibold()), Color32::WHITE);
+                painter.rect_filled(dsave, 19.0 * s_fb, save_bg);
+                let label_x = if stack_banner {
+                    dsave.center().x - 46.0 * s_fb
+                } else {
+                    dsave.min.x + 42.0 * s_fb
+                };
+                widgets::paint_icon(
+                    &painter,
+                    Rect::from_center_size(pos2(label_x - 16.0 * s_fb, dsave.center().y), vec2(12.0, 12.0) * s_fb),
+                    Icon::Plus,
+                    Color32::WHITE,
+                );
+                painter.text(
+                    pos2(label_x, dsave.center().y),
+                    Align2::LEFT_CENTER,
+                    "Save to Library",
+                    FontId::new(13.5 * s_fb, widgets::semibold()),
+                    Color32::WHITE,
+                );
                 if save.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     let confirmed_tracks: Vec<Track> = session
                         .items
@@ -155,9 +233,9 @@ pub fn render_transfer_view(
             ui.add_space(20.0);
 
             let check_w = 34.0;
-            let flex = (w - check_w - 40.0).max(200.0);
-            let imp_w = flex * 0.56;
-            let match_w = flex * 0.44 - 16.0;
+            let flex = (w - check_w - if is_mobile { 20.0 } else { 40.0 }).max(180.0);
+            let imp_w = if is_mobile { flex } else { flex * 0.56 };
+            let match_w = if is_mobile { 0.0 } else { flex * 0.44 - 16.0 };
             let x_check = pad + 12.0;
             let x_imp = x_check + check_w + 10.0;
             let x_match = x_imp + imp_w + 16.0;
@@ -171,7 +249,9 @@ pub fn render_transfer_view(
                 let f = FontId::new(11.0, widgets::semibold());
                 painter.text(pos2(ox + x_check, y), Align2::LEFT_CENTER, "SYNC", f.clone(), palette.text_dim);
                 painter.text(pos2(ox + x_imp, y), Align2::LEFT_CENTER, "TRACK", f.clone(), palette.text_dim);
-                painter.text(pos2(ox + x_match, y), Align2::LEFT_CENTER, "ALBUM / SOURCE", f.clone(), palette.text_dim);
+                if !is_mobile {
+                    painter.text(pos2(ox + x_match, y), Align2::LEFT_CENTER, "ALBUM / SOURCE", f, palette.text_dim);
+                }
                 painter.line_segment([pos2(rect.min.x, rect.max.y), pos2(rect.max.x, rect.max.y)], Stroke::new(1.0_f32, palette.border));
             });
 
@@ -189,11 +269,11 @@ pub fn render_transfer_view(
                         painter.rect_filled(rect, 8.0, Color32::from_white_alpha(10));
                     }
 
-                    let check_box_rect = Rect::from_center_size(pos2(ox + x_check + 8.0, y), vec2(18.0, 18.0));
+                    let check_box_rect = Rect::from_center_size(pos2(ox + x_check + 8.0, y), vec2(20.0, 20.0));
                     let check_inter = ui.interact(check_box_rect, ui.id().with(("tr_check", idx)), Sense::click());
                     let chk_bg = if item.is_confirmed { palette.accent } else { Color32::from_white_alpha(14) };
-                    painter.rect_filled(check_box_rect, 4.0, chk_bg);
-                    painter.rect_stroke(check_box_rect, 4.0, Stroke::new(1.0_f32, if item.is_confirmed { palette.accent } else { palette.border }));
+                    painter.rect_filled(check_box_rect, 5.0, chk_bg);
+                    painter.rect_stroke(check_box_rect, 5.0, Stroke::new(1.0_f32, if item.is_confirmed { palette.accent } else { palette.border }));
                     if item.is_confirmed {
                         painter.text(check_box_rect.center(), Align2::CENTER_CENTER, "✓", FontId::new(12.0, widgets::bold()), Color32::WHITE);
                     }
@@ -204,13 +284,15 @@ pub fn render_transfer_view(
                     widgets::text_fit(&painter, pos2(ox + x_imp, y - 16.0), imp_w, &item.imported.title, FontId::new(13.5, widgets::semibold()), palette.text_primary);
                     widgets::text_fit(&painter, pos2(ox + x_imp, y + 2.0), imp_w, &item.imported.artist, FontId::proportional(12.0), palette.text_secondary);
 
-                    let album_label = item
-                        .imported
-                        .album
-                        .as_deref()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("Stream Ready");
-                    widgets::text_fit(&painter, pos2(ox + x_match, y - 8.0), match_w, album_label, FontId::proportional(12.5), palette.text_secondary);
+                    if !is_mobile {
+                        let album_label = item
+                            .imported
+                            .album
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Stream Ready");
+                        widgets::text_fit(&painter, pos2(ox + x_match, y - 8.0), match_w, album_label, FontId::proportional(12.5), palette.text_secondary);
+                    }
                 });
             }
             ui.add_space(20.0);
@@ -294,7 +376,7 @@ fn render_paste_link_card(
     let resp = ui.put(
         edit_rect,
         egui::TextEdit::singleline(transfer_url)
-            .hint_text(egui::RichText::new("Spotify, Apple Music, or YouTube URL...").color(palette.text_dim))
+            .hint_text(egui::RichText::new("Paste playlist URL...").color(palette.text_dim))
             .text_color(palette.text_primary)
             .font(FontId::proportional(13.0))
             .frame(false),
@@ -332,45 +414,49 @@ fn render_paste_link_card(
     painter.rect_filled(info_rect, 12.0, Color32::from_white_alpha(6));
     painter.rect_stroke(info_rect, 12.0, Stroke::new(1.0_f32, palette.border));
 
+    let info_painter = painter.with_clip_rect(info_rect.shrink(4.0));
     if let Some(session) = transfer_session.as_ref() {
         widgets::text_fit(
-            &painter,
-            pos2(info_rect.min.x + 16.0, info_rect.min.y + 18.0),
+            &info_painter,
+            pos2(info_rect.min.x + 16.0, info_rect.min.y + 14.0),
             info_rect.width() - 32.0,
             &session.playlist_title,
             FontId::new(15.0, widgets::bold()),
             palette.text_primary,
         );
         widgets::text_fit(
-            &painter,
-            pos2(info_rect.min.x + 16.0, info_rect.min.y + 42.0),
+            &info_painter,
+            pos2(info_rect.min.x + 16.0, info_rect.min.y + 38.0),
             info_rect.width() - 32.0,
             &format!("{} · {} tracks ready", session.platform.label(), session.total_count()),
             FontId::proportional(12.5),
             palette.accent,
         );
     } else {
-        painter.text(
-            pos2(info_rect.min.x + 16.0, info_rect.min.y + 20.0),
+        info_painter.text(
+            pos2(info_rect.min.x + 16.0, info_rect.min.y + 18.0),
             Align2::LEFT_CENTER,
             "How Link Import works",
-            FontId::new(13.5, widgets::bold()),
+            FontId::new(13.0, widgets::bold()),
             palette.text_primary,
         );
         let steps = [
             "1. Paste a public Spotify, Apple Music, or YouTube link.",
             "2. Review or uncheck extracted tracks below.",
-            "3. Click Add to save directly to your library.",
+            "3. Tap Import, then Save to Library.",
         ];
-        for (idx, step) in steps.iter().enumerate() {
-            widgets::text_fit(
-                &painter,
-                pos2(info_rect.min.x + 16.0, info_rect.min.y + 42.0 + idx as f32 * 24.0),
-                info_rect.width() - 32.0,
-                *step,
-                FontId::proportional(12.5),
+        let step_w = (info_rect.width() - 32.0).max(100.0);
+        let mut step_y = info_rect.min.y + 34.0;
+        for step in &steps {
+            let galley = info_painter.layout(
+                (*step).to_string(),
+                FontId::proportional(12.0),
                 palette.text_secondary,
+                step_w,
             );
+            let gh = galley.size().y;
+            info_painter.galley(pos2(info_rect.min.x + 16.0, step_y), galley, palette.text_secondary);
+            step_y += gh + 6.0;
         }
     }
 
@@ -471,29 +557,30 @@ fn render_load_file_card(
     painter.rect_filled(info_rect, 12.0, Color32::from_white_alpha(6));
     painter.rect_stroke(info_rect, 12.0, Stroke::new(1.0_f32, palette.border));
 
+    let info_painter = painter.with_clip_rect(info_rect.shrink(4.0));
     if let Some(session) = transfer_session.as_ref() {
         widgets::text_fit(
-            &painter,
-            pos2(info_rect.min.x + 16.0, info_rect.min.y + 18.0),
+            &info_painter,
+            pos2(info_rect.min.x + 16.0, info_rect.min.y + 14.0),
             info_rect.width() - 32.0,
             &session.playlist_title,
             FontId::new(15.0, widgets::bold()),
             palette.text_primary,
         );
         widgets::text_fit(
-            &painter,
-            pos2(info_rect.min.x + 16.0, info_rect.min.y + 42.0),
+            &info_painter,
+            pos2(info_rect.min.x + 16.0, info_rect.min.y + 38.0),
             info_rect.width() - 32.0,
             &format!("{} tracks loaded", session.total_count()),
             FontId::proportional(12.5),
             palette.accent,
         );
     } else {
-        painter.text(
-            pos2(info_rect.min.x + 16.0, info_rect.min.y + 20.0),
+        info_painter.text(
+            pos2(info_rect.min.x + 16.0, info_rect.min.y + 18.0),
             Align2::LEFT_CENTER,
             "Supported file formats",
-            FontId::new(13.5, widgets::bold()),
+            FontId::new(13.0, widgets::bold()),
             palette.text_primary,
         );
         let steps = [
@@ -501,15 +588,18 @@ fn render_load_file_card(
             "• .m3u / .m3u8 standard playlist files",
             "• .csv tracklists exported from streaming apps",
         ];
-        for (idx, step) in steps.iter().enumerate() {
-            widgets::text_fit(
-                &painter,
-                pos2(info_rect.min.x + 16.0, info_rect.min.y + 40.0 + idx as f32 * 22.0),
-                info_rect.width() - 32.0,
-                *step,
+        let step_w = (info_rect.width() - 32.0).max(100.0);
+        let mut step_y = info_rect.min.y + 34.0;
+        for step in &steps {
+            let galley = info_painter.layout(
+                (*step).to_string(),
                 FontId::proportional(12.0),
                 palette.text_secondary,
+                step_w,
             );
+            let gh = galley.size().y;
+            info_painter.galley(pos2(info_rect.min.x + 16.0, step_y), galley, palette.text_secondary);
+            step_y += gh + 6.0;
         }
     }
 

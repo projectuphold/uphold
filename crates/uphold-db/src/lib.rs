@@ -130,7 +130,7 @@ impl Database {
                 artwork_url = coalesce(excluded.artwork_url, tracks.artwork_url),
                 stream_url = coalesce(excluded.stream_url, tracks.stream_url),
                 local_path = coalesce(excluded.local_path, tracks.local_path),
-                is_local = excluded.is_local,
+                is_local = MAX(excluded.is_local, tracks.is_local),
                 source = excluded.source;
             "#,
             params![
@@ -507,6 +507,23 @@ impl Database {
             params![playlist_id, track_id, pos],
         )
         .map_err(|e| UpholdError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn replace_playlist_tracks(&self, playlist_id: &str, track_ids: &[String]) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
+            params![playlist_id],
+        )
+        .map_err(|e| UpholdError::Database(e.to_string()))?;
+        for (idx, tid) in track_ids.iter().enumerate() {
+            conn.execute(
+                "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?1, ?2, ?3)",
+                params![playlist_id, tid, idx as i64],
+            )
+            .map_err(|e| UpholdError::Database(e.to_string()))?;
+        }
         Ok(())
     }
 

@@ -60,6 +60,7 @@ impl EqPreset {
 #[derive(Debug, Clone)]
 pub struct EqState {
     pub enabled: bool,
+    pub mono: bool,
     pub bands_db: [f32; 10],
     pub preset: EqPreset,
     pub generation: u64,
@@ -69,6 +70,7 @@ impl Default for EqState {
     fn default() -> Self {
         Self {
             enabled: false,
+            mono: false,
             bands_db: [0.0; 10],
             preset: EqPreset::Flat,
             generation: 0,
@@ -142,6 +144,8 @@ pub struct EqSource<S> {
     tap: SpectrumTap,
     last_gen: u64,
     enabled: bool,
+    mono: bool,
+    pending_mono: Option<f32>,
     coeffs: [BiquadCoeffs; 10],
     states: Vec<[BiquadState; 10]>,
     channels: usize,
@@ -163,6 +167,8 @@ where
             tap: SpectrumTap::new(),
             last_gen: u64::MAX,
             enabled: false,
+            mono: false,
+            pending_mono: None,
             coeffs: [BiquadCoeffs::default(); 10],
             states: vec![[BiquadState::default(); 10]; channels],
             channels,
@@ -179,6 +185,7 @@ where
             return;
         }
         self.last_gen = state.generation;
+        self.mono = state.mono;
         self.enabled = state.enabled && state.bands_db.iter().any(|g| g.abs() >= 0.05);
         for (i, &freq) in EQ_FREQS.iter().enumerate() {
             self.coeffs[i] = BiquadCoeffs::peaking(freq, self.sample_rate, 1.41, state.bands_db[i]);
@@ -193,10 +200,43 @@ where
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
-        let x = self.inner.next()?;
+        if let Some(m) = self.pending_mono.take() {
+            self.tap.push_sample(m, self.channels as u16, self.sample_rate as u32, &self.analyzer);
+            return Some(m);
+        }
+
+        let l = self.inner.next()?;
         if self.sample_idx == 0 {
             self.sync_coeffs();
         }
+
+        if self.mono && self.channels == 2 && self.sample_idx == 0 {
+            let x = match self.inner.next() {
+                Some(r) => (l + r) * 0.5,
+                None => l,
+            };
+            let out = if self.enabled {
+                let mut y = x;
+                let ch_states = &mut self.states[0];
+                for (band, c) in self.coeffs.iter().enumerate() {
+                    y = ch_states[band].process(y, c);
+                }
+                let ay = y.abs();
+                if ay > 0.85 {
+                    y.signum() * (0.85 + 0.15 * ((ay - 0.85) / 0.15).tanh())
+                } else {
+                    y
+                }
+                .clamp(-1.0, 1.0)
+            } else {
+                x
+            };
+            self.pending_mono = Some(out);
+            self.tap.push_sample(out, self.channels as u16, self.sample_rate as u32, &self.analyzer);
+            return Some(out);
+        }
+
+        let x = l;
         let ch = self.sample_idx;
         self.sample_idx = (self.sample_idx + 1) % self.channels;
 
@@ -243,6 +283,8 @@ where
     }
 
     fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.pending_mono = None;
+        self.sample_idx = 0;
         for ch in &mut self.states {
             *ch = [BiquadState::default(); 10];
         }

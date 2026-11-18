@@ -434,10 +434,11 @@ pub fn rounded_gradient(painter: &Painter, rect: Rect, radius: f32, left: Color3
 }
 
 pub fn text_fit(painter: &Painter, pos: Pos2, max_w: f32, text: &str, font: egui::FontId, color: Color32) -> f32 {
-    let mut s = text.to_owned();
+    let filtered = uphold_core::content_filter::maybe_censor(text);
+    let mut s = filtered.as_ref().to_owned();
     let mut galley = painter.layout_no_wrap(s.clone(), font.clone(), color);
     if galley.size().x > max_w {
-        let mut chars: Vec<char> = text.chars().collect();
+        let mut chars: Vec<char> = filtered.chars().collect();
         while !chars.is_empty() {
             chars.pop();
             s = chars.iter().collect::<String>().trim_end().to_owned() + "…";

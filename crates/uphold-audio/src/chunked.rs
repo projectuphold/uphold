@@ -35,6 +35,28 @@ impl ChunkedDownloadState {
     }
 }
 
+impl Drop for ChunkedDownloadState {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.part_path);
+    }
+}
+
+fn atomic_publish_part(part_path: & std::path::Path, final_path: &std::path::Path) {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let staging = final_path.with_extension(format!("tmp_{}", nonce));
+    if std::fs::copy(part_path, &staging).is_ok() {
+        if std::fs::rename(&staging, final_path).is_err() {
+            let _ = std::fs::remove_file(final_path);
+            let _ = std::fs::rename(&staging, final_path);
+        }
+    } else {
+        let _ = std::fs::remove_file(&staging);
+    }
+}
+
 pub struct ChunkedAudioStream {
     state: Arc<ChunkedDownloadState>,
     file: File,
@@ -230,7 +252,7 @@ pub fn start_chunked_download(
             }
             let _ = writer.flush();
             drop(writer);
-            let _ = std::fs::copy(&bg_state.part_path, &bg_state.final_path);
+            atomic_publish_part(&bg_state.part_path, &bg_state.final_path);
             bg_state.finished.store(true, Ordering::Release);
             bg_state.notify_cvar.notify_all();
         });
@@ -265,7 +287,7 @@ pub fn start_chunked_download(
 
     if already_done {
         drop(writer);
-        let _ = std::fs::copy(&part_path, &final_path);
+        atomic_publish_part(&part_path, &final_path);
         return Ok((state, stream));
     }
 
@@ -322,7 +344,7 @@ pub fn start_chunked_download(
 
         let _ = writer.flush();
         drop(writer);
-        let _ = std::fs::copy(&bg_state.part_path, &bg_state.final_path);
+        atomic_publish_part(&bg_state.part_path, &bg_state.final_path);
         bg_state.finished.store(true, Ordering::Release);
         bg_state.notify_cvar.notify_all();
         info!("Chunked download finished and cached to {:?}", bg_state.final_path);
@@ -538,7 +560,7 @@ pub fn start_ytdlp_chunked_stream(
         drop(writer);
         let total = bg_state.downloaded.load(Ordering::Acquire);
         *bg_state.total_size.lock() = Some(total);
-        let _ = std::fs::copy(&bg_state.part_path, &bg_state.final_path);
+        atomic_publish_part(&bg_state.part_path, &bg_state.final_path);
         bg_state.finished.store(true, Ordering::Release);
         bg_state.notify_cvar.notify_all();
         info!("Chunked stream finished ({} bytes) and cached to {:?}", total, bg_state.final_path);

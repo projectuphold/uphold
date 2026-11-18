@@ -23,6 +23,8 @@ rules_version = '2';
 //   - album: string (optional, <= 300 chars)
 //   - duration: number (optional, 0..100000000)
 //   - liked: bool (required)
+//   - artworkUrl: string (optional, <= 1024 chars)
+//   - streamUrl: string (optional, <= 2048 chars)
 //   - updatedAt: timestamp | ISO-8601 string (required)
 //
 // Subcollection: users/{userId}/playlists/{playlistId}
@@ -30,6 +32,14 @@ rules_version = '2';
 //   - title: string (required, 1..200 chars)
 //   - description: string (optional, <= 2000 chars)
 //   - tracks: list (optional, <= 2000 items; maps or track IDs)
+//   - artworkUrl: string (optional, <= 1024 chars)
+//   - pinned: bool (optional)
+//   - favorite: bool (optional)
+//   - updatedAt: timestamp | ISO-8601 string (required)
+//
+// Subcollection: users/{userId}/settings/{settingId}
+//   - id: string (required, immutable, == settingId, 1..64 chars)
+//   - payloadJson: string (required, 2..16384 chars)
 //   - updatedAt: timestamp | ISO-8601 string (required)
 //
 // ===============================================================
@@ -76,6 +86,10 @@ service cloud.firestore {
          data[field].size() <= maxLen);
     }
 
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] is bool;
+    }
+
     function isValidUser(data) {
       return hasOnlyAllowedFields(['displayName', 'email', 'username', 'updatedAt']) &&
         hasRequiredFields(['updatedAt']) &&
@@ -103,7 +117,10 @@ service cloud.firestore {
     }
 
     function isValidSong(data) {
-      return hasOnlyAllowedFields(['id', 'title', 'artist', 'album', 'duration', 'liked', 'updatedAt']) &&
+      return hasOnlyAllowedFields([
+          'id', 'title', 'artist', 'album', 'duration',
+          'liked', 'artworkUrl', 'streamUrl', 'updatedAt'
+        ]) &&
         hasRequiredFields(['id', 'title', 'liked', 'updatedAt']) &&
         data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
         data.title is string && data.title.size() > 0 && data.title.size() <= 300 &&
@@ -111,16 +128,33 @@ service cloud.firestore {
         isValidOptionalString(data, 'album', 0, 300) &&
         (!('duration' in data) || (data.duration is number && data.duration >= 0 && data.duration <= 100000000)) &&
         data.liked is bool &&
+        isValidOptionalString(data, 'artworkUrl', 0, 1024) &&
+        isValidOptionalString(data, 'streamUrl', 0, 2048) &&
         isValidTimestampOrDate(data.updatedAt);
     }
 
     function isValidPlaylist(data) {
-      return hasOnlyAllowedFields(['id', 'title', 'description', 'tracks', 'updatedAt']) &&
+      return hasOnlyAllowedFields([
+          'id', 'title', 'description', 'tracks',
+          'artworkUrl', 'pinned', 'favorite', 'updatedAt'
+        ]) &&
         hasRequiredFields(['id', 'title', 'updatedAt']) &&
         data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
         data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
         isValidOptionalString(data, 'description', 0, 2000) &&
         (!('tracks' in data) || (data.tracks is list && data.tracks.size() <= 2000)) &&
+        isValidOptionalString(data, 'artworkUrl', 0, 1024) &&
+        isValidOptionalBool(data, 'pinned') &&
+        isValidOptionalBool(data, 'favorite') &&
+        isValidTimestampOrDate(data.updatedAt);
+    }
+
+    function isValidSetting(data, settingId) {
+      return hasOnlyAllowedFields(['id', 'payloadJson', 'updatedAt']) &&
+        hasRequiredFields(['id', 'payloadJson', 'updatedAt']) &&
+        data.id is string && data.id.size() >= 1 && data.id.size() <= 64 &&
+        data.id == settingId &&
+        data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 16384 &&
         isValidTimestampOrDate(data.updatedAt);
     }
 
@@ -144,6 +178,15 @@ service cloud.firestore {
         allow create: if isOwner(userId) && isValidPlaylist(request.resource.data);
         allow update: if isOwner(userId) &&
           isValidPlaylist(request.resource.data) &&
+          request.resource.data.id == resource.data.id;
+        allow delete: if isOwner(userId);
+      }
+
+      match /settings/{settingId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidSetting(request.resource.data, settingId);
+        allow update: if isOwner(userId) &&
+          isValidSetting(request.resource.data, settingId) &&
           request.resource.data.id == resource.data.id;
         allow delete: if isOwner(userId);
       }

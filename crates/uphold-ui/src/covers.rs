@@ -236,6 +236,17 @@ impl CoverManager {
         false
     }
 
+    pub fn cached_file_for_track(&self, track: &Track) -> Option<PathBuf> {
+        let cache_file = self
+            .artwork_cache_dir
+            .join(format!("{}.img", Self::safe_cache_name(&track.id)));
+        if cache_file.exists() {
+            Some(cache_file)
+        } else {
+            None
+        }
+    }
+
     pub fn ensure_track_cover(&mut self, ctx: &Context, track: &Track) {
         let key = format!("track:{}", track.id);
         if self.should_skip_fetch(&key) {
@@ -890,7 +901,7 @@ fn fetch_cover_art_archive(agent: &ureq::Agent, artist: &str, title: &str) -> Op
     let mb_url = format!("https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=2", enc);
     let resp = agent
         .get(&mb_url)
-        .set("User-Agent", "UPHOLD/1.0.4 ( https://upld.top )")
+        .set("User-Agent", "UPHOLD/1.0.5 ( https://upld.top )")
         .call()
         .ok()?;
     let json: serde_json::Value = resp.into_json().ok()?;

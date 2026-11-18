@@ -369,6 +369,38 @@ pub fn render_settings_view(
                         toggle_row(ui, "replaygain_toggle", &mut config.playback.replay_gain, "Volume Normalization (ReplayGain)", palette, on_save_config);
                         divider(ui, inner_w);
                         toggle_row(ui, "autoplay_toggle", &mut config.playback.autoplay_recommendations, "Autoplay Similar Tracks When Queue Ends", palette, on_save_config);
+                        divider(ui, inner_w);
+                        toggle_row(ui, "mono_toggle", &mut config.playback.mono_audio, "Mono Audio (Combine Left & Right Channels)", palette, on_save_config);
+                        divider(ui, inner_w);
+                        toggle_row(ui, "pause_mute_toggle", &mut config.playback.pause_on_mute, "Pause Playback Automatically When Muted", palette, on_save_config);
+                        divider(ui, inner_w);
+                        toggle_row(ui, "clear_q_toggle", &mut config.playback.clear_queue_on_new_song, "Clear Queue When Selecting a Single Song", palette, on_save_config);
+                        divider(ui, inner_w);
+                        toggle_row(ui, "resume_start_toggle", &mut config.general.resume_on_startup, "Remember Last Played Song on Startup", palette, on_save_config);
+                        divider(ui, inner_w);
+                        toggle_row(ui, "confirm_del_pl_toggle", &mut config.general.confirm_playlist_delete, "Confirm Before Deleting Playlists", palette, on_save_config);
+
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new("Default Playback Speed").family(widgets::semibold()).size(12.5).color(palette.text_secondary));
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                            for (spd, label) in [(0.75_f32, "0.75x"), (1.0, "1.0x"), (1.1, "1.1x"), (1.25, "1.25x"), (1.5, "1.5x")] {
+                                let is_sel = (config.playback.default_speed - spd).abs() < 0.02;
+                                let (btn_rect, btn) = ui.allocate_exact_size(vec2(58.0, 30.0), Sense::click());
+                                let prs = ui.ctx().animate_bool_with_time(btn.id.with("prs"), btn.is_pointer_button_down_on(), 0.08);
+                                widgets::click_ripple(ui, btn.id.with("rip"), btn_rect.center(), 18.0, palette.accent, btn.clicked());
+                                let draw_rect = btn_rect.shrink(prs * 1.5);
+                                let fill = if is_sel { palette.accent } else if btn.hovered() { Color32::from_white_alpha(18) } else { Color32::from_white_alpha(10) };
+                                ui.painter().rect_filled(draw_rect, 15.0, fill);
+                                let tc = if is_sel { Color32::WHITE } else if btn.hovered() { palette.text_primary } else { palette.text_secondary };
+                                ui.painter().text(draw_rect.center(), Align2::CENTER_CENTER, label, FontId::new(12.0, widgets::semibold()), tc);
+                                if btn.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    config.playback.default_speed = spd;
+                                    *on_save_config = true;
+                                }
+                            }
+                        });
 
                         ui.add_space(10.0);
                         ui.label(egui::RichText::new("Crossfade").family(widgets::semibold()).size(12.5).color(palette.text_secondary));
@@ -391,6 +423,34 @@ pub fn render_settings_view(
                                 }
                             }
                         });
+                    });
+                    ui.add_space(14.0);
+
+                    card_frame.show(ui, |ui| {
+                        ui.set_width(inner_w);
+                        section_header(
+                            ui,
+                            "Content & Explicit Filters",
+                            "Control how profanity, slurs, and explicit songs are displayed or filtered.",
+                            palette,
+                        );
+                        toggle_row(
+                            ui,
+                            "censor_words_toggle",
+                            &mut config.playback.censor_bad_words,
+                            "Censor Bad Words & Slurs (f*ck, sh*t)",
+                            palette,
+                            on_save_config,
+                        );
+                        divider(ui, inner_w);
+                        toggle_row(
+                            ui,
+                            "block_explicit_toggle",
+                            &mut config.playback.block_explicit_content,
+                            "Block Explicit Content From Being Viewed or Played",
+                            palette,
+                            on_save_config,
+                        );
                     });
                     ui.add_space(14.0);
                 }
@@ -750,7 +810,7 @@ pub fn render_settings_view(
                 if matches!(active_tab, SettingsTab::All | SettingsTab::Account) {
                     card_frame.show(ui, |ui| {
                         ui.set_width(inner_w);
-                        section_header(ui, "Account & Cloud Sync", "Sync your playlists and liked songs across devices.", palette);
+                        section_header(ui, "Account & Cloud Sync", "Automatically syncs playlists, liked songs, and player settings across devices.", palette);
 
                         if let Some(sess) = firebase_session {
                             let signed_label = match &sess.username {
@@ -984,12 +1044,20 @@ fn toggle_row(
     on_save_config: &mut bool,
 ) {
     let row_w = ui.available_width().max(200.0);
-    let (row_rect, resp) = ui.allocate_exact_size(vec2(row_w, 34.0), Sense::click());
+    let text_max_w = (row_w - 58.0).max(120.0);
+    let galley = ui.fonts(|f| {
+        f.layout(
+            label.to_string(),
+            FontId::proportional(13.5),
+            palette.text_primary,
+            text_max_w,
+        )
+    });
+    let row_h = (galley.size().y + 14.0).max(34.0);
+    let (row_rect, resp) = ui.allocate_exact_size(vec2(row_w, row_h), Sense::click());
     let t = ui.ctx().animate_bool_with_time(ui.id().with(id_salt), *value, 0.16);
     let bg_col = widgets::mix(Color32::from_white_alpha(28), palette.accent, t);
 
-    let text_max_w = (row_w - 58.0).max(120.0);
-    let galley = ui.painter().layout(label.to_string(), FontId::proportional(13.5), palette.text_primary, text_max_w);
     let text_pos = pos2(row_rect.min.x, row_rect.center().y - galley.size().y * 0.5);
     ui.painter().galley(text_pos, galley, palette.text_primary);
 

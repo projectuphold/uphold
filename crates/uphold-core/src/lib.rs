@@ -1,4 +1,5 @@
 pub mod config;
+pub mod content_filter;
 pub mod error;
 pub mod logging;
 pub mod media_bridge;

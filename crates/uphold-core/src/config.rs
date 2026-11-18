@@ -25,10 +25,22 @@ pub struct GeneralConfig {
     pub notifications_enabled: bool,
     #[serde(default = "default_true")]
     pub discord_rpc_enabled: bool,
+    #[serde(default)]
+    pub confirm_playlist_delete: bool,
+    #[serde(default)]
+    pub resume_on_startup: bool,
+    #[serde(default)]
+    pub last_track_id: String,
+    #[serde(default)]
+    pub settings_updated_at: String,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_speed_one() -> f32 {
+    1.0
 }
 
 fn default_custom_primary() -> String {
@@ -81,6 +93,18 @@ pub struct PlaybackConfig {
     pub show_remaining_time: bool,
     #[serde(default)]
     pub prev_restarts_after_3s: bool,
+    #[serde(default = "default_true")]
+    pub censor_bad_words: bool,
+    #[serde(default)]
+    pub block_explicit_content: bool,
+    #[serde(default)]
+    pub mono_audio: bool,
+    #[serde(default)]
+    pub pause_on_mute: bool,
+    #[serde(default)]
+    pub clear_queue_on_new_song: bool,
+    #[serde(default = "default_speed_one")]
+    pub default_speed: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +145,10 @@ impl Default for AppConfig {
                 minimize_to_tray: true,
                 notifications_enabled: true,
                 discord_rpc_enabled: true,
+                confirm_playlist_delete: false,
+                resume_on_startup: false,
+                last_track_id: String::new(),
+                settings_updated_at: String::new(),
             },
             appearance: AppearanceConfig {
                 theme: ThemeMode::Liquid,
@@ -145,6 +173,12 @@ impl Default for AppConfig {
                 autoplay_recommendations: true,
                 show_remaining_time: false,
                 prev_restarts_after_3s: false,
+                censor_bad_words: true,
+                block_explicit_content: false,
+                mono_audio: false,
+                pause_on_mute: false,
+                clear_queue_on_new_song: false,
+                default_speed: 1.0,
             },
             storage: StorageConfig {
                 music_dir: base_data.join("local_music"),

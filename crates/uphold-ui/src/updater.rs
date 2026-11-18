@@ -338,15 +338,12 @@ pub fn apply_downloaded_update(downloaded: &Path) -> Result<(), String> {
 pub fn built_in_release_notes(version: &str) -> String {
     format!(
         "What's New in UPHOLD v{}\n\n\
-         • New \"Apple\" Theme — Clean macOS/iOS-inspired redesign with frosted sidebar, crisp hairline borders, and crimson accents.\n\
-         • Categorized Settings — Organized sections for Appearance, Playback, Storage & Cache, Updates, and Diagnostics.\n\
-         • Cache Management — Clear audio, artwork, and metadata caches directly in Settings.\n\
-         • Time Left / Total Time Toggle — Click the duration timestamp in the player bar or toggle in Playback settings.\n\
-         • Built-in Auto-Updater & Post-Update Notes — Background update checks, automatic installer handoff, and release notes.\n\
-         • Normal & Crash Logs — Persistent logging with automatic crash recovery popups and one-click diagnostic copy.\n\
-         • Full Playlist Import — Paginates Spotify & playlist imports beyond the first 100 tracks.\n\
-         • Fixed Previous Button — Stepping back now reliably plays the previous song.\n\
-         • Improved Responsive Layout — Clean alignment across mobile, cropped, and widescreen windows.",
+         • Automatic Cloud Sync — Signed-in accounts now automatically sync settings, liked songs, and playlists (including adding/removing tracks) across PC and Android.\n\
+         • Content & Explicit Filters — Added a Bad Words & Slurs Censor (f*ck, sh*t — enabled by default) and an optional Block Explicit Content filter.\n\
+         • New Player Settings — Added Mono Audio, Pause Playback Automatically When Muted, Default Playback Speed (0.75x–1.5x), Clear Queue on Single Song, Remember Last Song on Startup, and Confirm Playlist Deletion.\n\
+         • Word-by-Word Synced Lyrics — Crisp per-word karaoke highlighting across Fullscreen, Mobile, Mini-Player, and the Lyrics Drawer.\n\
+         • Android Auto & Lyrics Widget — Full Android Auto dashboard/split-screen support plus a resizable home-screen widget with live synced lyrics and playback controls.\n\
+         • Playback & Mobile Fixes — Fixed Repeat + Shuffle single-song looping, minimized/background playback muting, and narrow mobile layout overlaps.",
         version
     )
 }

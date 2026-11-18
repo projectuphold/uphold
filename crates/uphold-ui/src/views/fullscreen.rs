@@ -1,7 +1,7 @@
 use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui};
 use std::f32::consts::TAU;
 use uphold_audio::{AudioEngine, PlaybackState};
-use uphold_core::models::LyricsData;
+use uphold_core::models::{LyricLine, LyricsData};
 use crate::components::visualizer::render_mini_visualizer;
 use crate::covers::CoverManager;
 use crate::theme::ThemePalette;
@@ -47,6 +47,170 @@ pub fn no_rewrap_lyric_size(
     _wrap_w: f32,
 ) -> f32 {
     lyric_anim_size(base_sz, boost, focus)
+}
+
+pub fn build_word_synced_job(
+    line: &LyricLine,
+    next_line_time: Option<f64>,
+    wrapped: &str,
+    font_id: FontId,
+    is_light_bg: bool,
+    base_alpha: u8,
+    current_pos: f64,
+    halign: egui::Align,
+) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.halign = halign;
+
+    let full_col = adaptive_fg(is_light_bg, base_alpha);
+    let dim_alpha = ((base_alpha as f32) * 0.21).round().clamp(16.0, 255.0) as u8;
+    let dim_col = adaptive_fg(is_light_bg, dim_alpha);
+
+    let word_col = |t_start: f64, t_end: f64| -> Color32 {
+        if current_pos < t_start {
+            dim_col
+        } else if current_pos >= t_end {
+            full_col
+        } else {
+            let dur = (t_end - t_start).max(0.10);
+            let p = ((current_pos - t_start) / (dur * 0.62).max(0.07)).clamp(0.0, 1.0) as f32;
+            let s = p * p * (3.0 - 2.0 * p);
+            let a = (dim_alpha as f32 + (base_alpha as f32 - dim_alpha as f32) * s)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            adaptive_fg(is_light_bg, a)
+        }
+    };
+
+    if !line.words.is_empty() {
+        let mut wi = 0usize;
+        let mut w_chars_left = line.words[0].text.chars().filter(|c| !c.is_whitespace()).count();
+        while wi + 1 < line.words.len() && w_chars_left == 0 {
+            wi += 1;
+            w_chars_left = line.words[wi].text.chars().filter(|c| !c.is_whitespace()).count();
+        }
+
+        let default_line_end = next_line_time
+            .filter(|&nt| nt > line.time_sec)
+            .unwrap_or(line.time_sec + 3.5);
+
+        let mut run = String::new();
+        let mut run_col = full_col;
+        let mut has_run = false;
+
+        for ch in wrapped.chars() {
+            let col = if ch.is_whitespace() {
+                if has_run {
+                    run_col
+                } else {
+                    dim_col
+                }
+            } else {
+                while wi + 1 < line.words.len() && w_chars_left == 0 {
+                    wi += 1;
+                    w_chars_left = line.words[wi].text.chars().filter(|c| !c.is_whitespace()).count();
+                }
+                let w = &line.words[wi];
+                let t_end = w.end_sec.unwrap_or_else(|| {
+                    line.words.get(wi + 1).map(|nw| nw.time_sec).unwrap_or(default_line_end)
+                });
+                let c = word_col(w.time_sec, t_end.max(w.time_sec + 0.12));
+                w_chars_left = w_chars_left.saturating_sub(1);
+                c
+            };
+
+            if has_run && col != run_col {
+                job.append(&run, 0.0, egui::TextFormat::simple(font_id.clone(), run_col));
+                run.clear();
+            }
+            run.push(ch);
+            run_col = col;
+            has_run = true;
+        }
+
+        if !run.is_empty() {
+            job.append(&run, 0.0, egui::TextFormat::simple(font_id, run_col));
+        }
+        return job;
+    }
+
+    let mut tokens: Vec<(String, bool)> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_is_word = false;
+    for ch in wrapped.chars() {
+        let is_w = !ch.is_whitespace();
+        if cur.is_empty() {
+            cur_is_word = is_w;
+            cur.push(ch);
+        } else if is_w == cur_is_word {
+            cur.push(ch);
+        } else {
+            tokens.push((std::mem::take(&mut cur), cur_is_word));
+            cur_is_word = is_w;
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push((cur, cur_is_word));
+    }
+
+    let word_weights: Vec<f64> = tokens
+        .iter()
+        .filter(|(_, is_w)| *is_w)
+        .map(|(t, _)| t.chars().count().max(1) as f64 + 1.2)
+        .collect();
+    let total_w: f64 = word_weights.iter().sum::<f64>().max(1.0);
+    let word_count = word_weights.len().max(1);
+    let synth_dur = match next_line_time {
+        Some(nt) if nt > line.time_sec => {
+            (nt - line.time_sec).min((word_count as f64 * 0.42 + 0.35).max(0.75))
+        }
+        _ => (word_count as f64 * 0.42 + 0.50).clamp(1.0, 5.5),
+    };
+
+    let mut acc_w = 0.0;
+    let mut wi = 0usize;
+    let mut last_col = dim_col;
+    for (tok, is_w) in tokens {
+        let col = if is_w {
+            let w = word_weights[wi];
+            let t_start = line.time_sec + synth_dur * (acc_w / total_w);
+            let t_end = line.time_sec + synth_dur * ((acc_w + w) / total_w);
+            acc_w += w;
+            wi += 1;
+            let c = word_col(t_start, t_end.max(t_start + 0.14));
+            last_col = c;
+            c
+        } else {
+            last_col
+        };
+        job.append(&tok, 0.0, egui::TextFormat::simple(font_id.clone(), col));
+    }
+
+    job
+}
+
+pub fn layout_word_synced_lyric(
+    painter: &egui::Painter,
+    line: &LyricLine,
+    next_line_time: Option<f64>,
+    wrapped: &str,
+    font_id: FontId,
+    is_light_bg: bool,
+    base_alpha: u8,
+    current_pos: f64,
+    halign: egui::Align,
+) -> std::sync::Arc<egui::Galley> {
+    painter.layout_job(build_word_synced_job(
+        line,
+        next_line_time,
+        wrapped,
+        font_id,
+        is_light_bg,
+        base_alpha,
+        current_pos,
+        halign,
+    ))
 }
 
 fn color_luminance(c: Color32) -> f32 {
@@ -571,9 +735,28 @@ pub fn render_fullscreen_view(
                         let font_size = lyric_anim_size(base_lyric_sz, active_lyric_boost, focus);
                         let wrapped = wrap_lyric_for_max_size(&sp, trimmed, base_lyric_sz + active_lyric_boost, family.clone(), wrap_w);
                         let col = adaptive_fg(is_light_bg, alpha);
-                        let galley = sp.layout(wrapped, FontId::new(font_size, family), col, f32::INFINITY);
-                        let g_y = line_rect.min.y + ((h - galley.size().y) * 0.5).max(0.0);
-                        sp.galley(pos2(line_rect.min.x, g_y), galley, col);
+                        let f_id = FontId::new(font_size, family);
+                        let galley = if idx == active_idx && current_pos >= line.time_sec {
+                            if is_playing {
+                                ui.ctx().request_repaint();
+                            }
+                            let next_t = lyrics.lines.get(idx + 1).map(|l| l.time_sec);
+                            layout_word_synced_lyric(
+                                &sp,
+                                line,
+                                next_t,
+                                &wrapped,
+                                f_id,
+                                is_light_bg,
+                                alpha,
+                                current_pos,
+                                egui::Align::LEFT,
+                            )
+                        } else {
+                            sp.layout(wrapped, f_id, col, f32::INFINITY)
+                        };
+                        let g_pos = pos2(line_rect.min.x, line_rect.min.y + ((h - galley.size().y) * 0.5).max(0.0));
+                        sp.galley(g_pos, galley, col);
                     }
 
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -811,7 +994,8 @@ fn render_mobile_fullscreen(
     let pad_x = 26.0;
     let content_w = (screen_rect.width() - pad_x * 2.0).max(220.0);
 
-    let close_c = pos2(screen_rect.max.x - 28.0, screen_rect.min.y + 36.0);
+    let top_safe = if cfg!(target_os = "android") { 48.0 } else { 32.0 };
+    let close_c = pos2(screen_rect.max.x - 28.0, screen_rect.min.y + top_safe);
     let close_resp = ui.interact(Rect::from_center_size(close_c, vec2(36.0, 36.0)), ui.id().with("mob_fs_close"), Sense::click());
     let c_fb = widgets::button_feedback(ui, &close_resp, close_c, 22.0, fg_primary);
     painter.circle_filled(close_c, 15.0 * c_fb, Color32::from_white_alpha(if close_resp.hovered() { 38 } else { 20 }));
@@ -827,7 +1011,7 @@ fn render_mobile_fullscreen(
     let bottom_safe = if cfg!(target_os = "android") { 48.0 } else { 18.0 };
     let dock_h = 208.0;
     let dock_top = screen_rect.max.y - dock_h - bottom_safe;
-    let stage_top = screen_rect.min.y + 52.0;
+    let stage_top = screen_rect.min.y + top_safe + 18.0;
 
     if *mode == FullscreenMode::Lyrics && !lyrics.lines.is_empty() {
         let hdr_rect = Rect::from_min_size(pos2(screen_rect.min.x + pad_x, stage_top), vec2(content_w, 60.0));
@@ -983,9 +1167,28 @@ fn render_mobile_fullscreen(
                     let font_size = lyric_anim_size(base_sz, active_boost, focus);
                     let wrapped = wrap_lyric_for_max_size(&sp, trimmed, base_sz + active_boost, family.clone(), wrap_w);
                     let col = Color32::from_white_alpha(alpha);
-                    let galley = sp.layout(wrapped, FontId::new(font_size, family), col, f32::INFINITY);
-                    let g_y = line_rect.min.y + ((h - galley.size().y) * 0.5).max(0.0);
-                    sp.galley(pos2(line_rect.min.x, g_y), galley, col);
+                    let f_id = FontId::new(font_size, family);
+                    let galley = if idx == active_idx && current_pos >= line.time_sec {
+                        if is_playing {
+                            ui.ctx().request_repaint();
+                        }
+                        let next_t = lyrics.lines.get(idx + 1).map(|l| l.time_sec);
+                        layout_word_synced_lyric(
+                            &sp,
+                            line,
+                            next_t,
+                            &wrapped,
+                            f_id,
+                            false,
+                            alpha,
+                            current_pos,
+                            egui::Align::LEFT,
+                        )
+                    } else {
+                        sp.layout(wrapped, f_id, col, f32::INFINITY)
+                    };
+                    let g_pos = pos2(line_rect.min.x, line_rect.min.y + ((h - galley.size().y) * 0.5).max(0.0));
+                    sp.galley(g_pos, galley, col);
                 }
 
                 if resp.clicked() {

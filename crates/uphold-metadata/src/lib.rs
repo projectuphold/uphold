@@ -2,7 +2,7 @@ use log::info;
 use std::path::Path;
 use walkdir::WalkDir;
 use uphold_core::error::Result;
-use uphold_core::models::{LyricLine, LyricsData, Track};
+use uphold_core::models::{LyricLine, LyricWord, LyricsData, Track};
 
 pub struct MetadataScanner;
 
@@ -77,18 +77,34 @@ impl MetadataScanner {
                 continue;
             }
 
-            if line.starts_with('[') {
-                if let Some(end_bracket) = line.find(']') {
-                    let time_str = &line[1..end_bracket];
-                    let text = line[end_bracket + 1..].trim().to_string();
-
-                    if let Some(secs) = Self::parse_timestamp(time_str) {
-                        lines.push(LyricLine {
-                            time_sec: secs,
-                            text,
-                        });
+            let mut rest = line;
+            let mut timestamps = Vec::new();
+            while rest.starts_with('[') {
+                if let Some(end_bracket) = rest.find(']') {
+                    let tag = &rest[1..end_bracket];
+                    if let Some(secs) = Self::parse_timestamp(tag) {
+                        timestamps.push(secs);
+                        rest = rest[end_bracket + 1..].trim_start();
+                    } else {
+                        break;
                     }
+                } else {
+                    break;
                 }
+            }
+
+            if timestamps.is_empty() {
+                continue;
+            }
+
+            let raw_text = rest.trim();
+            for secs in timestamps {
+                let (text, words) = Self::parse_word_tags(raw_text, secs);
+                lines.push(LyricLine {
+                    time_sec: secs,
+                    text,
+                    words,
+                });
             }
         }
 
@@ -104,6 +120,58 @@ impl MetadataScanner {
             plain_lyrics,
             source: "lrc".to_string(),
         }
+    }
+
+    fn parse_word_tags(raw: &str, line_time_sec: f64) -> (String, Vec<LyricWord>) {
+        if !raw.contains('<') {
+            return (raw.to_string(), Vec::new());
+        }
+
+        let mut words: Vec<LyricWord> = Vec::new();
+        let mut clean = String::with_capacity(raw.len());
+        let mut cur_time = line_time_sec;
+        let mut saw_tag = false;
+        let mut idx = 0;
+        let bytes = raw.as_bytes();
+
+        while idx < bytes.len() {
+            if bytes[idx] == b'<' {
+                if let Some(rel_end) = raw[idx + 1..].find('>') {
+                    let inner = &raw[idx + 1..idx + 1 + rel_end];
+                    if let Some(ts) = Self::parse_timestamp(inner) {
+                        if let Some(prev) = words.last_mut() {
+                            if prev.end_sec.is_none() && ts >= prev.time_sec {
+                                prev.end_sec = Some(ts);
+                            }
+                        }
+                        cur_time = ts;
+                        saw_tag = true;
+                        idx += rel_end + 2;
+                        continue;
+                    }
+                }
+            }
+
+            let next_tag = raw[idx..].find('<').map(|p| idx + p).unwrap_or(raw.len());
+            let chunk = &raw[idx..next_tag];
+            if !chunk.is_empty() {
+                clean.push_str(chunk);
+                if saw_tag || !raw[next_tag..].is_empty() {
+                    words.push(LyricWord {
+                        time_sec: cur_time,
+                        end_sec: None,
+                        text: chunk.to_string(),
+                    });
+                }
+            }
+            idx = next_tag;
+        }
+
+        if !saw_tag {
+            return (raw.to_string(), Vec::new());
+        }
+
+        (clean.trim().to_string(), words)
     }
 
     fn parse_timestamp(s: &str) -> Option<f64> {
@@ -333,6 +401,23 @@ mod tests {
         assert_eq!(lyrics.lines.len(), 2);
         assert_eq!(lyrics.lines[0].text, "Hello world");
         assert!((lyrics.lines[0].time_sec - 12.34).abs() < 0.01);
+        assert!(lyrics.lines[0].words.is_empty());
+    }
+
+    #[test]
+    fn test_parse_enhanced_lrc_words() {
+        let sample = "[00:12.00] <00:12.00>Hello <00:12.50>world <00:13.00>";
+        let lyrics = MetadataScanner::parse_lrc(sample);
+        assert!(lyrics.synced);
+        assert_eq!(lyrics.lines.len(), 1);
+        assert_eq!(lyrics.lines[0].text, "Hello world");
+        assert_eq!(lyrics.lines[0].words.len(), 2);
+        assert_eq!(lyrics.lines[0].words[0].text, "Hello ");
+        assert!((lyrics.lines[0].words[0].time_sec - 12.0).abs() < 0.01);
+        assert_eq!(lyrics.lines[0].words[0].end_sec, Some(12.5));
+        assert_eq!(lyrics.lines[0].words[1].text, "world ");
+        assert!((lyrics.lines[0].words[1].time_sec - 12.5).abs() < 0.01);
+        assert_eq!(lyrics.lines[0].words[1].end_sec, Some(13.0));
     }
 
     #[test]

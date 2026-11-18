@@ -78,7 +78,7 @@ pub fn ensure_runtime_tools(bin_dir: &Path) {
         let agent = ureq::AgentBuilder::new()
             .timeout(std::time::Duration::from_secs(90))
             .build();
-        if let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.4").call() {
+        if let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.5").call() {
             let mut buf = Vec::new();
             if resp.into_reader().read_to_end(&mut buf).is_ok() && !buf.is_empty() {
                 let tmp = bin_dir.join(format!("{}.part", ytdlp_name));
@@ -119,7 +119,7 @@ pub fn ensure_runtime_tools(bin_dir: &Path) {
                 .build();
             if let Ok(resp) = agent
                 .get("https://github.com/quickjs-ng/quickjs/releases/latest/download/qjs-linux-x86_64")
-                .set("User-Agent", "UPHOLD/1.0.4")
+                .set("User-Agent", "UPHOLD/1.0.5")
                 .call()
             {
                 let mut buf = Vec::new();
@@ -587,7 +587,7 @@ impl YtDlpService {
             .build();
         let Ok(resp) = agent
             .get(&url)
-            .set("User-Agent", "UPHOLD/1.0.4 ( https://upld.top )")
+            .set("User-Agent", "UPHOLD/1.0.5 ( https://upld.top )")
             .call()
         else {
             return Vec::new();
@@ -926,7 +926,7 @@ impl YtDlpService {
                 let search_url = format!("https://api.deezer.com/search/album?q={}&limit=1", q);
                 agent
                     .get(&search_url)
-                    .set("User-Agent", "UPHOLD/1.0.4")
+                    .set("User-Agent", "UPHOLD/1.0.5")
                     .call()
                     .ok()
                     .and_then(|r| r.into_json::<serde_json::Value>().ok())
@@ -942,7 +942,7 @@ impl YtDlpService {
 
             if let Some(dz_id) = dz_album_id {
                 let dz_tracks_url = format!("https://api.deezer.com/album/{}/tracks?limit=100", dz_id);
-                if let Ok(r) = agent.get(&dz_tracks_url).set("User-Agent", "UPHOLD/1.0.4").call() {
+                if let Ok(r) = agent.get(&dz_tracks_url).set("User-Agent", "UPHOLD/1.0.5").call() {
                     if let Ok(j) = r.into_json::<serde_json::Value>() {
                         if let Some(arr) = j.get("data").and_then(|d| d.as_array()) {
                             for item in arr {
@@ -978,7 +978,7 @@ impl YtDlpService {
             let mb_rel_url = format!("https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=1", q);
             if let Ok(r) = agent
                 .get(&mb_rel_url)
-                .set("User-Agent", "UPHOLD/1.0.4 ( https://upld.top )")
+                .set("User-Agent", "UPHOLD/1.0.5 ( https://upld.top )")
                 .call()
             {
                 if let Ok(j) = r.into_json::<serde_json::Value>() {
@@ -995,7 +995,7 @@ impl YtDlpService {
                         );
                         if let Ok(r2) = agent
                             .get(&mb_tr_url)
-                            .set("User-Agent", "UPHOLD/1.0.4 ( https://upld.top )")
+                            .set("User-Agent", "UPHOLD/1.0.5 ( https://upld.top )")
                             .call()
                         {
                             if let Ok(j2) = r2.into_json::<serde_json::Value>() {

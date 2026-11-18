@@ -1,6 +1,6 @@
 [package]
 name = "uphold-app"
-version = "1.0.4"
+version = "1.0.5"
 edition = "2021"
 
 [lib]
@@ -77,5 +77,5 @@ name = "android.permission.POST_NOTIFICATIONS"
 
 [[package.metadata.android.application.service]]
 name = "com.uphold.music.UpholdMediaService"
-exported = false
+exported = true
 foreground_service_type = "mediaPlayback"

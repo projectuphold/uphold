@@ -1,5 +1,5 @@
 {
-  "version": "1.0.4",
+  "version": "1.0.5",
   "download_url": "https://upld.top/downloads",
-  "notes": "Added the Apple Music redesign theme, categorized Settings with cache clearing and time-left/total-time toggle, built-in background updater with What's New modal, normal & crash logging with crash recovery popup, full Spotify playlist pagination (>100 tracks), Previous button fix, and auto-closing setup updates."
+  "notes": "Added automatic cloud sync for settings, liked songs, and playlists across PC & Android; profanity censor (enabled by default) + explicit content blocker + new playback settings (mono audio, pause on mute, default playback speed, startup track memory); word-by-word synced lyrics with crisp high-contrast progression; Android Auto & home-screen lyrics widget support; website download blocker guidance modal; and fixes for Repeat + Shuffle single-song looping, minimized/background mute issues, and mobile layout overlaps."
 }

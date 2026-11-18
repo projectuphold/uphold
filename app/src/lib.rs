@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 #[cfg(target_os = "android")]
 use uphold_core::media_bridge::{
-    push_media_command, push_picked_playlist_file, set_android_clipboard_callback,
-    set_android_file_picker_callback, set_media_metadata_callback, MediaCommand,
+    push_media_command, push_picked_playlist_file, set_android_browse_callback,
+    set_android_clipboard_callback, set_android_file_picker_callback,
+    set_android_snapshot_callback, set_media_metadata_callback, AndroidMediaSnapshot, MediaCommand,
 };
 #[cfg(target_os = "android")]
 use uphold_ui::UpholdApp;
@@ -35,13 +36,86 @@ pub extern "system" fn Java_com_uphold_music_UpholdMediaService_onMediaAction(
         0 => MediaCommand::Previous,
         1 => MediaCommand::PlayPause,
         2 => MediaCommand::Next,
+        3 => MediaCommand::Play,
+        4 => MediaCommand::Pause,
+        5 => MediaCommand::Stop,
         _ => return,
     };
     push_media_command(cmd);
 }
 
 #[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_uphold_music_UpholdMediaService_onSeekTo(
+    _env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    pos_ms: jni::sys::jlong,
+) {
+    if pos_ms >= 0 {
+        push_media_command(MediaCommand::SeekToMs(pos_ms as u64));
+    }
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_uphold_music_UpholdMediaService_onPlayMediaId(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    media_id: jni::objects::JString,
+) {
+    let Ok(raw) = env.get_string(&media_id) else {
+        return;
+    };
+    let id: String = raw.into();
+    if let Some(tid) = id.strip_prefix("track:") {
+        push_media_command(MediaCommand::PlayTrackId(tid.to_string()));
+    } else if let Some(pid) = id.strip_prefix("playlist:") {
+        push_media_command(MediaCommand::PlayPlaylistId(pid.to_string()));
+    } else if let Some(ms_str) = id.strip_prefix("seek:") {
+        if let Ok(ms) = ms_str.parse::<u64>() {
+            push_media_command(MediaCommand::SeekToMs(ms));
+        }
+    } else if id == "cmd:play_pause" {
+        push_media_command(MediaCommand::PlayPause);
+    } else if id == "cmd:next" {
+        push_media_command(MediaCommand::Next);
+    } else if id == "cmd:prev" {
+        push_media_command(MediaCommand::Previous);
+    } else if !id.is_empty() {
+        push_media_command(MediaCommand::PlayTrackId(id));
+    }
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_uphold_music_UpholdMediaService_onPlaySearch(
+    mut env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+    query: jni::objects::JString,
+) {
+    if let Ok(raw) = env.get_string(&query) {
+        let q: String = raw.into();
+        push_media_command(MediaCommand::PlaySearchQuery(q));
+    }
+}
+
+#[cfg(target_os = "android")]
 fn send_metadata_to_android(title: &str, artist: &str, playing: bool) {
+    let snap = AndroidMediaSnapshot {
+        title: title.to_string(),
+        artist: artist.to_string(),
+        album: String::new(),
+        active_lyric: String::new(),
+        cover_path: String::new(),
+        playing,
+        buffering: false,
+        duration_ms: 0,
+    };
+    send_snapshot_to_android(&snap, 0);
+}
+
+#[cfg(target_os = "android")]
+fn send_snapshot_to_android(snap: &AndroidMediaSnapshot, pos_ms: i64) {
     let Some(slot) = ANDROID_BRIDGE.get() else {
         return;
     };
@@ -58,19 +132,62 @@ fn send_metadata_to_android(title: &str, artist: &str, playing: bool) {
         let Some(ref svc_ref) = bridge.service_class else {
             return Ok(());
         };
-        let jtitle = env.new_string(title)?;
-        let jartist = env.new_string(artist)?;
+        let jtitle = env.new_string(&snap.title)?;
+        let jartist = env.new_string(&snap.artist)?;
+        let jalbum = env.new_string(&snap.album)?;
+        let jlyric = env.new_string(&snap.active_lyric)?;
+        let jcover = env.new_string(&snap.cover_path)?;
         let svc_cls: &jni::objects::JClass<'_> = svc_ref.as_obj().into();
         let _ = env.call_static_method(
             svc_cls,
-            "updateMetadata",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Z)V",
+            "updateSnapshot",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZJJ)V",
             &[
                 jni::objects::JValue::Object(bridge.activity.as_obj()),
                 jni::objects::JValue::Object(&jtitle),
                 jni::objects::JValue::Object(&jartist),
-                jni::objects::JValue::Bool(if playing { 1 } else { 0 }),
+                jni::objects::JValue::Object(&jalbum),
+                jni::objects::JValue::Object(&jlyric),
+                jni::objects::JValue::Object(&jcover),
+                jni::objects::JValue::Bool(if snap.playing { 1 } else { 0 }),
+                jni::objects::JValue::Bool(if snap.buffering { 1 } else { 0 }),
+                jni::objects::JValue::Long(pos_ms),
+                jni::objects::JValue::Long(snap.duration_ms),
             ],
+        )?;
+        Ok(())
+    })();
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    let _ = result;
+}
+
+#[cfg(target_os = "android")]
+fn send_browse_to_android(json: &str) {
+    let Some(slot) = ANDROID_BRIDGE.get() else {
+        return;
+    };
+    let Ok(guard) = slot.lock() else {
+        return;
+    };
+    let Some(bridge) = guard.as_ref() else {
+        return;
+    };
+    let Ok(mut env) = bridge.vm.attach_current_thread() else {
+        return;
+    };
+    let result: jni::errors::Result<()> = (|| {
+        let Some(ref svc_ref) = bridge.service_class else {
+            return Ok(());
+        };
+        let jjson = env.new_string(json)?;
+        let svc_cls: &jni::objects::JClass<'_> = svc_ref.as_obj().into();
+        let _ = env.call_static_method(
+            svc_cls,
+            "updateBrowseCatalog",
+            "(Ljava/lang/String;)V",
+            &[jni::objects::JValue::Object(&jjson)],
         )?;
         Ok(())
     })();
@@ -108,12 +225,6 @@ fn init_android_services(app: &android_activity::AndroidApp) {
             if let Ok(global_cls) = env.new_global_ref(&svc_class_obj) {
                 cached_service_class = Some(global_cls);
             }
-
-            let sdk_int = env
-                .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
-                .i()?;
-
-            let _ = sdk_int;
             Ok(())
         })();
 
@@ -132,6 +243,8 @@ fn init_android_services(app: &android_activity::AndroidApp) {
                     });
                 }
                 set_media_metadata_callback(send_metadata_to_android);
+                set_android_snapshot_callback(send_snapshot_to_android);
+                set_android_browse_callback(send_browse_to_android);
                 set_android_file_picker_callback(open_android_file_picker);
                 set_android_clipboard_callback(read_android_clipboard_jni);
             }
