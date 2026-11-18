@@ -351,6 +351,16 @@ impl Database {
         Ok(())
     }
 
+    pub fn set_playlist_flags(&self, playlist_id: &str, pinned: bool, favorited: bool) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE playlists SET pinned = ?1, favorited = ?2 WHERE id = ?3",
+            params![if pinned { 1 } else { 0 }, if favorited { 1 } else { 0 }, playlist_id],
+        )
+        .map_err(|e| UpholdError::Database(e.to_string()))?;
+        Ok(())
+    }
+
     pub fn toggle_playlist_pinned(&self, playlist_id: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
         let cur: i64 = conn

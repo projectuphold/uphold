@@ -52,7 +52,7 @@ jobs:
           cp target/release/uphold AppDir/usr/bin/uphold
           chmod +x AppDir/usr/bin/uphold
 
-          convert assets/brand/uphold-logo.png -resize 256x256 AppDir/usr/share/icons/hicolor/256x256/apps/uphold.png
+          convert assets/brand/uphold-logo.png -resize 256x256 -background none -gravity center -extent 256x256 AppDir/usr/share/icons/hicolor/256x256/apps/uphold.png
           cat << 'EOF' > AppDir/uphold.desktop
           [Desktop Entry]
           Name=UPHOLD

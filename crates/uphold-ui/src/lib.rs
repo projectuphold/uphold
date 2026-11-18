@@ -61,6 +61,7 @@ pub enum AsyncPlaybackMsg {
     },
     CloudSyncReady {
         snapshot: Option<firebase::FullCloudSnapshot>,
+        force_apply_settings: bool,
         status: String,
     },
     LocalScanReady(Vec<Track>),
@@ -539,6 +540,7 @@ impl UpholdApp {
                 if let Ok(snap) = firebase::fetch_full_cloud_snapshot(&sess) {
                     let _ = tx.send(AsyncPlaybackMsg::CloudSyncReady {
                         snapshot: Some(snap),
+                        force_apply_settings: false,
                         status: msg,
                     });
                     ctx_c.request_repaint();
@@ -1304,6 +1306,7 @@ impl eframe::App for UpholdApp {
                                 let _ = firebase::sync_user_settings(&sess_c, &cfg_c);
                                 let _ = tx.send(AsyncPlaybackMsg::CloudSyncReady {
                                     snapshot: None,
+                                    force_apply_settings: false,
                                     status: format!(
                                         "Account @{} created & cloud data synced!",
                                         un_owned
@@ -1312,20 +1315,51 @@ impl eframe::App for UpholdApp {
                                 ctx_c.request_repaint();
                             });
                         } else {
-                            self.pending_guest_sync = !self.playlists.is_empty();
+                            self.pending_guest_sync = false;
                             let label = sess
                                 .username
                                 .as_deref()
                                 .map(|u| format!("Signed in as @{} ({})", u, sess.email))
                                 .unwrap_or_else(|| format!("Signed in as {}", sess.email));
-                            self.auth_status = Some(label.clone());
-                            self.spawn_cloud_pull(ctx, &label);
+                            self.auth_status = Some(format!("{} · Importing cloud account...", label));
+                            let sess_c = sess.clone();
+                            let pls_c = self.playlists.clone();
+                            let liked_c: Vec<Track> =
+                                self.library_tracks.iter().filter(|t| t.liked).cloned().collect();
+                            let cfg_c = self.config.clone();
+                            let tx = self.playback_tx.clone();
+                            let ctx_c = ctx.clone();
+                            std::thread::spawn(move || {
+                                match firebase::login_and_sync_all(&sess_c, &pls_c, &liked_c, &cfg_c) {
+                                    Ok(snap) => {
+                                        let pl_n = snap.playlists.len();
+                                        let liked_n = snap.songs.iter().filter(|s| s.liked).count();
+                                        let _ = tx.send(AsyncPlaybackMsg::CloudSyncReady {
+                                            snapshot: Some(snap),
+                                            force_apply_settings: true,
+                                            status: format!(
+                                                "{} · Imported {} playlist(s) & {} liked song(s)",
+                                                label, pl_n, liked_n
+                                            ),
+                                        });
+                                    }
+                                    Err(err) => {
+                                        let _ = tx.send(AsyncPlaybackMsg::CloudSyncReady {
+                                            snapshot: None,
+                                            force_apply_settings: false,
+                                            status: format!("{} ({})", label, err),
+                                        });
+                                    }
+                                }
+                                ctx_c.request_repaint();
+                            });
                         }
                     }
                     Err(e) => self.auth_status = Some(e),
                 },
                 AsyncPlaybackMsg::CloudSyncReady {
                     snapshot,
+                    force_apply_settings,
                     status,
                 } => {
                     if let Some(snap) = snapshot {
@@ -1353,6 +1387,9 @@ impl eframe::App for UpholdApp {
                                 )
                                 .is_ok()
                             {
+                                let _ = self
+                                    .db
+                                    .set_playlist_flags(&cpl.id, cpl.pinned, cpl.favorited);
                                 let mut tids = Vec::with_capacity(ctracks.len());
                                 for tr in ctracks {
                                     let _ = self.db.upsert_track(&tr);
@@ -1363,7 +1400,8 @@ impl eframe::App for UpholdApp {
                             }
                         }
                         if let Some(cloud_cfg) = snap.settings {
-                            if self.config.general.settings_updated_at.is_empty()
+                            if force_apply_settings
+                                || self.config.general.settings_updated_at.is_empty()
                                 || cloud_cfg.updated_at > self.config.general.settings_updated_at
                             {
                                 cloud_cfg.apply_to_config(&mut self.config);
@@ -1376,6 +1414,18 @@ impl eframe::App for UpholdApp {
                         }
                         if changed {
                             self.refresh_data();
+                            if self.selected_playlist_id.is_none() {
+                                self.selected_playlist_id = self.playlists.first().map(|p| p.id.clone());
+                            }
+                            for pl in self.playlists.iter().take(16) {
+                                self.covers.ensure_playlist_cover(ctx, pl);
+                                if let Some(first) = pl.tracks.first() {
+                                    self.covers.ensure_track_cover(ctx, first);
+                                }
+                            }
+                            for t in self.library_tracks.iter().filter(|t| t.liked).take(40) {
+                                self.covers.ensure_track_cover(ctx, t);
+                            }
                         }
                     }
                     self.auth_status = Some(status);
@@ -3072,6 +3122,7 @@ impl eframe::App for UpholdApp {
                                             let snapshot = firebase::fetch_full_cloud_snapshot(&sess).ok();
                                             let _ = tx.send(AsyncPlaybackMsg::CloudSyncReady {
                                                 snapshot,
+                                                force_apply_settings: true,
                                                 status: "Synced playlists, liked songs & settings!".to_string(),
                                             });
                                             ctx_c.request_repaint();

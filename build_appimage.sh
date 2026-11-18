@@ -24,8 +24,13 @@ mkdir -p AppDir/usr/bin AppDir/usr/lib AppDir/usr/share/applications AppDir/usr/
 cp target/release/uphold AppDir/usr/bin/uphold
 chmod +x AppDir/usr/bin/uphold
 
-cp assets/brand/uphold-logo.png AppDir/uphold.png
-cp assets/brand/uphold-logo.png AppDir/usr/share/icons/hicolor/256x256/apps/uphold.png
+if command -v convert >/dev/null 2>&1; then
+  convert assets/brand/uphold-logo.png -resize 256x256 -background none -gravity center -extent 256x256 AppDir/usr/share/icons/hicolor/256x256/apps/uphold.png
+  cp AppDir/usr/share/icons/hicolor/256x256/apps/uphold.png AppDir/uphold.png
+else
+  cp assets/brand/uphold-logo.png AppDir/uphold.png
+  cp assets/brand/uphold-logo.png AppDir/usr/share/icons/hicolor/256x256/apps/uphold.png
+fi
 
 cat > AppDir/uphold.desktop <<'EOF'
 [Desktop Entry]

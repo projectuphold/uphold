@@ -472,46 +472,67 @@ fn sync_song_once(session: &FirebaseSession, track: &Track) -> Result<(), String
 }
 
 pub fn fetch_user_songs(session: &FirebaseSession) -> Result<Vec<Track>, String> {
-    let url = format!("{}/songs?pageSize=300", doc_base(&session.uid));
-    let resp = match http_agent()
-        .get(&url)
-        .set("Authorization", &format!("Bearer {}", session.id_token))
-        .call()
-    {
-        Ok(r) => r,
-        Err(ureq::Error::Status(404, _)) => return Ok(Vec::new()),
-        Err(e) => return Err(format!("Firestore songs fetch error: {}", e)),
-    };
-    let v: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
     let mut out = Vec::new();
-    if let Some(docs) = v["documents"].as_array() {
-        for doc in docs {
-            let f = &doc["fields"];
-            let id = f["id"]["stringValue"].as_str().unwrap_or_default().to_string();
-            let title = f["title"]["stringValue"].as_str().unwrap_or_default().to_string();
-            if id.is_empty() || title.is_empty() {
-                continue;
+    let mut page_token: Option<String> = None;
+    loop {
+        let url = match &page_token {
+            Some(tok) => format!("{}/songs?pageSize=300&pageToken={}", doc_base(&session.uid), tok),
+            None => format!("{}/songs?pageSize=300", doc_base(&session.uid)),
+        };
+        let resp = match http_agent()
+            .get(&url)
+            .set("Authorization", &format!("Bearer {}", session.id_token))
+            .call()
+        {
+            Ok(r) => r,
+            Err(ureq::Error::Status(404, _)) => break,
+            Err(e) => return Err(format!("Firestore songs fetch error: {}", e)),
+        };
+        let v: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
+        if let Some(docs) = v["documents"].as_array() {
+            for doc in docs {
+                let f = &doc["fields"];
+                let fallback_id = doc["name"]
+                    .as_str()
+                    .and_then(|n| n.rsplit('/').next())
+                    .unwrap_or_default();
+                let id = f["id"]["stringValue"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(fallback_id)
+                    .to_string();
+                let title = f["title"]["stringValue"].as_str().unwrap_or_default().to_string();
+                if id.is_empty() || title.is_empty() {
+                    continue;
+                }
+                let artist = f["artist"]["stringValue"].as_str().unwrap_or("Unknown").to_string();
+                let mut tr = Track::new(id, title, artist);
+                tr.album = f["album"]["stringValue"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+                tr.duration = f["duration"]["doubleValue"]
+                    .as_f64()
+                    .or_else(|| f["duration"]["integerValue"].as_str().and_then(|s| s.parse::<f64>().ok()))
+                    .unwrap_or(210.0);
+                tr.liked = f["liked"]["booleanValue"].as_bool().unwrap_or(false);
+                tr.artwork_url = f["artworkUrl"]["stringValue"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+                tr.stream_url = f["streamUrl"]["stringValue"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+                out.push(tr);
             }
-            let artist = f["artist"]["stringValue"].as_str().unwrap_or("Unknown").to_string();
-            let mut tr = Track::new(id, title, artist);
-            tr.album = f["album"]["stringValue"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string());
-            tr.duration = f["duration"]["doubleValue"]
-                .as_f64()
-                .or_else(|| f["duration"]["integerValue"].as_str().and_then(|s| s.parse::<f64>().ok()))
-                .unwrap_or(210.0);
-            tr.liked = f["liked"]["booleanValue"].as_bool().unwrap_or(false);
-            tr.artwork_url = f["artworkUrl"]["stringValue"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string());
-            tr.stream_url = f["streamUrl"]["stringValue"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string());
-            out.push(tr);
+        }
+        page_token = v["nextPageToken"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        if page_token.is_none() {
+            break;
         }
     }
     Ok(out)
@@ -709,78 +730,107 @@ pub fn fetch_user_settings(session: &FirebaseSession) -> Result<Option<CloudSett
 }
 
 pub fn fetch_user_playlists(session: &FirebaseSession) -> Result<Vec<(Playlist, Vec<Track>)>, String> {
-    let url = format!("{}/playlists?pageSize=100", doc_base(&session.uid));
-    let resp = match http_agent()
-        .get(&url)
-        .set("Authorization", &format!("Bearer {}", session.id_token))
-        .call()
-    {
-        Ok(r) => r,
-        Err(ureq::Error::Status(404, _)) => return Ok(Vec::new()),
-        Err(e) => return Err(format!("Firestore fetch error: {}", e)),
-    };
-    let v: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
     let mut out = Vec::new();
-    if let Some(docs) = v["documents"].as_array() {
-        for doc in docs {
-            let f = &doc["fields"];
-            let id = f["id"]["stringValue"].as_str().unwrap_or_default().to_string();
-            if id.is_empty() || id == SETTINGS_FALLBACK_PLAYLIST_ID {
-                continue;
-            }
-            let title = f["title"]["stringValue"].as_str().unwrap_or("Untitled").to_string();
-            let desc = f["description"]["stringValue"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string());
-            let art = f["artworkUrl"]["stringValue"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string());
-            let pinned = f["pinned"]["booleanValue"].as_bool().unwrap_or(false);
-            let favorited = f["favorite"]["booleanValue"].as_bool().unwrap_or(false);
-            let mut pl_tracks = Vec::new();
-            if let Some(arr) = f["tracks"]["arrayValue"]["values"].as_array() {
-                for item in arr {
-                    let tf = &item["mapValue"]["fields"];
-                    let tid = tf["id"]["stringValue"].as_str().unwrap_or_default().to_string();
-                    let ttitle = tf["title"]["stringValue"].as_str().unwrap_or_default().to_string();
-                    let tartist = tf["artist"]["stringValue"].as_str().unwrap_or("Unknown").to_string();
-                    if ttitle.is_empty() {
-                        continue;
-                    }
-                    let mut tr = Track::new(tid, ttitle, tartist);
-                    tr.album = tf["album"]["stringValue"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string());
-                    tr.duration = tf["duration"]["doubleValue"]
-                        .as_f64()
-                        .or_else(|| tf["duration"]["integerValue"].as_str().and_then(|s| s.parse::<f64>().ok()))
-                        .unwrap_or(210.0);
-                    tr.artwork_url = tf["artworkUrl"]["stringValue"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string());
-                    tr.stream_url = tf["streamUrl"]["stringValue"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string());
-                    pl_tracks.push(tr);
+    let mut page_token: Option<String> = None;
+    loop {
+        let url = match &page_token {
+            Some(tok) => format!("{}/playlists?pageSize=100&pageToken={}", doc_base(&session.uid), tok),
+            None => format!("{}/playlists?pageSize=100", doc_base(&session.uid)),
+        };
+        let resp = match http_agent()
+            .get(&url)
+            .set("Authorization", &format!("Bearer {}", session.id_token))
+            .call()
+        {
+            Ok(r) => r,
+            Err(ureq::Error::Status(404, _)) => break,
+            Err(e) => return Err(format!("Firestore fetch error: {}", e)),
+        };
+        let v: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
+        if let Some(docs) = v["documents"].as_array() {
+            for doc in docs {
+                let f = &doc["fields"];
+                let fallback_id = doc["name"]
+                    .as_str()
+                    .and_then(|n| n.rsplit('/').next())
+                    .unwrap_or_default();
+                let id = f["id"]["stringValue"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(fallback_id)
+                    .to_string();
+                if id.is_empty() || id == SETTINGS_FALLBACK_PLAYLIST_ID {
+                    continue;
                 }
+                let title = f["title"]["stringValue"].as_str().unwrap_or("Untitled").to_string();
+                let desc = f["description"]["stringValue"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+                let art = f["artworkUrl"]["stringValue"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string());
+                let pinned = f["pinned"]["booleanValue"].as_bool().unwrap_or(false);
+                let favorited = f["favorite"]["booleanValue"].as_bool().unwrap_or(false);
+                let mut pl_tracks = Vec::new();
+                if let Some(arr) = f["tracks"]["arrayValue"]["values"].as_array() {
+                    for item in arr {
+                        if let Some(raw_tid) = item["stringValue"].as_str().filter(|s| !s.is_empty()) {
+                            pl_tracks.push(Track::new(
+                                raw_tid.to_string(),
+                                raw_tid.to_string(),
+                                "Unknown".to_string(),
+                            ));
+                            continue;
+                        }
+                        let tf = &item["mapValue"]["fields"];
+                        let tid = tf["id"]["stringValue"].as_str().unwrap_or_default().to_string();
+                        let ttitle = tf["title"]["stringValue"].as_str().unwrap_or_default().to_string();
+                        let tartist = tf["artist"]["stringValue"].as_str().unwrap_or("Unknown").to_string();
+                        if ttitle.is_empty() {
+                            continue;
+                        }
+                        let mut tr = Track::new(tid, ttitle, tartist);
+                        tr.album = tf["album"]["stringValue"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string());
+                        tr.duration = tf["duration"]["doubleValue"]
+                            .as_f64()
+                            .or_else(|| tf["duration"]["integerValue"].as_str().and_then(|s| s.parse::<f64>().ok()))
+                            .unwrap_or(210.0);
+                        tr.artwork_url = tf["artworkUrl"]["stringValue"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string());
+                        tr.stream_url = tf["streamUrl"]["stringValue"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string());
+                        pl_tracks.push(tr);
+                    }
+                }
+                let pl = Playlist {
+                    id,
+                    title,
+                    description: desc,
+                    artwork_url: art,
+                    tracks: Vec::new(),
+                    pinned,
+                    favorited,
+                    created_at: String::new(),
+                    updated_at: f["updatedAt"]["stringValue"].as_str().unwrap_or_default().to_string(),
+                };
+                out.push((pl, pl_tracks));
             }
-            let pl = Playlist {
-                id,
-                title,
-                description: desc,
-                artwork_url: art,
-                tracks: Vec::new(),
-                pinned,
-                favorited,
-                created_at: String::new(),
-                updated_at: f["updatedAt"]["stringValue"].as_str().unwrap_or_default().to_string(),
-            };
-            out.push((pl, pl_tracks));
+        }
+        page_token = v["nextPageToken"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        if page_token.is_none() {
+            break;
         }
     }
     Ok(out)
@@ -788,7 +838,7 @@ pub fn fetch_user_playlists(session: &FirebaseSession) -> Result<Vec<(Playlist, 
 
 pub fn fetch_full_cloud_snapshot(session: &FirebaseSession) -> Result<FullCloudSnapshot, String> {
     let mut sess = session.clone();
-    let playlists = match fetch_user_playlists(&sess) {
+    let mut playlists = match fetch_user_playlists(&sess) {
         Ok(p) => p,
         Err(_) => {
             refresh_session_token(&mut sess)?;
@@ -796,6 +846,15 @@ pub fn fetch_full_cloud_snapshot(session: &FirebaseSession) -> Result<FullCloudS
         }
     };
     let songs = fetch_user_songs(&sess).unwrap_or_default();
+    for (_, pl_tracks) in &mut playlists {
+        for tr in pl_tracks {
+            if tr.title == tr.id && tr.artist == "Unknown" {
+                if let Some(matched) = songs.iter().find(|s| s.id == tr.id) {
+                    *tr = matched.clone();
+                }
+            }
+        }
+    }
     let settings = fetch_user_settings(&sess).ok().flatten();
     Ok(FullCloudSnapshot {
         session: sess,
@@ -803,6 +862,30 @@ pub fn fetch_full_cloud_snapshot(session: &FirebaseSession) -> Result<FullCloudS
         songs,
         settings,
     })
+}
+
+pub fn login_and_sync_all(
+    session: &FirebaseSession,
+    local_playlists: &[Playlist],
+    local_liked: &[Track],
+    local_cfg: &AppConfig,
+) -> Result<FullCloudSnapshot, String> {
+    let snap = fetch_full_cloud_snapshot(session)?;
+    let sess = &snap.session;
+    for lpl in local_playlists {
+        if !snap.playlists.iter().any(|(cpl, _)| cpl.id == lpl.id) {
+            let _ = sync_playlist(sess, lpl, &lpl.tracks);
+        }
+    }
+    for lt in local_liked {
+        if !snap.songs.iter().any(|cs| cs.id == lt.id) {
+            let _ = sync_song(sess, lt);
+        }
+    }
+    if snap.settings.is_none() {
+        let _ = sync_user_settings(sess, local_cfg);
+    }
+    Ok(snap)
 }
 
 pub fn suggest_songs_ai(seed_tracks: &[Track]) -> Result<Vec<AiSuggestion>, String> {
