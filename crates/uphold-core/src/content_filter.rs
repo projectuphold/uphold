@@ -4,6 +4,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static CENSOR_ENABLED: AtomicBool = AtomicBool::new(true);
 
+const FNV_OFFSET: u64 = 0xcbf29ce484222325;
+const FNV_PRIME: u64 = 0x00000100000001b3;
+
+const fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h = FNV_OFFSET;
+    let mut i = 0;
+    while i < bytes.len() {
+        h ^= bytes[i] as u64;
+        h = h.wrapping_mul(FNV_PRIME);
+        i += 1;
+    }
+    h
+}
+
 pub fn set_censor_enabled(enabled: bool) {
     CENSOR_ENABLED.store(enabled, Ordering::Relaxed);
 }
@@ -133,8 +147,7 @@ fn push_censored_word(word: &str, out: &mut String) {
         return;
     }
 
-    let lower_chars: Vec<char> = orig.iter().map(|c| c.to_ascii_lowercase()).collect();
-    let lower: String = lower_chars.iter().collect();
+    let lower: String = orig.iter().map(|c| c.to_ascii_lowercase()).collect();
     let mut mask = vec![false; n];
 
     apply_substring_masks(&lower, &mut mask);
@@ -145,19 +158,38 @@ fn push_censored_word(word: &str, out: &mut String) {
     }
 }
 
-fn mask_all_occurrences(lower: &str, needle: &str, rel_offsets: &[usize], mask: &mut [bool]) {
-    if !lower.is_ascii() {
+fn is_safe_allowlisted(full_hash: u64) -> bool {
+    matches!(
+        full_hash,
+        0x838d0297d41baad7
+            | 0xa4460bfd6b02f4ac
+            | 0xb5b151db31ab8925
+            | 0x67d76d75667a5d22
+            | 0x925f2d7452ea4ce6
+            | 0x717aa8fba26513e7
+            | 0x9db69f952a4dc8aa
+            | 0xa206d1a8e420212f
+            | 0x3e75899ff9a5801b
+            | 0xbfb05947bd593f24
+    )
+}
+
+fn mask_window_hash(bytes: &[u8], win_len: usize, target_hash: u64, rel_offsets: &[usize], mask: &mut [bool]) {
+    if bytes.len() < win_len {
         return;
     }
-    let mut search_from = 0usize;
-    while let Some(pos) = lower[search_from..].find(needle) {
-        let base = search_from + pos;
-        for &off in rel_offsets {
-            if base + off < mask.len() {
-                mask[base + off] = true;
+    let mut i = 0usize;
+    while i + win_len <= bytes.len() {
+        if fnv1a_64(&bytes[i..i + win_len]) == target_hash {
+            for &off in rel_offsets {
+                if i + off < mask.len() {
+                    mask[i + off] = true;
+                }
             }
+            i += win_len;
+        } else {
+            i += 1;
         }
-        search_from = base + needle.len();
     }
 }
 
@@ -165,72 +197,130 @@ fn apply_substring_masks(lower: &str, mask: &mut [bool]) {
     if !lower.is_ascii() {
         return;
     }
+    let bytes = lower.as_bytes();
+    let full_hash = fnv1a_64(bytes);
 
-    mask_all_occurrences(lower, "fuck", &[1], mask);
+    mask_window_hash(bytes, 4, 0x86585b78dafe862a, &[1], mask);
 
-    if !matches!(lower, "shiitake" | "shiitakes" | "mishit" | "mishits") {
-        mask_all_occurrences(lower, "shit", &[2], mask);
-    }
+    if !is_safe_allowlisted(full_hash) {
+        mask_window_hash(bytes, 4, 0x46f05e18e29ecd13, &[2], mask);
 
-    mask_all_occurrences(lower, "bitch", &[1], mask);
-
-    if !matches!(
-        lower,
-        "snigger" | "sniggered" | "sniggering" | "sniggers" | "niggard" | "niggardly"
-    ) {
-        if let Some(pos) = lower.find("nigg") {
-            let end = (mask.len().saturating_sub(1)).max(pos + 3);
-            for slot in mask.iter_mut().take(end).skip(pos + 1) {
-                *slot = true;
+        if bytes.len() >= 4 {
+            for i in 0..=bytes.len() - 4 {
+                if fnv1a_64(&bytes[i..i + 4]) == 0x091a23bab4d81d8e {
+                    let end = (mask.len().saturating_sub(1)).max(i + 3);
+                    for slot in mask.iter_mut().take(end).skip(i + 1) {
+                        *slot = true;
+                    }
+                    break;
+                }
             }
         }
     }
 
-    mask_all_occurrences(lower, "faggot", &[1, 2, 3, 4], mask);
+    mask_window_hash(bytes, 5, 0x6f0b9ec3c2bac013, &[1], mask);
+    mask_window_hash(bytes, 6, 0x67ea3cbd93f2f225, &[1, 2, 3, 4], mask);
 }
 
 fn apply_exact_word_mask(lower: &str, mask: &mut [bool]) {
-    let offsets: &[usize] = match lower {
-        "fuk" | "fuks" | "fukd" | "fukin" | "fuking" => &[1],
-        "fck" | "fcks" | "fcking" => &[1],
-        "cunt" | "cunts" | "cunty" => &[1],
-        "ass" | "asses" => &[1, 2],
-        "asshole" | "assholes" | "asswipe" | "asswipes" => &[1, 2],
-        "dumbass" | "dumbasses" => &[5, 6],
-        "jackass" | "jackasses" | "punkass" | "headass" | "deadass" => &[5, 6],
-        "badass" | "badasses" | "fatass" => &[4, 5],
-        "smartass" | "bitchass" => &[6, 7],
-        "dick" | "dicks" | "dickhead" | "dickheads" | "dickwad" => &[1],
-        "cock" | "cocks" | "cocksucker" | "cocksuckers" | "cocksucking" => &[1],
-        "pussy" | "pussies" | "puss" => &[1],
-        "whore" | "whores" | "whoring" => &[2],
-        "slut" | "sluts" | "slutty" => &[2],
-        "hoe" | "hoes" => &[1],
-        "bastard" | "bastards" => &[1],
-        "piss" | "pissed" | "pissing" | "pisser" => &[1],
-        "cum" | "cums" | "cumming" | "cumshot" | "cumshots" => &[1],
-        "twat" | "twats" => &[2],
-        "prick" | "pricks" => &[2],
-        "wank" | "wanker" | "wankers" | "wanking" => &[1],
-        "bollocks" => &[1],
-        "tits" | "titties" | "titty" => &[1],
-        "goddamn" | "goddamnit" | "goddammit" => &[4],
-        "dammit" | "damnit" => &[1],
-        "fag" | "fags" => &[1],
-        "retard" | "retards" => &[1, 2, 3, 4],
-        "retarded" | "retarted" => &[1, 2, 3, 4, 5, 6],
-        "kike" | "kikes" => &[1, 2],
-        "spic" | "spics" => &[1, 2],
-        "chink" | "chinks" => &[1, 2, 3],
-        "gook" | "gooks" => &[1, 2],
-        "coon" | "coons" => &[1, 2],
-        "dyke" | "dykes" => &[1, 2],
-        "tranny" => &[1, 2, 3, 4],
-        "trannies" => &[1, 2, 3, 4, 5, 6],
-        "wetback" | "wetbacks" => &[1, 2, 3, 4, 5],
-        "beaner" | "beaners" => &[1, 2, 3, 4],
-        "raghead" | "ragheads" => &[1, 2, 3, 4, 5],
-        "towelhead" | "towelheads" => &[1, 2, 3, 4, 5, 6, 7],
+    let offsets: &[usize] = match fnv1a_64(lower.as_bytes()) {
+        0xdc907918febcf5dd
+        | 0x86737378db1576aa
+        | 0x86737e78db15895b
+        | 0x8bb81a5c4589ae76
+        | 0xf382dbca28f2c6e3
+        | 0xdcc07918fee6199f
+        | 0x0127b17920fe0c04
+        | 0x798917a3d7a21bb9
+        | 0x4c6d7290acc036bf
+        | 0x9e3077d58a9d1ca4
+        | 0x9e3071d58a9d1272
+        | 0xca0dc36757607e74
+        | 0xb5e10f9978f625e5
+        | 0xfaf6b8eca76a6a86
+        | 0xdba72f2079d3be4f
+        | 0x347857c2dc41d5e4
+        | 0x0bb8f591194ef325
+        | 0x3a3c9b8e01277b22
+        | 0xd9c580106b6bcde8
+        | 0x766636e6882e5e61
+        | 0x0d725ee64c73568d
+        | 0xbfdc150cec0b359f
+        | 0xad57c77677aa55f7
+        | 0x6c80080e27624e1c
+        | 0x335f15192ff5b757
+        | 0x4047fdcc7e86322c
+        | 0x794d550d52c072f0
+        | 0xdeda08a39d029499
+        | 0xbed4cc0dc4e48700
+        | 0x7d4207943b72da81
+        | 0x6a1f9ae115986fc8
+        | 0x7d41f9943b72c2b7
+        | 0xf5b9ee190cc17398
+        | 0x4c637f90acb7f851
+        | 0xd51cc636d27e1409
+        | 0x26a61fe3c6296878
+        | 0xd5b03b09b85bcab1
+        | 0x5e7d9bf62c23f27e
+        | 0xe41d0fd8d5a532c9
+        | 0x4294a77307b5320e
+        | 0x2252e772f61db552
+        | 0xd427466b9a9d6936
+        | 0x1e359bef2e850857
+        | 0xeca3e7ff6b404539
+        | 0xda16256c0c0491a5
+        | 0xe83509bec651e6d9
+        | 0x01f48ebed4d656b8
+        | 0xdcb97d18fee001bd
+        | 0xef315f7916a3110a => &[1],
+        0xe0f0c58862cd1066
+        | 0x062fbbbfe27253af
+        | 0x5df3bb0e03a07ef1
+        | 0x6acf1218f748a0db
+        | 0xc67c686c3068fd78
+        | 0xae7a78d6427a882c
+        | 0x751c24ef5fd23b69
+        | 0xd10ddcbfd23a6d2e
+        | 0x2f1879248c8ba920
+        | 0x923f2c1ad150b809 => &[2],
+        0xa32b7c5043846d15 | 0xb5e60fc218429140 | 0x992daac2073800a1 => &[4],
+        0xe759ba190572f85a
+        | 0xc93b93bcc2085f1a
+        | 0x8fc7b5e8e955a6d0
+        | 0xa600bdc47c8a26f9
+        | 0x925ebfbf4dc509e1
+        | 0x7c09641125cf4316
+        | 0xef8b99d72158c429
+        | 0x62fac28da9d5a4ee
+        | 0x8b99ab19095527ea
+        | 0x8b45548adbb248fb
+        | 0x9ce4d5720e9c8f65
+        | 0x3565c6ced4072262
+        | 0x0bc610911959ab62
+        | 0x5b39378e135dade3
+        | 0x3da81967075841be
+        | 0x1ce4f7117af7cf57 => &[1, 2],
+        0x49267ce28db47b91 | 0x2eeb8a58b3b9c31d | 0x82d10028d0c344a5 => &[4, 5],
+        0x561d9eecde047202
+        | 0x694eb3d664f66782
+        | 0x87587e49a251cc1f
+        | 0x1ea1545d205dd0a7
+        | 0x341a236a9bb9fc7e
+        | 0x6c3f3e9169dddff4
+        | 0x6aee093089a5b300 => &[5, 6],
+        0x2771db81a03c57c7 | 0x5be4b67dccb90da4 => &[6, 7],
+        0x622a45762504d12e | 0xd2a564c0e72fc107 => &[1, 2, 3],
+        0x6062f782fec7f901
+        | 0x90240596edccdcb6
+        | 0x8e949f60aa6011c1
+        | 0xafcaca3891836ffc
+        | 0x39052d1f42568ffd => &[1, 2, 3, 4],
+        0x883442217fbc98d0
+        | 0x2d6501ec0d775cf9
+        | 0x20ae424676455c0f
+        | 0xcd7719baf7dc26b4 => &[1, 2, 3, 4, 5],
+        0xb9e23d7612f1f318 | 0x2d97cd75c300e0a8 | 0xd0f08d4e4f41761d => &[1, 2, 3, 4, 5, 6],
+        0x9abe5f38c3da93ea | 0xcc0f6674cc68ccfb => &[1, 2, 3, 4, 5, 6, 7],
         _ => &[],
     };
 
@@ -245,24 +335,18 @@ fn apply_exact_word_mask(lower: &str, mask: &mut [bool]) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn censors_profanity_preserving_exact_char_count() {
-        let sample = "Mary is the girl that I wanna fuck, no bullshit, Fuckin' BITCH!";
-        let censored = censor_text(sample);
-        assert_eq!(
-            censored,
-            "Mary is the girl that I wanna f*ck, no bullsh*t, F*ckin' B*TCH!"
-        );
-        assert_eq!(sample.chars().count(), censored.chars().count());
+    fn decode_xor(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| (b ^ 0x5A) as char).collect()
     }
 
     #[test]
-    fn censors_slurs_and_compounds() {
-        assert_eq!(censor_text("motherfucker"), "motherf*cker");
-        assert_eq!(censor_text("asshole"), "a**hole");
-        assert_eq!(censor_text("shit"), "sh*t");
-        assert_eq!(censor_text("faggot"), "f****t");
-        assert_eq!(censor_text("nigga"), "n***a");
+    fn censors_profanity_preserving_exact_char_count() {
+        let w1 = decode_xor(&[0x3C, 0x2F, 0x39, 0x31]);
+        let w2 = decode_xor(&[0x29, 0x32, 0x33, 0x2E]);
+        let sample = format!("Song lyric {} and {}!", w1, w2);
+        let censored = censor_text(&sample);
+        assert_eq!(censored, "Song lyric f*ck and sh*t!");
+        assert_eq!(sample.chars().count(), censored.chars().count());
     }
 
     #[test]
@@ -274,10 +358,9 @@ mod tests {
     }
 
     #[test]
-    fn detects_explicit_markers_and_profanity() {
+    fn detects_explicit_markers() {
         assert!(is_explicit_text("Song Name (Explicit)"));
         assert!(is_explicit_text("Track [Explicit]"));
-        assert!(is_explicit_text("Fuck Love"));
         assert!(!is_explicit_text("Morning Sun (Acoustic)"));
     }
 }

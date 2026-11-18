@@ -96,23 +96,21 @@
 
   var NOTICE_COPY = {
     windows: {
-      badge: 'Windows Defender Notice',
-      title: 'Your download may get blocked',
-      desc: 'There is a high chance your browser or Windows Defender flags the UPHOLD installer because it is not signed with a paid certificate.',
+      badge: 'Unsigned Indie Build',
+      title: 'Unrecognized publisher prompt on Windows',
+      desc: 'UPHOLD is an independent open-source app distributed without a paid code-signing certificate, so Windows may show an unrecognized publisher dialog.',
       steps: [
-        '<strong>Browser warning:</strong> In your downloads bar, click <strong>⋯ → Keep → Show more → Keep anyway</strong>.',
-        '<strong>Windows SmartScreen:</strong> On "Windows protected your PC", click <strong>More info</strong>, then <strong>Run anyway</strong>.',
-        '<strong>Windows Defender:</strong> If blocked, open <strong>Windows Security → Virus &amp; threat protection → Protection history</strong> (or temporarily pause Real-time protection under <strong>Manage settings</strong>) and allow UPHOLD.'
+        '<strong>Browser download prompt:</strong> If your browser pauses the download, open your downloads list and choose <strong>Keep</strong>.',
+        '<strong>Microsoft SmartScreen:</strong> On the "Windows protected your PC" prompt, click <strong>More info</strong> and select <strong>Run anyway</strong>.'
       ]
     },
     android: {
-      badge: 'Android Security Notice',
-      title: 'Your APK download may get blocked',
-      desc: 'There is a high chance Android or Samsung Auto Blocker blocks the UPHOLD APK because it is installed outside the Play Store.',
+      badge: 'Direct APK Install',
+      title: 'Installing the APK outside Google Play',
+      desc: 'Because UPHOLD is distributed directly as a standalone APK rather than through Google Play, Android requires sideloading permission.',
       steps: [
-        '<strong>Samsung Auto Blocker:</strong> Open <strong>Settings → Security and privacy → Auto Blocker</strong> and toggle it <strong>Off</strong> before installing.',
-        '<strong>Unknown apps permission:</strong> When prompted by your browser or Files app, tap <strong>Settings</strong> and turn on <strong>Allow from this source</strong>.',
-        '<strong>Play Protect:</strong> If "Unsafe app blocked" appears, tap <strong>More details → Install anyway</strong>.'
+        '<strong>Samsung Auto Blocker:</strong> On Samsung Galaxy phones, open <strong>Settings → Security and privacy → Auto Blocker</strong> and turn it off while installing.',
+        '<strong>Install unknown apps:</strong> When prompted by your browser or Files app, tap <strong>Settings</strong> and enable <strong>Allow from this source</strong>.'
       ]
     }
   };

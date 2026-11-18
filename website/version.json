@@ -1,5 +1,5 @@
 {
   "version": "1.0.5",
   "download_url": "https://upld.top/downloads",
-  "notes": "Added automatic cloud sync for settings, liked songs, and playlists across PC & Android; profanity censor (enabled by default) + explicit content blocker + new playback settings (mono audio, pause on mute, default playback speed, startup track memory); word-by-word synced lyrics with crisp high-contrast progression; Android Auto & home-screen lyrics widget support; website download blocker guidance modal; and fixes for Repeat + Shuffle single-song looping, minimized/background mute issues, and mobile layout overlaps."
+  "notes": "Added automatic cloud sync and instant login import for settings, liked songs, and playlists across PC & Android; profanity filter (enabled by default) + optional explicit content filter + new playback settings (mono audio, pause on mute, default playback speed, startup track memory); word-by-word synced lyrics; Android Auto & home-screen lyrics widget support; and fixes for Repeat + Shuffle queue cycling, minimized playback audio recovery, and mobile layouts."
 }
