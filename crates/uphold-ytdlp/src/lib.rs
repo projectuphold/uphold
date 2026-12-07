@@ -449,16 +449,19 @@ impl YtDlpService {
         let max_tracks = limit.clamp(1, 40);
         let provider_limit = max_tracks.clamp(15, 25);
 
-        let (itunes_tracks, deezer_tracks) = std::thread::scope(|s| {
+        let (ytm_tracks, itunes_tracks, deezer_tracks) = std::thread::scope(|s| {
+            let h0 = s.spawn(|| search_ytm_songs(query, provider_limit));
             let h1 = s.spawn(|| self.search_itunes_songs(query, provider_limit));
             let h2 = s.spawn(|| self.search_deezer_songs(query, provider_limit));
             (
+                h0.join().unwrap_or_default(),
                 h1.join().unwrap_or_default(),
                 h2.join().unwrap_or_default(),
             )
         });
 
-        let mut combined = Vec::with_capacity(itunes_tracks.len() + deezer_tracks.len());
+        let mut combined = Vec::with_capacity(ytm_tracks.len() + itunes_tracks.len() + deezer_tracks.len());
+        combined.extend(ytm_tracks);
         combined.extend(deezer_tracks);
         combined.extend(itunes_tracks);
 
@@ -2844,10 +2847,94 @@ fn search_relevance_score(track: &Track, query: &str) -> i32 {
     score
 }
 
+fn search_ytm_songs(query: &str, limit: usize) -> Vec<Track> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(4))
+            .timeout_read(std::time::Duration::from_secs(6))
+            .build();
+        let body = serde_json::json!({
+            "query": q,
+            "params": "EgWKAQIIAWoMEAMQBBAJEAoQBRAV",
+            "context": {
+                "client": {
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": "1.20250303.01.00",
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }
+        });
+        let Ok(resp) = agent
+            .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .set("Content-Type", "application/json")
+            .set("User-Agent", "Mozilla/5.0")
+            .set("Origin", "https://music.youtube.com")
+            .set("Referer", "https://music.youtube.com/")
+            .send_json(body)
+        else {
+            return Vec::new();
+        };
+        let Ok(json) = resp.into_json::<serde_json::Value>() else {
+            return Vec::new();
+        };
+        let mut cands = Vec::new();
+        collect_search_candidates(&json, &mut cands);
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for c in cands {
+            if !seen.insert(c.video_id.clone()) {
+                continue;
+            }
+            let clean_artist = c
+                .subtitle
+                .split('•')
+                .map(|s| s.trim())
+                .find(|s| {
+                    if s.is_empty() || parse_mm_ss(s).is_some() {
+                        return false;
+                    }
+                    let low = s.to_ascii_lowercase();
+                    !matches!(
+                        low.as_str(),
+                        "song" | "video" | "single" | "ep" | "album" | "playlist" | "artist" | "episode" | "podcast"
+                    ) && !low.ends_with(" plays")
+                        && !low.ends_with(" views")
+                })
+                .unwrap_or("")
+                .trim();
+            let artist = if clean_artist.is_empty() {
+                "Unknown Artist".to_string()
+            } else {
+                clean_artist.to_string()
+            };
+            let mut tr = Track::new(format!("yt-{}", c.video_id), c.title, artist);
+            tr.duration = c.duration_sec as f64;
+            tr.artwork_url = Some(format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", c.video_id));
+            tr.source = "ytmusic".to_string();
+            out.push(tr);
+            if out.len() >= limit {
+                break;
+            }
+        }
+        out
+    }
+
 fn dedupe_and_rank_search_tracks(tracks: Vec<Track>, query: &str, max_tracks: usize) -> Vec<Track> {
+    let mut ytm_rank = 0i32;
     let mut scored: Vec<(i32, Track)> = tracks
         .into_iter()
-        .map(|t| (search_relevance_score(&t, query), t))
+        .map(|t| {
+            let mut s = search_relevance_score(&t, query);
+            if t.source == "ytmusic" {
+                s += (48 - ytm_rank * 2).max(8);
+                ytm_rank += 1;
+            }
+            (s, t)
+        })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0));
 
@@ -3035,5 +3122,21 @@ mod tests {
             "expected 'Christmas Kids' by ROAR in top 3, got: {:?}",
             ck.tracks.iter().take(5).map(|t| (&t.title, &t.artist)).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn test_search_pretend_ytm_artist_not_song() {
+        let tmp = std::env::temp_dir().join("uphold_test_search_pretend");
+        let service = YtDlpService::new("yt-dlp", &tmp);
+        let res = service.search("pretend", 20).expect("search should succeed");
+        for t in res.tracks.iter().take(10) {
+            let art = t.artist.trim().to_ascii_lowercase();
+            assert!(
+                art != "song" && art != "video" && art != "unknown artist",
+                "bad artist on '{}': '{}'",
+                t.title,
+                t.artist
+            );
+        }
     }
 }

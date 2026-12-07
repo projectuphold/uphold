@@ -974,10 +974,11 @@ impl UpholdApp {
         if self.config.appearance.eco_mode {
             return std::time::Duration::from_millis(50);
         }
-        let target = self.config.appearance.target_fps;
-        if target == 0 {
-            return std::time::Duration::ZERO;
-        }
+        let target = if self.config.appearance.target_fps == 0 {
+            60
+        } else {
+            self.config.appearance.target_fps
+        };
         let fps = target.clamp(15, 240);
         std::time::Duration::from_micros((1_000_000u64 / fps as u64).max(1000))
     }

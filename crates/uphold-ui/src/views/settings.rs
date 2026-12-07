@@ -1147,6 +1147,16 @@ fn render_settings_body(
                 },
             );
             row_divider(ui, iw, palette);
+            toggle_row_rich(
+                ui,
+                "settings_v2_vsync_toggle",
+                &mut config.appearance.vsync,
+                crate::i18n::t("VSync (Display Sync)"),
+                crate::i18n::t("Locks presentation to your monitor's vertical refresh to eliminate tearing and stabilize frame pacing."),
+                palette,
+                on_save_config,
+            );
+            row_divider(ui, iw, palette);
 
             const RAM_OPTIONS: &[(u32, &str)] = &[
                 (0, "Auto (Unlim)"),

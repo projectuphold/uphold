@@ -259,8 +259,8 @@ pub fn paint_blurred_lyric_text_collected(
     painter.galley(pos, galley, draw_col);
 
     if blur_radius > 0.35 && local_rect.width() > 2.0 && local_rect.height() > 2.0 {
-        let pad_x = (blur_radius * 2.4 + 14.0).clamp(16.0, 30.0);
-        let pad_y = (blur_radius * 2.0 + 8.0).clamp(10.0, 20.0);
+        let pad_x = (blur_radius * 2.8 + 22.0).clamp(24.0, 40.0);
+        let pad_y = (blur_radius * 2.2 + 12.0).clamp(14.0, 26.0);
         let blur_rect = Rect::from_min_max(
             pos2(pos.x + local_rect.min.x - pad_x, pos.y + local_rect.min.y - pad_y),
             pos2(pos.x + local_rect.max.x + pad_x, pos.y + local_rect.max.y + pad_y),

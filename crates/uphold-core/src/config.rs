@@ -155,6 +155,8 @@ pub struct AppearanceConfig {
     pub video_snippet: bool,
     #[serde(default)]
     pub custom_fullscreen_bg_path: String,
+    #[serde(default = "default_true")]
+    pub vsync: bool,
 }
 
 fn default_target_fps() -> u32 {
@@ -289,6 +291,7 @@ impl Default for AppConfig {
                 saved_custom_themes: Vec::new(),
                 video_snippet: false,
                 custom_fullscreen_bg_path: String::new(),
+                vsync: true,
             },
             playback: PlaybackConfig {
                 default_volume: 0.85,

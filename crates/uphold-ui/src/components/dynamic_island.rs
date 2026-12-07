@@ -322,12 +322,14 @@ pub fn render_island_ui(
         Color32::from_rgba_unmultiplied(255, 255, 255, 32)
     };
 
+    let inner_r = rect.shrink(1.5);
+    let inner_rad = (radius - 1.5).max(8.0);
     if simple_mode || art_palette.is_none() {
-        p.rect_filled(rect, rounding, bg_fill);
+        p.rect_filled(inner_r, egui::Rounding::same(inner_rad), bg_fill);
     } else {
-        paint_island_gradient(p, rect, radius, grad_left, grad_right);
+        paint_island_gradient(p, inner_r, inner_rad, grad_left, grad_right);
     }
-    p.rect_stroke(rect.shrink(0.75), rounding, Stroke::new(1.1_f32, border_col));
+    p.rect_stroke(inner_r, egui::Rounding::same(inner_rad), Stroke::new(1.0_f32, Color32::from_white_alpha(26)));
 
     let hovered = ui.rect_contains_pointer(rect);
     let palette = &island_palette;
@@ -1015,6 +1017,28 @@ fn render_wrapped_word_lyrics(
             prepared.push((i, wrapped, font, y_cursor, block_h));
         }
         y_cursor += block_h + 9.0;
+    }
+
+    if prepared.is_empty()
+        || lyrics
+            .lines
+            .get(active_idx)
+            .map(|l| l.text.trim().is_empty())
+            .unwrap_or(true)
+    {
+        *accent_bar_h = 0.0;
+        return;
+    }
+
+    if prepared.is_empty()
+        || lyrics
+            .lines
+            .get(active_idx)
+            .map(|l| l.text.trim().is_empty())
+            .unwrap_or(true)
+    {
+        *accent_bar_h = 0.0;
+        return;
     }
 
     let dt = ui.input(|i| i.unstable_dt).clamp(0.001, 0.1);
