@@ -337,22 +337,35 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub fn with_data_parent(mut self, parent: &Path) -> Self {
+        let base_data = parent.join("data");
+        self.storage.music_dir = base_data.join("local_music");
+        self.storage.cache_dir = base_data.join("audio_cache");
+        self.storage.artwork_dir = base_data.join("artwork_cache");
+        self.storage.database_path = base_data.join("uphold.db");
+        self
+    }
+
     pub fn load_or_create(config_path: &Path) -> Result<Self> {
         if config_path.exists() {
-            let content = std::fs::read_to_string(config_path)
+            let raw = std::fs::read_to_string(config_path)
                 .map_err(|e| UpholdError::Io(e))?;
-            let parsed: AppConfig = toml::from_str(&content)
-                .map_err(|e| UpholdError::Serialization(e.to_string()))?;
-            Ok(parsed)
+            let content = raw.trim_start_matches('\u{FEFF}');
+            match toml::from_str::<AppConfig>(content) {
+                Ok(parsed) => Ok(parsed),
+                Err(e) => {
+                    if !raw.trim().is_empty() {
+                        let bak = config_path.with_extension("toml.bak");
+                        let _ = std::fs::copy(config_path, bak);
+                    }
+                    Err(UpholdError::Serialization(e.to_string()))
+                }
+            }
         } else {
             let mut default_cfg = AppConfig::default();
             if let Some(parent) = config_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
-                let base_data = parent.join("data");
-                default_cfg.storage.music_dir = base_data.join("local_music");
-                default_cfg.storage.cache_dir = base_data.join("audio_cache");
-                default_cfg.storage.artwork_dir = base_data.join("artwork_cache");
-                default_cfg.storage.database_path = base_data.join("uphold.db");
+                default_cfg = default_cfg.with_data_parent(parent);
             }
             default_cfg.save(config_path)?;
             Ok(default_cfg)
@@ -365,7 +378,12 @@ impl AppConfig {
         if let Some(parent) = config_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        std::fs::write(config_path, content)?;
+        let tmp = config_path.with_extension("toml.tmp");
+        std::fs::write(&tmp, content)?;
+        if std::fs::rename(&tmp, config_path).is_err() {
+            let _ = std::fs::copy(&tmp, config_path);
+            let _ = std::fs::remove_file(&tmp);
+        }
         Ok(())
     }
 }
