@@ -770,10 +770,12 @@ pub fn build_word_synced_job(
             let c_norm = (char_idx.min(total_chars.saturating_sub(1)) as f64 + 0.5) / k;
             let half_w = if anim_preset == uphold_core::models::LyricAnimPreset::Typewriter {
                 (0.45 / k).clamp(0.06, 0.18)
+            } else if total_chars >= 12 {
+                0.24
             } else if anim_preset == uphold_core::models::LyricAnimPreset::LightUp {
-                (0.95 / k).clamp(0.16, 0.34)
+                (1.6 / k).clamp(0.28, 0.65)
             } else {
-                (0.82 / k).clamp(0.12, 0.28)
+                (1.4 / k).clamp(0.24, 0.55)
             };
             let front = -half_w + word_u * (1.0 + 2.0 * half_w);
             let p = ((front - c_norm + half_w) / (2.0 * half_w)).clamp(0.0, 1.0) as f32;
@@ -970,17 +972,27 @@ pub fn build_word_synced_job(
     let synth_dur = match next_line_time {
         Some(nt) if nt > line.time_sec => {
             let gap = nt - line.time_sec;
-            if gap <= 7.0 {
-                (gap * 0.94).max(0.28)
+            if gap <= 9.0 {
+                (gap * 0.92).max(0.26)
             } else {
-                (word_count as f64 * 0.52 + 0.60).clamp(1.2, 5.2)
+                (word_count as f64 * 0.52 + 0.60).clamp(1.2, 6.5)
             }
         }
         _ => (word_count as f64 * 0.48 + 0.60).clamp(1.0, 5.2),
     };
 
+    let total_line_chars: usize = tokens
+        .iter()
+        .filter(|(_, is_w)| *is_w)
+        .map(|(t, _)| t.chars().count().max(1))
+        .sum::<usize>()
+        .max(1);
+    let line_end = line.time_sec + synth_dur.max(0.18);
+    let use_woosh = active_lyric_anim() != uphold_core::models::LyricAnimPreset::Typewriter;
+
     let mut acc_w = 0.0;
     let mut wi = 0usize;
+    let mut global_ci = 0usize;
     let mut run = String::new();
     let mut run_col = dim_col;
     let mut has_run = false;
@@ -994,7 +1006,12 @@ pub fn build_word_synced_job(
             wi += 1;
             let tot_chars = tok.chars().count().max(1);
             for (ci, ch) in tok.chars().enumerate() {
-                let col = sweep_char_col(t_start, t_end.max(t_start + 0.14), ci, tot_chars, frac);
+                let col = if use_woosh {
+                    sweep_char_col(line.time_sec, line_end, global_ci, total_line_chars, frac)
+                } else {
+                    sweep_char_col(t_start, t_end.max(t_start + 0.14), ci, tot_chars, frac)
+                };
+                global_ci += 1;
                 if has_run && col != run_col {
                     job.append(&run, 0.0, egui::TextFormat::simple(font_id.clone(), run_col));
                     run.clear();
