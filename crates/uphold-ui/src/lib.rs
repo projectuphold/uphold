@@ -974,19 +974,11 @@ impl UpholdApp {
         if self.config.appearance.eco_mode {
             return std::time::Duration::from_millis(50);
         }
-        let cpu_lim = self.config.appearance.cpu_limit_pct.clamp(25, 100);
-        let cpu_fps_cap = match cpu_lim {
-            0..=30 => 24,
-            31..=60 => 40,
-            61..=85 => 60,
-            _ => u32::MAX,
-        };
         let target = self.config.appearance.target_fps;
-        if target == 0 && cpu_fps_cap == u32::MAX {
+        if target == 0 {
             return std::time::Duration::ZERO;
         }
-        let raw_fps = if target == 0 { u32::MAX } else { target };
-        let fps = raw_fps.min(cpu_fps_cap).clamp(15, 240);
+        let fps = target.clamp(15, 240);
         std::time::Duration::from_micros((1_000_000u64 / fps as u64).max(1000))
     }
 
