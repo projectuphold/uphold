@@ -233,8 +233,10 @@ pub struct AdvancedConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
-        let base_data = if let Ok(cwd) = std::env::current_dir() {
-            cwd.join("data")
+        let base_data = if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
+            PathBuf::from(local_app).join("uphold").join("data")
+        } else if let Ok(exe) = std::env::current_exe() {
+            exe.parent().unwrap_or_else(|| Path::new(".")).join("data")
         } else {
             PathBuf::from("data")
         };
@@ -352,7 +354,15 @@ impl AppConfig {
                 .map_err(|e| UpholdError::Io(e))?;
             let content = raw.trim_start_matches('\u{FEFF}');
             match toml::from_str::<AppConfig>(content) {
-                Ok(parsed) => Ok(parsed),
+                Ok(mut parsed) => {
+                    let db_low = parsed.storage.database_path.to_string_lossy().to_ascii_lowercase();
+                    if db_low.contains("\\windows\\system32") {
+                        if let Some(parent) = config_path.parent() {
+                            parsed = parsed.with_data_parent(parent);
+                        }
+                    }
+                    Ok(parsed)
+                }
                 Err(e) => {
                     if !raw.trim().is_empty() {
                         let bak = config_path.with_extension("toml.bak");
