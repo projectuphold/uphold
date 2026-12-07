@@ -1265,7 +1265,7 @@ pub fn render_fullscreen_view(
             painter.rect_filled(screen_rect, 0.0, deep);
         }
         CustomPlayerBg::CoverWash => {
-            let base_bg = widgets::mix(cover_pal[0], Color32::from_rgb(8, 9, 14), 0.72);
+            let base_bg = widgets::mix(cover_pal[0], Color32::from_rgb(6, 7, 11), 0.86);
             painter.rect_filled(screen_rect, 0.0, base_bg);
             if let Some(tex) = cover_texture {
                 let sz = tex.size_vec2();
@@ -1280,10 +1280,9 @@ pub fn render_fullscreen_view(
                     let m = (1.0 - frac) * 0.5;
                     Rect::from_min_max(pos2(0.0, m), pos2(1.0, 1.0 - m))
                 };
-                painter.image(tex.id(), screen_rect, uv, Color32::from_white_alpha(78));
+                painter.image(tex.id(), screen_rect, uv, Color32::from_white_alpha(38));
             }
-            widgets::radial_glow(&painter, screen_rect.center(), screen_rect.width().max(screen_rect.height()) * 0.7, widgets::with_alpha(cover_pal[1], 52));
-            painter.rect_filled(screen_rect, 0.0, Color32::from_black_alpha(148));
+            widgets::radial_glow(&painter, screen_rect.center(), screen_rect.width().max(screen_rect.height()) * 0.65, widgets::with_alpha(cover_pal[1], 32));
         }
         CustomPlayerBg::AccentGradient => {
             let top_c = widgets::mix(Color32::from_rgb(10, 12, 18), tint, 0.34);
@@ -1292,13 +1291,12 @@ pub fn render_fullscreen_view(
             widgets::radial_glow(&painter, pos2(screen_rect.max.x * 0.8, screen_rect.min.y + 120.0), screen_rect.width() * 0.45, widgets::with_alpha(tint, 44));
         }
         CustomPlayerBg::AmbientGlow => {
-            let base_bg = widgets::mix(cover_pal[0], palette.bg_base, 0.72);
+            let base_bg = widgets::mix(cover_pal[0], palette.bg_base, 0.82);
             painter.rect_filled(screen_rect, 0.0, base_bg);
-            let orb_scale = screen_rect.width().max(screen_rect.height()) * 0.65;
+            let orb_scale = screen_rect.width().max(screen_rect.height()) * 0.62;
             let orb_specs = [
-                (0.26 + 0.22 * (t * 0.82).sin(), 0.30 + 0.20 * (t * 0.68).cos(), orb_scale * 1.05, widgets::mix(cover_pal[0], palette.bg_base, 0.35), 76u8),
-                (0.75 + 0.22 * (t * 0.64 + 1.4).cos(), 0.34 + 0.22 * (t * 0.78 + 0.8).sin(), orb_scale * 1.00, widgets::mix(cover_pal[1], palette.bg_base, 0.35), 70u8),
-                (0.45 + 0.24 * (t * 0.70 + 2.5).cos(), 0.74 + 0.18 * (t * 0.58 + 1.8).sin(), orb_scale * 1.08, widgets::mix(cover_pal[2], palette.bg_base, 0.35), 68u8),
+                (0.28 + 0.20 * (t * 0.82).sin(), 0.32 + 0.18 * (t * 0.68).cos(), orb_scale, widgets::mix(cover_pal[0], palette.bg_base, 0.42), 52u8),
+                (0.72 + 0.20 * (t * 0.64 + 1.4).cos(), 0.66 + 0.18 * (t * 0.72 + 0.8).sin(), orb_scale * 0.96, widgets::mix(cover_pal[1], palette.bg_base, 0.42), 48u8),
             ];
             for (fx, fy, rad, col, alpha) in orb_specs {
                 let c = pos2(
@@ -1307,7 +1305,6 @@ pub fn render_fullscreen_view(
                 );
                 widgets::radial_glow(&painter, c, rad, widgets::with_alpha(col, alpha));
             }
-            painter.rect_filled(screen_rect, 0.0, Color32::from_black_alpha(96));
         }
     }
     }

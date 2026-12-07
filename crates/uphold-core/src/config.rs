@@ -159,10 +159,16 @@ pub struct AppearanceConfig {
     pub vsync: bool,
     #[serde(default = "default_island_fps")]
     pub island_fps: u32,
+    #[serde(default = "default_gpu_limit_pct")]
+    pub gpu_limit_pct: u32,
 }
 
 fn default_island_fps() -> u32 {
     30
+}
+
+fn default_gpu_limit_pct() -> u32 {
+    100
 }
 
 fn default_target_fps() -> u32 {
@@ -301,6 +307,7 @@ impl Default for AppConfig {
                 custom_fullscreen_bg_path: String::new(),
                 vsync: true,
                 island_fps: 30,
+                gpu_limit_pct: 100,
             },
             playback: PlaybackConfig {
                 default_volume: 0.85,

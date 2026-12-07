@@ -1232,7 +1232,7 @@ fn render_settings_body(
                 ui,
                 iw,
                 "CPU Usage Limiter",
-                "Throttles background artwork workers and scales frame pacing ceiling.",
+                "Throttles background artwork workers and duty-cycles only when process CPU% exceeds this ceiling.",
                 palette,
                 |ui| {
                     if widgets::animated_dropdown(
@@ -1240,6 +1240,34 @@ fn render_settings_body(
                         "settings_v2_cpu_dd",
                         &mut config.appearance.cpu_limit_pct,
                         CPU_OPTIONS,
+                        136.0,
+                        palette,
+                    ) {
+                        *on_save_config = true;
+                    }
+                },
+            );
+            row_divider(ui, iw, palette);
+            const GPU_OPTIONS: &[(u32, &str)] = &[
+                (10, "10% (Ultra)"),
+                (15, "15% (Low)"),
+                (25, "25% (Saver)"),
+                (50, "50% (Balanced)"),
+                (75, "75% (High)"),
+                (100, "100% (Max)"),
+            ];
+            dropdown_row(
+                ui,
+                iw,
+                "GPU Usage Limiter",
+                "Caps GPU utilization using live Windows GPU telemetry and adaptive frame pacing.",
+                palette,
+                |ui| {
+                    if widgets::animated_dropdown(
+                        ui,
+                        "settings_v2_gpu_dd",
+                        &mut config.appearance.gpu_limit_pct,
+                        GPU_OPTIONS,
                         136.0,
                         palette,
                     ) {
