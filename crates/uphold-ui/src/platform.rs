@@ -13,14 +13,13 @@ pub enum PlatformEvent {
 #[cfg(target_os = "android")]
 mod android_stub {
     use super::PlatformEvent;
-    use eframe::CreationContext;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
     pub struct PlatformIntegration;
 
     impl PlatformIntegration {
-        pub fn new(_cc: &CreationContext<'_>, _logo_bytes: &[u8], _hidden_flag: Arc<AtomicBool>) -> Self {
+        pub fn new(_egui_ctx: &egui::Context, _hwnd_isize: Option<isize>, _logo_bytes: &[u8], _hidden_flag: Arc<AtomicBool>) -> Self {
             Self
         }
 
@@ -33,7 +32,8 @@ mod android_stub {
             _title: Option<&str>,
             _artist: Option<&str>,
             _album: Option<&str>,
-            _cover_url: Option<&str>,
+            _smtc_cover_url: Option<&str>,
+            _rpc_cover_url: Option<&str>,
             _position_sec: f64,
             _duration_sec: f64,
             _is_playing: bool,
@@ -48,16 +48,32 @@ mod android_stub {
     }
 
     pub fn restore_and_focus_window() {}
+
+    pub fn hide_main_window_to_tray() {}
+
+    pub fn primary_monitor_width_px() -> f32 {
+        0.0
+    }
+
+    pub fn current_window_monitor_rect_px() -> (f32, f32, f32) {
+        (0.0, 0.0, 0.0)
+    }
+
+    pub fn configure_island_window(_title: &str, _phys_w: i32, _phys_h: i32, _corner_radius_px: i32) {}
+
+    pub fn keep_island_topmost(_title: &str) {}
 }
 
 #[cfg(target_os = "android")]
-pub use android_stub::{move_window_to_next_monitor, restore_and_focus_window, PlatformIntegration};
+pub use android_stub::{
+    configure_island_window, current_window_monitor_rect_px, hide_main_window_to_tray,
+    keep_island_topmost, move_window_to_next_monitor, primary_monitor_width_px,
+    restore_and_focus_window, PlatformIntegration,
+};
 
 #[cfg(not(target_os = "android"))]
 mod desktop {
 use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
-use eframe::CreationContext;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, PlatformConfig};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -95,16 +111,8 @@ pub struct PlatformIntegration {
 }
 
 impl PlatformIntegration {
-    pub fn new(cc: &CreationContext<'_>, logo_bytes: &[u8], hidden_flag: Arc<AtomicBool>) -> Self {
+    pub fn new(egui_ctx: &egui::Context, hwnd_isize: Option<isize>, logo_bytes: &[u8], hidden_flag: Arc<AtomicBool>) -> Self {
         let (tx, rx) = mpsc::channel();
-
-        let hwnd_isize = cc
-            .window_handle()
-            .ok()
-            .and_then(|h| match h.as_raw() {
-                RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
-                _ => None,
-            });
         let hwnd = hwnd_isize.map(|h| h as *mut std::ffi::c_void);
 
         let mut controls = MediaControls::new(PlatformConfig {
@@ -116,7 +124,7 @@ impl PlatformIntegration {
 
         if let Some(ref mut mc) = controls {
             let tx_mc = tx.clone();
-            let wake_mc = cc.egui_ctx.clone();
+            let wake_mc = egui_ctx.clone();
             let _ = mc.attach(move |ev| {
                 let mapped = match ev {
                     MediaControlEvent::Play => Some(PlatformEvent::Play),
@@ -158,7 +166,7 @@ impl PlatformIntegration {
 
             {
                 let tx_menu = tx.clone();
-                let wake_menu = cc.egui_ctx.clone();
+                let wake_menu = egui_ctx.clone();
                 let hidden_menu = Arc::clone(&hidden_flag);
                 let rpc_menu = rpc_tx.clone();
                 let s_id = tray_show_id.clone();
@@ -189,7 +197,7 @@ impl PlatformIntegration {
 
             {
                 let tx_tray = tx.clone();
-                let wake_tray = cc.egui_ctx.clone();
+                let wake_tray = egui_ctx.clone();
                 let hidden_tray = Arc::clone(&hidden_flag);
                 TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
                     if let TrayIconEvent::Click {
@@ -255,7 +263,8 @@ impl PlatformIntegration {
         title: Option<&str>,
         artist: Option<&str>,
         album: Option<&str>,
-        cover_url: Option<&str>,
+        smtc_cover_url: Option<&str>,
+        rpc_cover_url: Option<&str>,
         position_sec: f64,
         duration_sec: f64,
         is_playing: bool,
@@ -263,10 +272,12 @@ impl PlatformIntegration {
         discord_rpc_enabled: bool,
     ) {
         let track_key = format!(
-            "{}|{}|{}",
+            "{}|{}|{}|{}|{}",
             title.unwrap_or(""),
             artist.unwrap_or(""),
-            cover_url.unwrap_or("")
+            album.unwrap_or(""),
+            smtc_cover_url.unwrap_or(""),
+            rpc_cover_url.unwrap_or("")
         );
         let elapsed_since_sync = self.last_sync_instant.elapsed().as_secs_f64();
         let expected_pos = if is_playing {
@@ -298,7 +309,7 @@ impl PlatformIntegration {
                     title: Some(t),
                     artist,
                     album,
-                    cover_url,
+                    cover_url: smtc_cover_url.or(rpc_cover_url),
                     duration: dur,
                 });
                 let playback = if is_playing {
@@ -321,7 +332,7 @@ impl PlatformIntegration {
                 title: t.to_string(),
                 artist: artist.unwrap_or("Unknown Artist").to_string(),
                 album: album.unwrap_or("").to_string(),
-                cover_url: cover_url.map(|s| s.to_string()),
+                cover_url: rpc_cover_url.map(|s| s.to_string()),
                 playing: is_playing,
                 position_sec,
                 duration_sec,
@@ -338,24 +349,129 @@ fn load_tray_icon(logo_bytes: &[u8]) -> Option<tray_icon::Icon> {
     tray_icon::Icon::from_rgba(img.into_raw(), w, h).ok()
 }
 
-fn lookup_itunes_cover(title: &str, artist: &str) -> Option<String> {
-    let query = format!("{} {}", artist, title).trim().to_string();
+fn normalize_rpc_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    for ch in s.chars() {
+        match ch {
+            '(' => paren_depth += 1,
+            ')' => paren_depth = paren_depth.saturating_sub(1),
+            '[' => bracket_depth += 1,
+            ']' => bracket_depth = bracket_depth.saturating_sub(1),
+            _ if paren_depth == 0 && bracket_depth == 0 => {
+                if ch.is_alphanumeric() || ch.is_whitespace() {
+                    for lc in ch.to_lowercase() {
+                        out.push(lc);
+                    }
+                } else {
+                    out.push(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn token_overlap_score(needle: &str, haystack: &str) -> usize {
+    if needle.is_empty() || haystack.is_empty() {
+        return 0;
+    }
+    if needle == haystack {
+        return 100;
+    }
+    if haystack.contains(needle) || needle.contains(haystack) {
+        return 60;
+    }
+    let h_tokens: Vec<&str> = haystack.split_whitespace().collect();
+    let n_tokens: Vec<&str> = needle.split_whitespace().collect();
+    let matched = n_tokens.iter().filter(|t| h_tokens.contains(t)).count();
+    (matched * 40) / n_tokens.len().max(1)
+}
+
+fn lookup_itunes_cover(title: &str, artist: &str, album: &str) -> Option<String> {
+    let norm_t = title.replace('_', " ");
+    let norm_a = artist.replace('_', " ");
+    let clean_title = normalize_rpc_text(&norm_t);
+    let clean_artist = if norm_a.eq_ignore_ascii_case("Unknown Artist") {
+        String::new()
+    } else {
+        normalize_rpc_text(&norm_a)
+    };
+    let clean_album = normalize_rpc_text(album);
+    let query = format!("{} {}", clean_artist, clean_title).trim().to_string();
     if query.is_empty() {
         return None;
     }
-    let resp = ureq::get("https://itunes.apple.com/search")
+    if let Ok(resp) = ureq::get("https://itunes.apple.com/search")
         .timeout(std::time::Duration::from_secs(4))
         .query("term", &query)
         .query("entity", "song")
-        .query("limit", "1")
+        .query("limit", "6")
         .call()
-        .ok()?;
-    let json: serde_json::Value = resp.into_json().ok()?;
-    let url = json["results"]
-        .as_array()?
-        .first()?["artworkUrl100"]
-        .as_str()?;
-    Some(url.replace("100x100bb", "600x600bb"))
+    {
+        if let Ok(json) = resp.into_json::<serde_json::Value>() {
+            if let Some(results) = json["results"].as_array() {
+                let mut best_url: Option<String> = None;
+                let mut best_score = 0usize;
+                for item in results {
+                    let Some(art) = item["artworkUrl100"].as_str() else { continue; };
+                    let r_title = normalize_rpc_text(item["trackName"].as_str().unwrap_or(""));
+                    let r_artist = normalize_rpc_text(item["artistName"].as_str().unwrap_or(""));
+                    let r_album = normalize_rpc_text(item["collectionName"].as_str().unwrap_or(""));
+                    let title_score = token_overlap_score(&clean_title, &r_title);
+                    let artist_score = if clean_artist.is_empty() { 20 } else { token_overlap_score(&clean_artist, &r_artist) };
+                    let album_score = if clean_album.is_empty() { 0 } else { token_overlap_score(&clean_album, &r_album) / 2 };
+                    if title_score < 25 || (!clean_artist.is_empty() && artist_score < 20) {
+                        continue;
+                    }
+                    let total = title_score + artist_score + album_score;
+                    if total > best_score {
+                        best_score = total;
+                        best_url = Some(art.replace("100x100bb", "600x600bb"));
+                    }
+                }
+                if best_url.is_some() {
+                    return best_url;
+                }
+            }
+        }
+    }
+    if let Ok(resp) = ureq::get("https://api.deezer.com/search")
+        .timeout(std::time::Duration::from_secs(4))
+        .query("q", &query)
+        .query("limit", "5")
+        .call()
+    {
+        if let Ok(json) = resp.into_json::<serde_json::Value>() {
+            if let Some(data) = json["data"].as_array() {
+                let mut best_url: Option<String> = None;
+                let mut best_score = 0usize;
+                for item in data {
+                    let Some(art) = item["album"]["cover_xl"].as_str().or_else(|| item["album"]["cover_big"].as_str()) else { continue; };
+                    let r_title = normalize_rpc_text(item["title"].as_str().unwrap_or(""));
+                    let r_artist = normalize_rpc_text(item["artist"]["name"].as_str().unwrap_or(""));
+                    let r_album = normalize_rpc_text(item["album"]["title"].as_str().unwrap_or(""));
+                    let title_score = token_overlap_score(&clean_title, &r_title);
+                    let artist_score = if clean_artist.is_empty() { 20 } else { token_overlap_score(&clean_artist, &r_artist) };
+                    let album_score = if clean_album.is_empty() { 0 } else { token_overlap_score(&clean_album, &r_album) / 2 };
+                    if title_score < 20 {
+                        continue;
+                    }
+                    let total = title_score + artist_score + album_score;
+                    if total > best_score {
+                        best_score = total;
+                        best_url = Some(art.to_string());
+                    }
+                }
+                if best_url.is_some() {
+                    return best_url;
+                }
+            }
+        }
+    }
+    None
 }
 
 fn discord_rpc_worker(rx: Receiver<RpcMsg>) {
@@ -363,7 +479,10 @@ fn discord_rpc_worker(rx: Receiver<RpcMsg>) {
     let mut connected = false;
     let mut art_cache: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
 
-    while let Ok(msg) = rx.recv() {
+    while let Ok(mut msg) = rx.recv() {
+        for newer in rx.try_iter() {
+            msg = newer;
+        }
         match msg {
             RpcMsg::Disable => {
                 if connected {
@@ -409,15 +528,22 @@ fn discord_rpc_worker(rx: Receiver<RpcMsg>) {
                         } else {
                             format!("by {} (Paused)", artist)
                         };
-                        let resolved_cover = cover_url
-                            .filter(|u| u.starts_with("https://"))
-                            .or_else(|| {
-                                let key = format!("{}|{}", artist, title);
-                                art_cache
-                                    .entry(key)
-                                    .or_insert_with(|| lookup_itunes_cover(&title, &artist))
-                                    .clone()
-                            });
+                        let normalized_cover = cover_url.and_then(|u| {
+                            if u.starts_with("https://") {
+                                Some(u)
+                            } else if u.starts_with("http://") {
+                                Some(format!("https://{}", &u["http://".len()..]))
+                            } else {
+                                None
+                            }
+                        });
+                        let resolved_cover = normalized_cover.or_else(|| {
+                            let key = format!("{}|{}|{}", artist, title, album);
+                            art_cache
+                                .entry(key)
+                                .or_insert_with(|| lookup_itunes_cover(&title, &artist, &album))
+                                .clone()
+                        });
                         let mut payload = activity::Activity::new()
                             .activity_type(activity::ActivityType::Listening)
                             .details(&title)
@@ -432,11 +558,19 @@ fn discord_rpc_worker(rx: Receiver<RpcMsg>) {
                             let end_ts = start_ts + (duration_sec.max(1.0) as i64);
                             payload = payload.timestamps(activity::Timestamps::new().start(start_ts).end(end_ts));
                         }
+                        let album_label = (!album.trim().is_empty())
+                            .then(|| format!("in {}", album.trim()));
+                        let mut assets = activity::Assets::new();
+                        let mut has_assets = false;
                         if let Some(ref url) = resolved_cover {
-                            let mut assets = activity::Assets::new().large_image(url);
-                            if !album.is_empty() {
-                                assets = assets.large_text(&album);
-                            }
+                            assets = assets.large_image(url);
+                            has_assets = true;
+                        }
+                        if let Some(ref label) = album_label {
+                            assets = assets.large_text(label);
+                            has_assets = true;
+                        }
+                        if has_assets {
                             payload = payload.assets(assets);
                         }
                         if c.set_activity(payload).is_err() {
@@ -552,12 +686,33 @@ pub fn move_window_to_next_monitor() -> bool {
 }
 
 #[cfg(target_os = "windows")]
+static SAVED_MAIN_RECT: std::sync::Mutex<Option<(i32, i32, i32, i32)>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "windows")]
 fn set_win32_window_visible(hwnd_isize: Option<isize>, visible: bool) {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
     extern "system" {
         fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> isize;
         fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn GetWindowRect(hwnd: isize, lp_rect: *mut Rect) -> i32;
+        fn GetWindowLongPtrW(hwnd: isize, n_index: i32) -> isize;
+        fn SetWindowLongPtrW(hwnd: isize, n_index: i32, dw_new_long: isize) -> isize;
+        fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     }
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+    const WS_EX_APPWINDOW: isize = 0x0004_0000;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+
     unsafe {
         let hwnd = hwnd_isize.unwrap_or_else(|| {
             let title: Vec<u16> = "UPHOLD\0".encode_utf16().collect();
@@ -565,10 +720,33 @@ fn set_win32_window_visible(hwnd_isize: Option<isize>, visible: bool) {
         });
         if hwnd != 0 {
             if visible {
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                let next_ex = (ex & !WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW;
+                if next_ex != ex {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex);
+                }
+                if let Ok(mut guard) = SAVED_MAIN_RECT.lock() {
+                    if let Some((x, y, w, h)) = guard.take() {
+                        SetWindowPos(hwnd, 0, x, y, w, h, SWP_NOZORDER | SWP_FRAMECHANGED);
+                    }
+                }
                 ShowWindow(hwnd, 9);
                 SetForegroundWindow(hwnd);
             } else {
+                let mut r = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+                if GetWindowRect(hwnd, &mut r) != 0 && r.left > -10000 && r.top > -10000 {
+                    let w = (r.right - r.left).max(680);
+                    let h = (r.bottom - r.top).max(480);
+                    if let Ok(mut guard) = SAVED_MAIN_RECT.lock() {
+                        *guard = Some((r.left, r.top, w, h));
+                    }
+                }
                 ShowWindow(hwnd, 0);
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                let next_ex = (ex & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
+                if next_ex != ex {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex);
+                }
             }
         }
     }
@@ -597,7 +775,200 @@ pub fn restore_and_focus_window() {
 
 #[cfg(not(target_os = "windows"))]
 pub fn restore_and_focus_window() {}
+
+#[cfg(target_os = "windows")]
+pub fn hide_main_window_to_tray() {
+    set_win32_window_visible(None, false);
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn hide_main_window_to_tray() {}
+
+#[cfg(target_os = "windows")]
+pub fn primary_monitor_width_px() -> f32 {
+    extern "system" {
+        fn GetSystemMetrics(n_index: i32) -> i32;
+    }
+    unsafe {
+        let w = GetSystemMetrics(0);
+        if w > 0 { w as f32 } else { 0.0 }
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn current_window_monitor_rect_px() -> (f32, f32, f32) {
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+    #[repr(C)]
+    struct MonitorInfo {
+        cb_size: u32,
+        rc_monitor: Rect,
+        rc_work: Rect,
+        dw_flags: u32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> isize;
+        fn MonitorFromWindow(hwnd: isize, dw_flags: u32) -> isize;
+        fn GetMonitorInfoW(h_monitor: isize, lpmi: *mut MonitorInfo) -> i32;
+    }
+    let title: Vec<u16> = "UPHOLD".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if hwnd != 0 {
+            let hmon = MonitorFromWindow(hwnd, 2);
+            if hmon != 0 {
+                let mut mi = MonitorInfo {
+                    cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+                    rc_monitor: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+                    rc_work: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+                    dw_flags: 0,
+                };
+                if GetMonitorInfoW(hmon, &mut mi) != 0 {
+                    let w = (mi.rc_monitor.right - mi.rc_monitor.left) as f32;
+                    if w > 100.0 {
+                        return (mi.rc_monitor.left as f32, mi.rc_monitor.top as f32, w);
+                    }
+                }
+            }
+        }
+    }
+    let w = primary_monitor_width_px();
+    (0.0, 0.0, w)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn current_window_monitor_rect_px() -> (f32, f32, f32) {
+    (0.0, 0.0, 0.0)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn primary_monitor_width_px() -> f32 {
+    0.0
+}
+
+#[cfg(target_os = "windows")]
+pub fn configure_island_window(title: &str, phys_w: i32, phys_h: i32, corner_radius_px: i32) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> isize;
+        fn GetWindowLongPtrW(hwnd: isize, n_index: i32) -> isize;
+        fn SetWindowLongPtrW(hwnd: isize, n_index: i32, dw_new_long: isize) -> isize;
+        fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+        fn SetWindowRgn(hwnd: isize, hrgn: isize, redraw: i32) -> i32;
+        fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> isize;
+        fn DeleteObject(obj: isize) -> i32;
+    }
+    const GWL_STYLE: i32 = -16;
+    const GWLP_HWNDPARENT: i32 = -8;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_POPUP: isize = 0x8000_0000_u32 as isize;
+    const WS_CAPTION: isize = 0x00C0_0000;
+    const WS_THICKFRAME: isize = 0x0004_0000;
+    const WS_MINIMIZEBOX: isize = 0x0002_0000;
+    const WS_MAXIMIZEBOX: isize = 0x0001_0000;
+    const WS_SYSMENU: isize = 0x0008_0000;
+    const WS_BORDER: isize = 0x0080_0000;
+    const WS_EX_TOPMOST: isize = 0x0000_0008;
+    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+    const WS_EX_APPWINDOW: isize = 0x0004_0000;
+    const WS_EX_NOACTIVATE: isize = 0x0800_0000;
+    const HWND_TOPMOST: isize = -1;
+    const SW_SHOWNOACTIVATE: i32 = 4;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+
+    unsafe {
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
+        if hwnd != 0 {
+            if GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) != 0 {
+                SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+            }
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let strip = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_BORDER;
+            let next_style = (style & !strip) | WS_POPUP;
+            if next_style != style {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, next_style);
+            }
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let next_ex = (ex & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+            if next_ex != ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex);
+            }
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            if phys_w > 4 && phys_h > 4 {
+                let diam = (corner_radius_px * 2).clamp(2, phys_h);
+                let rgn = CreateRoundRectRgn(0, 0, phys_w + 1, phys_h + 1, diam, diam);
+                if rgn != 0 {
+                    if SetWindowRgn(hwnd, rgn, 1) == 0 {
+                        DeleteObject(rgn);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn configure_island_window(_title: &str, _phys_w: i32, _phys_h: i32, _corner_radius_px: i32) {}
+
+#[cfg(target_os = "windows")]
+pub fn keep_island_topmost(title: &str) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> isize;
+        fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    }
+    const HWND_TOPMOST: isize = -1;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+    unsafe {
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        let hwnd = FindWindowW(std::ptr::null(), wide.as_ptr());
+        if hwnd != 0 {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn keep_island_topmost(_title: &str) {}
 }
 
 #[cfg(not(target_os = "android"))]
-pub use desktop::{move_window_to_next_monitor, restore_and_focus_window, PlatformIntegration};
+pub use desktop::{
+    configure_island_window, current_window_monitor_rect_px, hide_main_window_to_tray,
+    keep_island_topmost, move_window_to_next_monitor, primary_monitor_width_px,
+    restore_and_focus_window, PlatformIntegration,
+};

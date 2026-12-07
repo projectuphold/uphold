@@ -53,42 +53,120 @@ pub fn format_hex_color(c: Color32) -> String {
     format!("#{:02X}{:02X}{:02X}", r, g, b)
 }
 
+pub struct CuratedCustomTheme {
+    pub name: &'static str,
+    pub primary: &'static str,
+    pub accent_2: &'static str,
+    pub secondary: &'static str,
+    pub surface: &'static str,
+    pub background: &'static str,
+    pub text: &'static str,
+    pub rounding: f32,
+    pub glass_opacity: f32,
+    pub bg_style: uphold_core::models::CustomBgStyle,
+}
+
+pub const CURATED_CUSTOM_THEMES: &[CuratedCustomTheme] = &[
+    CuratedCustomTheme {
+        name: "Tokyo Night",
+        primary: "#7AA2F7",
+        accent_2: "#BB9AF7",
+        secondary: "#1F2335",
+        surface: "#1A1B26",
+        background: "#13141C",
+        text: "#C0CAF5",
+        rounding: 14.0,
+        glass_opacity: 0.82,
+        bg_style: uphold_core::models::CustomBgStyle::Aurora,
+    },
+    CuratedCustomTheme {
+        name: "Nord Frost",
+        primary: "#88C0D0",
+        accent_2: "#81A1C1",
+        secondary: "#2E3440",
+        surface: "#242933",
+        background: "#1C2028",
+        text: "#ECEFF4",
+        rounding: 12.0,
+        glass_opacity: 0.86,
+        bg_style: uphold_core::models::CustomBgStyle::RadialMesh,
+    },
+    CuratedCustomTheme {
+        name: "Rose Pine",
+        primary: "#EBBCBA",
+        accent_2: "#C4A7E7",
+        secondary: "#26233A",
+        surface: "#1F1D2E",
+        background: "#191724",
+        text: "#E0DEF4",
+        rounding: 16.0,
+        glass_opacity: 0.80,
+        bg_style: uphold_core::models::CustomBgStyle::Liquid,
+    },
+    CuratedCustomTheme {
+        name: "Emerald Noir",
+        primary: "#34D399",
+        accent_2: "#2DD4BF",
+        secondary: "#13221D",
+        surface: "#0D1915",
+        background: "#070E0C",
+        text: "#ECFDF5",
+        rounding: 10.0,
+        glass_opacity: 0.90,
+        bg_style: uphold_core::models::CustomBgStyle::Solid,
+    },
+];
+
 impl ThemePalette {
     pub fn from_config(appearance: &AppearanceConfig) -> Self {
         if appearance.theme == ThemeMode::Custom {
             let accent = parse_hex_color(&appearance.custom_primary, Color32::from_rgb(139, 92, 246));
+            let accent_2 = parse_hex_color(&appearance.custom_accent_2, Color32::from_rgb(56, 189, 248));
             let secondary = parse_hex_color(&appearance.custom_secondary, Color32::from_rgb(24, 24, 34));
             let base = parse_hex_color(&appearance.custom_background, Color32::from_rgb(10, 10, 14));
+            let surface_raw = parse_hex_color(&appearance.custom_surface, mix_color(base, secondary, 0.55));
             let text_primary = parse_hex_color(&appearance.custom_text, Color32::from_rgb(244, 244, 246));
 
             let [br, bg, bb, _] = base.to_array();
             let is_light = (0.299 * br as f32 + 0.587 * bg as f32 + 0.114 * bb as f32) > 140.0;
             let [ar, ag, ab, _] = accent.to_array();
-
-            let surface = mix_color(base, secondary, 0.55);
+            let glass = appearance.custom_glass_opacity.clamp(0.45, 1.0);
+            let is_liquid_custom = appearance.custom_bg_style == uphold_core::models::CustomBgStyle::Liquid;
+            let surf_a = if is_liquid_custom {
+                (glass * 215.0).round().clamp(115.0, 245.0) as u8
+            } else {
+                (glass * 255.0).round().clamp(140.0, 255.0) as u8
+            };
+            let surface = Color32::from_rgba_unmultiplied(surface_raw.r(), surface_raw.g(), surface_raw.b(), surf_a);
+            let card = Color32::from_rgba_unmultiplied(secondary.r(), secondary.g(), secondary.b(), surf_a);
             let hover = if is_light {
                 mix_color(secondary, Color32::BLACK, 0.08)
             } else {
-                mix_color(secondary, Color32::WHITE, 0.08)
+                mix_color(secondary, accent_2, 0.12)
             };
-            let border = if is_light { rgba(0, 0, 0, 22) } else { rgba(255, 255, 255, 16) };
-            let border_light = if is_light { rgba(0, 0, 0, 42) } else { rgba(255, 255, 255, 34) };
+            let border = if is_light { rgba(0, 0, 0, 22) } else { rgba(255, 255, 255, if is_liquid_custom { 44 } else { 18 }) };
+            let border_light = if is_light { rgba(0, 0, 0, 42) } else { rgba(accent_2.r(), accent_2.g(), accent_2.b(), 72) };
 
             return Self {
                 bg_base: base,
                 bg_surface: surface,
-                bg_card: secondary,
+                bg_card: card,
                 bg_hover: hover,
                 border,
                 border_light,
                 accent,
-                accent_glow: rgba(ar, ag, ab, 64),
+                accent_glow: rgba(ar, ag, ab, 68),
                 text_primary,
                 text_secondary: mix_color(text_primary, base, 0.35),
                 text_dim: mix_color(text_primary, base, 0.58),
-                player_bg: mix_color(base, secondary, 0.45),
-                corner_radius: 12.0,
-                is_liquid: false,
+                player_bg: Color32::from_rgba_unmultiplied(
+                    mix_color(base, surface_raw, 0.55).r(),
+                    mix_color(base, surface_raw, 0.55).g(),
+                    mix_color(base, surface_raw, 0.55).b(),
+                    surf_a,
+                ),
+                corner_radius: appearance.custom_rounding.clamp(4.0, 24.0),
+                is_liquid: is_liquid_custom,
                 is_apple: false,
             };
         }
@@ -195,8 +273,9 @@ impl ThemePalette {
     }
 }
 
-pub fn apply_style(ctx: &egui::Context, p: &ThemePalette) {
+pub fn apply_style(ctx: &egui::Context, p: &ThemePalette, compact: bool, animations: bool) {
     let mut style = (*ctx.style()).clone();
+    style.animation_time = if animations { 1.0 / 12.0 } else { 0.0 };
     style.text_styles = [
         (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
         (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
@@ -206,9 +285,19 @@ pub fn apply_style(ctx: &egui::Context, p: &ThemePalette) {
     ]
     .into();
 
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(14.0, 7.0);
-    style.spacing.interact_size.y = 30.0;
+    if compact {
+        style.spacing.item_spacing = egui::vec2(6.0, 3.0);
+        style.spacing.button_padding = egui::vec2(10.0, 4.5);
+        style.spacing.interact_size.y = 24.0;
+    } else if p.is_liquid {
+        style.spacing.item_spacing = egui::vec2(12.0, 10.0);
+        style.spacing.button_padding = egui::vec2(16.0, 9.0);
+        style.spacing.interact_size.y = 34.0;
+    } else {
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.button_padding = egui::vec2(14.0, 7.0);
+        style.spacing.interact_size.y = 30.0;
+    }
     style.spacing.scroll = egui::style::ScrollStyle::floating();
 
     let v = &mut style.visuals;

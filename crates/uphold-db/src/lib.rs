@@ -1,10 +1,33 @@
-﻿use chrono::Utc;
+﻿use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike, Utc};
 use log::info;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uphold_core::error::{Result, UpholdError};
 use uphold_core::models::{Album, Artist, Playlist, Track};
+
+#[derive(Debug, Clone, Default)]
+pub struct ListeningStats {
+    pub total_plays: u64,
+    pub total_minutes: f64,
+    pub total_hours: f64,
+    pub unique_tracks: usize,
+    pub unique_artists: usize,
+    pub top_tracks: Vec<Track>,
+    pub top_artists: Vec<(String, u64, f64)>,
+    pub top_albums: Vec<(String, String, u64, f64, Option<String>)>,
+    pub liked_count: usize,
+    pub library_tracks_count: usize,
+    pub playlist_count: usize,
+    pub avg_track_duration_sec: f64,
+    pub top_artist_share_pct: f32,
+    pub avg_plays_per_track: f32,
+    pub peak_hour: Option<u8>,
+    pub active_days: usize,
+    pub current_streak_days: usize,
+    pub most_active_weekday: Option<String>,
+    pub plays_last_7_days: u64,
+}
 
 #[derive(Clone)]
 pub struct Database {
@@ -18,6 +41,9 @@ impl Database {
         }
 
         let conn = Connection::open(path).map_err(|e| UpholdError::Database(e.to_string()))?;
+        let _ = conn.execute_batch(
+            "PRAGMA cache_size = -512; PRAGMA temp_store = FILE; PRAGMA mmap_size = 0;",
+        );
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
         };
@@ -34,6 +60,23 @@ impl Database {
         db.init_schema()?;
         db.seed_defaults_if_empty()?;
         Ok(db)
+    }
+
+    pub fn apply_memory_limit_mb(&self, limit_mb: u32) {
+        let Ok(conn) = self.conn.lock() else {
+            return;
+        };
+        let (cache_kb, mmap_bytes): (i64, i64) = match limit_mb {
+            0 => (-16000, 64 * 1024 * 1024),
+            1..=192 => (-2000, 0),
+            193..=384 => (-4000, 8 * 1024 * 1024),
+            385..=768 => (-8000, 24 * 1024 * 1024),
+            _ => (-16000, 64 * 1024 * 1024),
+        };
+        let _ = conn.execute_batch(&format!(
+            "PRAGMA cache_size = {}; PRAGMA mmap_size = {}; PRAGMA shrink_memory;",
+            cache_kb, mmap_bytes
+        ));
     }
 
     fn init_schema(&self) -> Result<()> {
@@ -100,6 +143,13 @@ impl Database {
                 FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS track_lyrics_prefs (
+                track_id TEXT PRIMARY KEY,
+                lyrics_json TEXT,
+                offset_sec REAL NOT NULL DEFAULT 0.0,
+                updated_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
             CREATE INDEX IF NOT EXISTS idx_tracks_title ON tracks(title);
             CREATE INDEX IF NOT EXISTS idx_tracks_liked ON tracks(liked);
@@ -131,6 +181,7 @@ impl Database {
                 stream_url = coalesce(excluded.stream_url, tracks.stream_url),
                 local_path = coalesce(excluded.local_path, tracks.local_path),
                 is_local = MAX(excluded.is_local, tracks.is_local),
+                play_count = MAX(excluded.play_count, tracks.play_count),
                 source = excluded.source;
             "#,
             params![
@@ -520,6 +571,31 @@ impl Database {
         Ok(())
     }
 
+    pub fn remove_track_from_playlist(&self, playlist_id: &str, track_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2",
+            params![playlist_id, track_id],
+        )
+        .map_err(|e| UpholdError::Database(e.to_string()))?;
+        let mut stmt = conn
+            .prepare("SELECT track_id FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position ASC")
+            .map_err(|e| UpholdError::Database(e.to_string()))?;
+        let remaining: Vec<String> = stmt
+            .query_map(params![playlist_id], |r| r.get(0))
+            .map_err(|e| UpholdError::Database(e.to_string()))?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(stmt);
+        for (idx, tid) in remaining.iter().enumerate() {
+            let _ = conn.execute(
+                "UPDATE playlist_tracks SET position = ?1 WHERE playlist_id = ?2 AND track_id = ?3",
+                params![idx as i64, playlist_id, tid],
+            );
+        }
+        Ok(())
+    }
+
     pub fn replace_playlist_tracks(&self, playlist_id: &str, track_ids: &[String]) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -604,6 +680,7 @@ impl Database {
                 top_tracks: artist_tracks,
                 albums: Vec::new(),
                 is_followed: false,
+                monthly_listeners: None,
             });
         }
 
@@ -638,6 +715,242 @@ impl Database {
         }
 
         Ok((tracks, artists, albums))
+    }
+
+    pub fn get_listening_stats(&self) -> Result<ListeningStats> {
+        let all = self.get_all_tracks()?;
+        let library_tracks_count = all.len();
+        let mut liked_count: usize = 0;
+        let mut total_plays: u64 = 0;
+        let mut total_seconds: f64 = 0.0;
+        let mut unique_tracks: usize = 0;
+        let mut artist_map: std::collections::HashMap<String, (u64, f64)> = std::collections::HashMap::new();
+        let mut album_map: std::collections::HashMap<(String, String), (u64, f64, Option<String>)> =
+            std::collections::HashMap::new();
+        let mut played_tracks: Vec<Track> = Vec::new();
+
+        for t in all {
+            if t.liked {
+                liked_count += 1;
+            }
+            if t.play_count > 0 {
+                let plays = t.play_count as u64;
+                let secs = (t.duration.max(30.0)) * (plays as f64);
+                total_plays += plays;
+                total_seconds += secs;
+                unique_tracks += 1;
+                let artist_name = if t.artist.trim().is_empty() {
+                    "Unknown Artist".to_string()
+                } else {
+                    t.artist.trim().to_string()
+                };
+                let entry = artist_map.entry(artist_name.clone()).or_insert((0, 0.0));
+                entry.0 += plays;
+                entry.1 += secs / 60.0;
+
+                if let Some(alb) = t.album.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let key = (alb.to_string(), artist_name);
+                    let a_entry = album_map.entry(key).or_insert_with(|| (0, 0.0, t.artwork_url.clone()));
+                    a_entry.0 += plays;
+                    a_entry.1 += secs / 60.0;
+                    if a_entry.2.is_none() && t.artwork_url.is_some() {
+                        a_entry.2 = t.artwork_url.clone();
+                    }
+                }
+
+                played_tracks.push(t);
+            }
+        }
+
+        played_tracks.sort_by(|a, b| b.play_count.cmp(&a.play_count).then_with(|| a.title.cmp(&b.title)));
+        played_tracks.truncate(5);
+
+        let unique_artists = artist_map.len();
+        let mut top_artists: Vec<(String, u64, f64)> = artist_map
+            .into_iter()
+            .map(|(name, (plays, mins))| (name, plays, mins))
+            .collect();
+        top_artists.sort_by(|a, b| {
+            b.1.cmp(&a.1)
+                .then_with(|| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        top_artists.truncate(5);
+
+        let mut top_albums: Vec<(String, String, u64, f64, Option<String>)> = album_map
+            .into_iter()
+            .map(|((alb, art), (plays, mins, cover))| (alb, art, plays, mins, cover))
+            .collect();
+        top_albums.sort_by(|a, b| {
+            b.2.cmp(&a.2)
+                .then_with(|| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        top_albums.truncate(5);
+
+        let (playlist_count, peak_hour, active_days, current_streak_days, most_active_weekday, plays_last_7_days) = {
+            let conn = self.conn.lock().unwrap();
+            let pl_count: usize = conn
+                .query_row("SELECT COUNT(*) FROM playlists", [], |row| row.get::<_, i64>(0))
+                .unwrap_or(0)
+                .max(0) as usize;
+
+            let mut hour_counts = [0u64; 24];
+            let mut weekday_counts = [0u64; 7];
+            let mut days_set: std::collections::BTreeSet<NaiveDate> = std::collections::BTreeSet::new();
+            let mut recent_7d: u64 = 0;
+            let now_local = Local::now();
+            let cutoff_7d = now_local.date_naive() - chrono::Duration::days(6);
+
+            if let Ok(mut stmt) = conn.prepare("SELECT played_at FROM listening_history") {
+                if let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0)) {
+                    for ts in rows.flatten() {
+                        if let Ok(dt) = DateTime::parse_from_rfc3339(&ts) {
+                            let local_dt = dt.with_timezone(&Local);
+                            hour_counts[local_dt.hour() as usize] += 1;
+                            weekday_counts[local_dt.weekday().num_days_from_monday() as usize] += 1;
+                            let d = local_dt.date_naive();
+                            days_set.insert(d);
+                            if d >= cutoff_7d {
+                                recent_7d += 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let peak_hour = hour_counts
+                .iter()
+                .enumerate()
+                .filter(|(_, &c)| c > 0)
+                .max_by_key(|(_, &c)| c)
+                .map(|(h, _)| h as u8);
+
+            let weekday_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+            let most_active_weekday = weekday_counts
+                .iter()
+                .enumerate()
+                .filter(|(_, &c)| c > 0)
+                .max_by_key(|(_, &c)| c)
+                .map(|(w, _)| weekday_names[w].to_string());
+
+            let active_days = days_set.len();
+            let mut streak = 0usize;
+            if !days_set.is_empty() {
+                let today = now_local.date_naive();
+                let mut cursor = if days_set.contains(&today) {
+                    today
+                } else if days_set.contains(&(today - chrono::Duration::days(1))) {
+                    today - chrono::Duration::days(1)
+                } else {
+                    *days_set.iter().next_back().unwrap()
+                };
+                if cursor >= today - chrono::Duration::days(1) {
+                    while days_set.contains(&cursor) {
+                        streak += 1;
+                        cursor -= chrono::Duration::days(1);
+                    }
+                }
+            }
+
+            (pl_count, peak_hour, active_days, streak, most_active_weekday, recent_7d)
+        };
+
+        let avg_track_duration_sec = if total_plays > 0 {
+            total_seconds / total_plays as f64
+        } else {
+            0.0
+        };
+        let top_artist_share_pct = if total_plays > 0 {
+            top_artists
+                .first()
+                .map(|a| (a.1 as f32 / total_plays as f32) * 100.0)
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let avg_plays_per_track = if unique_tracks > 0 {
+            total_plays as f32 / unique_tracks as f32
+        } else {
+            0.0
+        };
+
+        Ok(ListeningStats {
+            total_plays,
+            total_minutes: total_seconds / 60.0,
+            total_hours: total_seconds / 3600.0,
+            unique_tracks,
+            unique_artists,
+            top_tracks: played_tracks,
+            top_artists,
+            top_albums,
+            liked_count,
+            library_tracks_count,
+            playlist_count,
+            avg_track_duration_sec,
+            top_artist_share_pct,
+            avg_plays_per_track,
+            peak_hour,
+            active_days,
+            current_streak_days,
+            most_active_weekday,
+            plays_last_7_days,
+        })
+    }
+
+    pub fn save_track_lyrics(&self, track_id: &str, lyrics: &uphold_core::models::LyricsData) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let now = Utc::now().to_rfc3339();
+        let json = serde_json::to_string(lyrics)
+            .map_err(|e| UpholdError::Serialization(e.to_string()))?;
+        conn.execute(
+            r#"
+            INSERT INTO track_lyrics_prefs (track_id, lyrics_json, offset_sec, updated_at)
+            VALUES (?1, ?2, 0.0, ?3)
+            ON CONFLICT(track_id) DO UPDATE SET
+                lyrics_json = excluded.lyrics_json,
+                updated_at = excluded.updated_at
+            "#,
+            params![track_id, json, now],
+        )
+        .map_err(|e| UpholdError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn save_track_lyric_offset(&self, track_id: &str, offset_sec: f64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            r#"
+            INSERT INTO track_lyrics_prefs (track_id, lyrics_json, offset_sec, updated_at)
+            VALUES (?1, NULL, ?2, ?3)
+            ON CONFLICT(track_id) DO UPDATE SET
+                offset_sec = excluded.offset_sec,
+                updated_at = excluded.updated_at
+            "#,
+            params![track_id, offset_sec, now],
+        )
+        .map_err(|e| UpholdError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn get_track_lyrics_prefs(
+        &self,
+        track_id: &str,
+    ) -> Result<Option<(Option<uphold_core::models::LyricsData>, f64)>> {
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT lyrics_json, offset_sec FROM track_lyrics_prefs WHERE track_id = ?1",
+                params![track_id],
+                |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, f64>(1)?)),
+            )
+            .optional()
+            .map_err(|e| UpholdError::Database(e.to_string()))?;
+        Ok(row.map(|(json_opt, offset)| {
+            let parsed = json_opt.and_then(|j| serde_json::from_str(&j).ok());
+            (parsed, offset)
+        }))
     }
 
     fn seed_defaults_if_empty(&self) -> Result<()> {

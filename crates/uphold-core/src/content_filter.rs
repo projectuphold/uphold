@@ -120,6 +120,7 @@ pub fn censor_lyric_line(line: &LyricLine) -> LyricLine {
                 text: censor_text(&w.text),
             })
             .collect(),
+        romaji: line.romaji.as_ref().map(|r| censor_text(r)),
     }
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "uphold-app"
-version = "1.0.5"
+version = "1.0.6"
 edition = "2021"
 
 [lib]
@@ -22,15 +22,9 @@ path = "src/bin/uphold-uninstall.rs"
 
 [dependencies]
 uphold-core = { path = "../crates/uphold-core" }
-uphold-audio = { path = "../crates/uphold-audio" }
 uphold-db = { path = "../crates/uphold-db" }
-uphold-transfer = { path = "../crates/uphold-transfer" }
-uphold-ytdlp = { path = "../crates/uphold-ytdlp" }
-uphold-metadata = { path = "../crates/uphold-metadata" }
 uphold-ui = { path = "../crates/uphold-ui" }
 eframe = { workspace = true }
-rodio = { workspace = true }
-log = { workspace = true }
 image = { workspace = true }
 ureq = { workspace = true }
 

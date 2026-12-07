@@ -129,8 +129,8 @@ jobs:
             <key>CFBundleName</key><string>UPHOLD</string>
             <key>CFBundleDisplayName</key><string>UPHOLD</string>
             <key>CFBundleIdentifier</key><string>com.uphold.music</string>
-            <key>CFBundleVersion</key><string>1.0.5</string>
-            <key>CFBundleShortVersionString</key><string>1.0.5</string>
+            <key>CFBundleVersion</key><string>1.0.6</string>
+            <key>CFBundleShortVersionString</key><string>1.0.6</string>
             <key>CFBundleExecutable</key><string>uphold</string>
             <key>CFBundleIconFile</key><string>uphold</string>
             <key>CFBundlePackageType</key><string>APPL</string>

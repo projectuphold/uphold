@@ -1,5 +1,6 @@
 pub mod album;
 pub mod artist;
+pub mod credits;
 pub mod explore;
 pub mod fullscreen;
 pub mod home;
@@ -8,4 +9,5 @@ pub mod playlists;
 pub mod search;
 pub mod settings;
 pub mod setup_modal;
+pub mod stats;
 pub mod transfer;

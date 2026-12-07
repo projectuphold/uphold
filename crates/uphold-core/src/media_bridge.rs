@@ -21,7 +21,9 @@ pub struct AndroidMediaSnapshot {
     pub title: String,
     pub artist: String,
     pub album: String,
+    pub prev_lyric: String,
     pub active_lyric: String,
+    pub next_lyric: String,
     pub cover_path: String,
     pub playing: bool,
     pub buffering: bool,
@@ -145,7 +147,9 @@ pub fn notify_media_metadata(title: &str, artist: &str, playing: bool) {
     if let Ok(mut snap_slot) = LAST_SNAPSHOT.lock() {
         if let Some((ref mut prev, pos)) = *snap_slot {
             if prev.title != title {
+                prev.prev_lyric.clear();
                 prev.active_lyric.clear();
+                prev.next_lyric.clear();
                 prev.cover_path.clear();
                 prev.album.clear();
             }

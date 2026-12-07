@@ -26,6 +26,7 @@ pub fn render_search_view(
     results_artists: &[Artist],
     results_albums: &[Album],
     playlists: &[Playlist],
+    trending_queries: &[String],
     search_loading: bool,
     current_track_id: Option<&str>,
     is_playing: bool,
@@ -75,18 +76,23 @@ pub fn render_search_view(
             );
 
             let edit_w = (bar_w - 156.0).max(110.0);
-            let edit_rect = Rect::from_min_max(pos2(rect.min.x + 42.0, rect.min.y + 8.0), pos2(rect.min.x + 42.0 + edit_w, rect.max.y - 6.0));
+            let font = FontId::proportional(14.0);
+            let row_h = ui.fonts(|f| f.row_height(&font));
+            let edit_rect = Rect::from_min_max(
+                pos2(rect.min.x + 42.0, rect.center().y - row_h * 0.5),
+                pos2(rect.min.x + 42.0 + edit_w, rect.center().y + row_h * 0.5),
+            );
             let hint = if compact {
-                "Search songs, artists..."
+                crate::i18n::t("Search songs, artists...")
             } else {
-                "Search songs, artists, albums, or paste a link..."
+                crate::i18n::t("Search songs, artists, albums, or paste a link...")
             };
             let resp = ui.put(
                 edit_rect,
                 egui::TextEdit::singleline(query)
                     .hint_text(egui::RichText::new(hint).color(palette.text_dim))
                     .text_color(palette.text_primary)
-                    .font(FontId::proportional(14.0))
+                    .font(font)
                     .frame(false),
             );
             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -113,62 +119,63 @@ pub fn render_search_view(
             let btn_bg = if btn.hovered() { widgets::mix(palette.accent, Color32::WHITE, 0.12) } else { palette.accent };
             let btn_tc = if palette.is_liquid { Color32::from_rgb(8, 14, 28) } else { Color32::WHITE };
             ui.painter().rect_filled(dbtn, if palette.is_liquid { 14.0 * b_fb } else { 8.0 * b_fb }, btn_bg);
-            ui.painter().text(dbtn.center(), Align2::CENTER_CENTER, "Search", FontId::new(13.5 * b_fb, widgets::semibold()), btn_tc);
+            ui.painter().text(dbtn.center(), Align2::CENTER_CENTER, crate::i18n::t("Search"), FontId::new(13.5 * b_fb, widgets::semibold()), btn_tc);
             if btn.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 *on_search = true;
             }
         });
 
-        ui.add_space(14.0);
+        if !trending_queries.is_empty() {
+            ui.add_space(14.0);
 
-        ui.horizontal(|ui| {
-            ui.add_space(pad);
-            ui.allocate_ui(vec2(w, 0.0), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                    ui.label(egui::RichText::new("Trending:").family(widgets::semibold()).size(12.0).color(palette.text_dim));
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                ui.allocate_ui(vec2(w, 0.0), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                        ui.label(egui::RichText::new(crate::i18n::t("Trending:")).family(widgets::semibold()).size(12.0).color(palette.text_dim));
 
-                    let suggestions = ["The Neighbourhood", "Tame Impala", "Daft Punk", "Billie Eilish", "M83"];
-                    for s in suggestions {
-                        if palette.is_liquid {
-                            let text_w = ui.fonts(|f| f.layout_no_wrap(s.to_string(), FontId::proportional(12.0), palette.text_primary).size().x);
-                            let w_pill = text_w + 28.0;
-                            let (pr, pill) = ui.allocate_exact_size(vec2(w_pill, 28.0), Sense::click());
-                            widgets::button_feedback(ui, &pill, pr.center(), 24.0, palette.accent);
-                            let sq = crate::liquid_glass::spring_squash(ui, pill.id.with("lg_sq"), pill.is_pointer_button_down_on(), pill.hovered());
-                            let draw_pr = crate::liquid_glass::squash_rect(pr, sq);
-                            crate::liquid_glass::paint_liquid_group(
-                                ui.painter(),
-                                draw_pr,
-                                &[crate::liquid_glass::GlassPrim::rounded(draw_pr, 14.0)],
-                                0.0,
-                                pill.hovered(),
-                                sq.max(0.0),
-                            );
-                            ui.painter().text(draw_pr.center(), Align2::CENTER_CENTER, s, FontId::proportional(12.0), palette.text_primary);
-                            if pill.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                *query = s.to_string();
-                                *on_search = true;
-                            }
-                        } else {
-                            let text = egui::RichText::new(s).size(12.0).color(palette.text_secondary);
-                            let pill = ui.add(
-                                egui::Button::new(text)
-                                    .fill(Color32::from_white_alpha(8))
-                                    .stroke(Stroke::new(1.0_f32, palette.border))
-                                    .rounding(13.0)
-                                    .min_size(vec2(0.0, 26.0)),
-                            );
-                            widgets::button_feedback(ui, &pill, pill.rect.center(), 24.0, palette.accent);
-                            if pill.clicked() {
-                                *query = s.to_string();
-                                *on_search = true;
+                        for s in trending_queries {
+                            if palette.is_liquid {
+                                let text_w = ui.fonts(|f| f.layout_no_wrap(s.clone(), FontId::proportional(12.0), palette.text_primary).size().x);
+                                let w_pill = text_w + 28.0;
+                                let (pr, pill) = ui.allocate_exact_size(vec2(w_pill, 28.0), Sense::click());
+                                widgets::button_feedback(ui, &pill, pr.center(), 24.0, palette.accent);
+                                let sq = crate::liquid_glass::spring_squash(ui, pill.id.with("lg_sq"), pill.is_pointer_button_down_on(), pill.hovered());
+                                let draw_pr = crate::liquid_glass::squash_rect(pr, sq);
+                                crate::liquid_glass::paint_liquid_group(
+                                    ui.painter(),
+                                    draw_pr,
+                                    &[crate::liquid_glass::GlassPrim::rounded(draw_pr, 14.0)],
+                                    0.0,
+                                    pill.hovered(),
+                                    sq.max(0.0),
+                                );
+                                ui.painter().text(draw_pr.center(), Align2::CENTER_CENTER, s, FontId::proportional(12.0), palette.text_primary);
+                                if pill.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    *query = s.clone();
+                                    *on_search = true;
+                                }
+                            } else {
+                                let text = egui::RichText::new(s).size(12.0).color(palette.text_secondary);
+                                let pill = ui.add(
+                                    egui::Button::new(text)
+                                        .fill(Color32::from_white_alpha(8))
+                                        .stroke(Stroke::new(1.0_f32, palette.border))
+                                        .rounding(13.0)
+                                        .min_size(vec2(0.0, 26.0)),
+                                );
+                                widgets::button_feedback(ui, &pill, pill.rect.center(), 24.0, palette.accent);
+                                if pill.clicked() {
+                                    *query = s.clone();
+                                    *on_search = true;
+                                }
                             }
                         }
-                    }
+                    });
                 });
             });
-        });
+        }
 
         ui.add_space(14.0);
 
@@ -177,11 +184,11 @@ pub fn render_search_view(
             ui.allocate_ui(vec2(w, 0.0), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                    tab_button(ui, "All", SearchTab::All, active_tab, palette);
-                    tab_button(ui, "Songs", SearchTab::Songs, active_tab, palette);
-                    tab_button(ui, "Artists", SearchTab::Artists, active_tab, palette);
-                    tab_button(ui, "Albums", SearchTab::Albums, active_tab, palette);
-                    tab_button(ui, "Playlists", SearchTab::Playlists, active_tab, palette);
+                    tab_button(ui, crate::i18n::t("All"), SearchTab::All, active_tab, palette);
+                    tab_button(ui, crate::i18n::t("Songs"), SearchTab::Songs, active_tab, palette);
+                    tab_button(ui, crate::i18n::t("Artists"), SearchTab::Artists, active_tab, palette);
+                    tab_button(ui, crate::i18n::t("Albums"), SearchTab::Albums, active_tab, palette);
+                    tab_button(ui, crate::i18n::t("Playlists"), SearchTab::Playlists, active_tab, palette);
                     if search_loading {
                         ui.add_space(10.0);
                         let (vr, _) = ui.allocate_exact_size(egui::vec2(62.0, 26.0), Sense::hover());
@@ -242,7 +249,7 @@ pub fn render_search_view(
         if (*active_tab == SearchTab::All || *active_tab == SearchTab::Albums) && !results_albums.is_empty() {
             ui.horizontal(|ui| {
                 ui.add_space(pad);
-                ui.label(egui::RichText::new("Albums & Releases").family(widgets::bold()).size(20.0).color(palette.text_primary));
+                ui.label(egui::RichText::new(crate::i18n::t("Albums & Releases")).family(widgets::bold()).size(20.0).color(palette.text_primary));
             });
             ui.add_space(14.0);
 
@@ -288,7 +295,7 @@ pub fn render_search_view(
                 ui.add_space(PAD);
                 let (rect, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
                 let painter = ui.painter();
-                painter.text(pos2(rect.min.x, rect.center().y), Align2::LEFT_CENTER, "Songs", FontId::new(20.0, widgets::bold()), palette.text_primary);
+                painter.text(pos2(rect.min.x, rect.center().y), Align2::LEFT_CENTER, crate::i18n::t("Songs"), FontId::new(20.0, widgets::bold()), palette.text_primary);
                 painter.text(
                     pos2(rect.min.x + 76.0, rect.center().y + 1.0),
                     Align2::LEFT_CENTER,
@@ -305,7 +312,7 @@ pub fn render_search_view(
                     let bg = if play_all.hovered() { widgets::mix(palette.accent, Color32::WHITE, 0.12) } else { palette.accent };
                     ui.painter().rect_filled(dpa, 16.0 * pa_fb, bg);
                     widgets::paint_icon(ui.painter(), Rect::from_center_size(pos2(dpa.min.x + 24.0 * pa_fb, dpa.center().y), vec2(11.0, 11.0) * pa_fb), Icon::Play, Color32::WHITE);
-                    ui.painter().text(pos2(dpa.min.x + 38.0 * pa_fb, dpa.center().y), Align2::LEFT_CENTER, "Play All", FontId::new(12.5 * pa_fb, widgets::semibold()), Color32::WHITE);
+                    ui.painter().text(pos2(dpa.min.x + 38.0 * pa_fb, dpa.center().y), Align2::LEFT_CENTER, crate::i18n::t("Play All"), FontId::new(12.5 * pa_fb, widgets::semibold()), Color32::WHITE);
                     if play_all.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         *on_play_track = results_tracks.first().cloned();
                     }
@@ -349,9 +356,9 @@ pub fn render_search_view(
                     ui.add_space(pad);
                     ui.allocate_ui(vec2(w, 80.0), |ui| {
                         ui.vertical_centered(|ui| {
-                            ui.label(egui::RichText::new("No matching songs found").family(widgets::semibold()).size(16.0).color(palette.text_primary));
+                            ui.label(egui::RichText::new(crate::i18n::t("No matching songs found")).family(widgets::semibold()).size(16.0).color(palette.text_primary));
                             ui.add_space(4.0);
-                            ui.add(egui::Label::new(egui::RichText::new("Try searching for an artist, track title, or album.").size(13.0).color(palette.text_secondary)).wrap());
+                            ui.add(egui::Label::new(egui::RichText::new(crate::i18n::t("Try searching for an artist, track title, or album.")).size(13.0).color(palette.text_secondary)).wrap());
                         });
                     });
                 });

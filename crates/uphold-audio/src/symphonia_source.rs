@@ -7,7 +7,7 @@ use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
@@ -26,10 +26,15 @@ pub struct SymphoniaSource {
 impl SymphoniaSource {
     pub fn open(path: &Path) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| format!("Could not open {:?}: {}", path, e))?;
-        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        let ext = path.extension().and_then(|e| e.to_str());
+        Self::open_stream(Box::new(file), ext)
+    }
+
+    pub fn open_stream(source: Box<dyn MediaSource>, ext_hint: Option<&str>) -> Result<Self, String> {
+        let mss = MediaSourceStream::new(source, Default::default());
 
         let mut hint = Hint::new();
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        if let Some(ext) = ext_hint {
             hint.with_extension(ext);
         }
 
@@ -43,7 +48,7 @@ impl SymphoniaSource {
                 },
                 &MetadataOptions::default(),
             )
-            .map_err(|e| format!("Could not probe {:?}: {}", path, e))?;
+            .map_err(|e| format!("Could not probe audio stream: {}", e))?;
 
         let format = probed.format;
         let track = format

@@ -2,22 +2,27 @@ use crate::covers::CoverManager;
 use crate::theme::ThemePalette;
 use crate::views::library::render_library_view;
 use crate::widgets::{self, Icon, TrackAction};
-use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Ui, Vec2};
+use egui::{self, Color32, FontId, Pos2, Rect, Sense, Ui, Vec2};
 use uphold_core::models::{Playlist, Track};
 
 pub enum PlaylistViewAction {
     None,
     Open(String),
+    NewPlaylistModal,
     ImportPlaylist,
     Back,
     Create(String),
     Rename(String, String),
+    ChangeCover(String),
     TogglePin(String),
     ToggleFavorite(String),
     Delete(String),
     PlayPlaylist(String),
     Preload(String),
     Export(String),
+    Duplicate(String),
+    RemoveDuplicates(String),
+    Clear(String),
 }
 
 pub fn render_playlists_view(
@@ -37,8 +42,6 @@ pub fn render_playlists_view(
     let is_mobile = ui.available_width() < 640.0;
     let pad_x = if is_mobile { 16.0 } else { 40.0 };
 
-    let create_open_id = egui::Id::new("playlists_create_open");
-    let create_name_id = egui::Id::new("playlists_create_name");
     let menu_pl_id_key = egui::Id::new("playlists_menu_target_id");
     let rename_target_key = egui::Id::new("playlists_rename_target_id");
     let rename_draft_key = egui::Id::new("playlists_rename_draft");
@@ -46,8 +49,6 @@ pub fn render_playlists_view(
     let press_start_key = egui::Id::new("playlists_press_start");
     let press_fired_key = egui::Id::new("playlists_press_fired");
 
-    let mut create_open = ui.ctx().data_mut(|d| d.get_temp::<bool>(create_open_id).unwrap_or(false));
-    let mut draft_name = ui.ctx().data_mut(|d| d.get_temp::<String>(create_name_id).unwrap_or_default());
     let mut menu_pl_id = ui.ctx().data_mut(|d| d.get_temp::<Option<String>>(menu_pl_id_key).flatten());
     let mut rename_target = ui.ctx().data_mut(|d| d.get_temp::<Option<String>>(rename_target_key).flatten());
     let mut rename_draft = ui.ctx().data_mut(|d| d.get_temp::<String>(rename_draft_key).unwrap_or_default());
@@ -161,7 +162,7 @@ pub fn render_playlists_view(
                 ui.add_space(pad_x);
                 ui.vertical(|ui| {
                     ui.label(
-                        egui::RichText::new("My playlists")
+                        egui::RichText::new(crate::i18n::t("My playlists"))
                             .family(widgets::bold())
                             .size(if is_mobile { 26.0 } else { 32.0 })
                             .color(palette.text_primary),
@@ -201,43 +202,10 @@ pub fn render_playlists_view(
                     )
                     .clicked()
                     {
-                        create_open = !create_open;
+                        action = PlaylistViewAction::NewPlaylistModal;
                     }
                 });
             });
-
-            if create_open {
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(pad_x);
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut draft_name)
-                            .hint_text("Playlist name...")
-                            .desired_width(if is_mobile { 185.0 } else { 260.0 }),
-                    );
-                    let enter_submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (widgets::pill_button(
-                        ui,
-                        ui.id().with("pl_create_btn"),
-                        "Create",
-                        Vec2::new(76.0, 32.0),
-                        10.0,
-                        palette.accent,
-                        Color32::WHITE,
-                        Color32::WHITE,
-                        true,
-                        true,
-                    )
-                    .clicked()
-                        || enter_submit)
-                        && !draft_name.trim().is_empty()
-                    {
-                        action = PlaylistViewAction::Create(draft_name.trim().to_string());
-                        draft_name.clear();
-                        create_open = false;
-                    }
-                });
-            }
 
             ui.add_space(18.0);
 
@@ -506,8 +474,6 @@ pub fn render_playlists_view(
     );
 
     ui.ctx().data_mut(|d| {
-        d.insert_temp(create_open_id, create_open);
-        d.insert_temp(create_name_id, draft_name);
         d.insert_temp(menu_pl_id_key, menu_pl_id);
         d.insert_temp(rename_target_key, rename_target);
         d.insert_temp(rename_draft_key, rename_draft);
@@ -701,6 +667,21 @@ fn render_playlist_modals(
                                     close = true;
                                 }
                                 ui.add_space(6.0);
+                                if !cfg!(target_os = "android") {
+                                    if action_row(
+                                        ui,
+                                        palette,
+                                        Icon::Disc,
+                                        "Change Cover Image",
+                                        Some("Pick a custom PNG, JPG, or WebP cover"),
+                                        palette.text_primary,
+                                        false,
+                                    ) {
+                                        *action = PlaylistViewAction::ChangeCover(pl.id.clone());
+                                        close = true;
+                                    }
+                                    ui.add_space(6.0);
+                                }
                                 if action_row(
                                     ui,
                                     palette,
@@ -713,6 +694,47 @@ fn render_playlist_modals(
                                     *rename_target = Some(pl.id.clone());
                                     *rename_draft = pl.title.clone();
                                     close = true;
+                                }
+                                ui.add_space(6.0);
+                                if action_row(
+                                    ui,
+                                    palette,
+                                    Icon::Plus,
+                                    "Duplicate Playlist",
+                                    Some("Create a copy with all tracks"),
+                                    palette.text_primary,
+                                    false,
+                                ) {
+                                    *action = PlaylistViewAction::Duplicate(pl.id.clone());
+                                    close = true;
+                                }
+                                if !pl.tracks.is_empty() {
+                                    ui.add_space(6.0);
+                                    if action_row(
+                                        ui,
+                                        palette,
+                                        Icon::Sparkles,
+                                        "Remove Duplicate Songs",
+                                        Some("Keep first copy of each song"),
+                                        palette.text_primary,
+                                        false,
+                                    ) {
+                                        *action = PlaylistViewAction::RemoveDuplicates(pl.id.clone());
+                                        close = true;
+                                    }
+                                    ui.add_space(6.0);
+                                    if action_row(
+                                        ui,
+                                        palette,
+                                        Icon::Close,
+                                        "Clear All Songs",
+                                        Some("Remove every track from this playlist"),
+                                        Color32::from_rgb(245, 158, 11),
+                                        false,
+                                    ) {
+                                        *action = PlaylistViewAction::Clear(pl.id.clone());
+                                        close = true;
+                                    }
                                 }
                                 ui.add_space(6.0);
                                 if action_row(

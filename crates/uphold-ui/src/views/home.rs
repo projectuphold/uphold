@@ -1,20 +1,13 @@
 use chrono::Timelike;
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Response, Sense, Ui};
-use uphold_core::models::{Album, Track};
+use uphold_core::models::Track;
 use crate::covers::CoverManager;
 use crate::theme::ThemePalette;
 use crate::widgets::{self, Icon};
 
 const PAD: f32 = 40.0;
 
-struct Pick<'a> {
-    badge: &'a str,
-    title: &'a str,
-    subtitle: &'a str,
-    cover: &'a str,
-    matcher: &'a str,
-}
-
+#[allow(clippy::too_many_arguments)]
 pub fn render_home_view(
     ui: &mut Ui,
     palette: &ThemePalette,
@@ -22,25 +15,37 @@ pub fn render_home_view(
     liked_count: usize,
     recently_played: &[Track],
     featured_tracks: &[Track],
+    top_picks: &[Track],
     covers: &CoverManager,
     on_play_track: &mut Option<Track>,
-    on_open_album: &mut Option<Album>,
+    on_play_queue: &mut Option<Vec<Track>>,
     on_toggle_fullscreen: &mut bool,
+    on_open_encore: &mut bool,
 ) {
     let hero_track = recently_played.first().or(featured_tracks.first()).cloned();
     let tint = hero_track
         .as_ref()
         .map(|t| covers.color_for_track(t))
         .unwrap_or(palette.accent);
+    let hero_pal = hero_track
+        .as_ref()
+        .map(|t| covers.palette_for_track(t))
+        .unwrap_or([tint, palette.accent, tint, palette.accent]);
 
     let time = ui.input(|i| i.time);
-    let pulse = (time * 1.3).sin() as f32 * 0.12 + 0.88;
+    let pulse = (time * 1.15).sin() as f32 * 0.10 + 0.90;
     let full = ui.max_rect();
     widgets::radial_glow(
         ui.painter(),
-        pos2(full.min.x + full.width() * 0.25, full.min.y - 40.0),
-        full.width().max(600.0) * 0.6 * pulse,
-        widgets::with_alpha(tint, (46.0 * pulse) as u8),
+        pos2(full.min.x + full.width() * 0.22, full.min.y - 30.0),
+        full.width().max(640.0) * 0.62 * pulse,
+        widgets::with_alpha(hero_pal[0], (58.0 * pulse) as u8),
+    );
+    widgets::radial_glow(
+        ui.painter(),
+        pos2(full.max.x - full.width() * 0.18, full.min.y + 90.0),
+        full.width().max(520.0) * 0.44 * pulse,
+        widgets::with_alpha(hero_pal[1], (36.0 * pulse) as u8),
     );
 
     egui::ScrollArea::vertical()
@@ -52,10 +57,38 @@ pub fn render_home_view(
 
             let hour = chrono::Local::now().hour();
             let greeting = match hour {
-                5..=11 => "Good morning",
-                12..=17 => "Good afternoon",
-                _ => "Good evening",
+                5..=11 => crate::i18n::t("Good morning"),
+                12..=17 => crate::i18n::t("Good afternoon"),
+                _ => crate::i18n::t("Good evening"),
             };
+            let render_encore_pill = |ui: &mut Ui, on_open_encore: &mut bool| {
+                let (rect, resp) = ui.allocate_exact_size(vec2(104.0, 32.0), Sense::click());
+                let fb = widgets::button_feedback(ui, &resp, rect.center(), 28.0, Color32::WHITE);
+                let dr = Rect::from_center_size(rect.center(), rect.size() * fb);
+                let fill = if resp.hovered() {
+                    widgets::mix(palette.accent, Color32::WHITE, 0.12)
+                } else {
+                    widgets::with_alpha(palette.accent, 225)
+                };
+                ui.painter().rect_filled(dr, dr.height() * 0.5, fill);
+                widgets::paint_icon(
+                    ui.painter(),
+                    Rect::from_center_size(pos2(dr.min.x + 22.0 * fb, dr.center().y), vec2(13.0, 13.0) * fb),
+                    Icon::Stats,
+                    Color32::WHITE,
+                );
+                ui.painter().text(
+                    pos2(dr.min.x + 36.0 * fb, dr.center().y),
+                    Align2::LEFT_CENTER,
+                    "Encore",
+                    FontId::new(13.0 * fb, widgets::semibold()),
+                    Color32::WHITE,
+                );
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    *on_open_encore = true;
+                }
+            };
+
             ui.horizontal(|ui| {
                 ui.add_space(pad);
                 ui.vertical(|ui| {
@@ -67,11 +100,21 @@ pub fn render_home_view(
                     );
                     ui.add_space(2.0);
                     ui.label(
-                        egui::RichText::new("Here's what's been on repeat lately.")
+                        egui::RichText::new(crate::i18n::t("Here's what's been on repeat lately."))
                             .size(13.5)
                             .color(palette.text_secondary),
                     );
+                    if pad < 24.0 {
+                        ui.add_space(10.0);
+                        render_encore_pill(ui, on_open_encore);
+                    }
                 });
+                if pad >= 24.0 {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(pad);
+                        render_encore_pill(ui, on_open_encore);
+                    });
+                }
             });
 
             ui.add_space(if pad < 24.0 { 18.0 } else { 24.0 });
@@ -81,76 +124,81 @@ pub fn render_home_view(
                 ui.add_space(if pad < 24.0 { 24.0 } else { 36.0 });
             }
 
-            section_header(ui, palette, pad, "Top picks for you");
-            let picks = [
-                Pick { badge: "Made for you", title: "Your Essentials", subtitle: "The Neighbourhood, Tame Impala, Daft Punk", cover: "your_essentials", matcher: "" },
-                Pick { badge: "New release", title: "Dracula", subtitle: "Tame Impala", cover: "dracula", matcher: "dracula" },
-                Pick { badge: "We recommend", title: "ALT CTRL 2026", subtitle: "The best of alternative", cover: "alt_ctrl", matcher: "neighbourhood" },
-                Pick { badge: "Featured album", title: "Random Access Memories", subtitle: "Daft Punk", cover: "random_access_memories", matcher: "daft punk" },
-                Pick { badge: "Mix", title: "Night Drive", subtitle: "M83, Kavinsky and more", cover: "night_drive", matcher: "m83" },
-                Pick { badge: "Album", title: "Currents", subtitle: "Tame Impala", cover: "currents", matcher: "let it happen" },
-            ];
             let card_gap = if pad < 24.0 { 14.0 } else { 20.0 };
-            let (cols, card_w) = grid_dims(content_w, if pad < 24.0 { 140.0 } else { 170.0 }, 230.0, card_gap);
-            let essentials_collage = covers.collage_for_tracks(featured_tracks);
-            ui.horizontal(|ui| {
-                ui.add_space(pad);
-                for (i, pick) in picks.iter().take(cols).enumerate() {
-                    if i > 0 {
-                        ui.add_space(card_gap);
-                    }
-                    let m = pick.matcher;
-                    let matched_tex = if !m.is_empty() {
-                        featured_tracks
-                            .iter()
-                            .find(|t| t.title.to_lowercase().contains(m) || t.artist.to_lowercase().contains(m))
-                            .and_then(|t| covers.get_for_track(t))
-                    } else {
-                        None
-                    };
-                    let tex = matched_tex.or_else(|| covers.get(pick.cover));
-                    let collage = if pick.cover == "your_essentials" && !essentials_collage.is_empty() {
-                        essentials_collage.as_slice()
-                    } else {
-                        &[]
-                    };
-                    let resp = cover_card_with_collage(ui, palette, card_w, tex, collage, Some(pick.badge), pick.title, pick.subtitle);
-                    if resp.clicked() {
-                        let matching: Vec<Track> = if m.is_empty() {
-                            featured_tracks.to_vec()
-                        } else {
-                            featured_tracks
-                                .iter()
-                                .filter(|t| {
-                                    t.title.to_lowercase().contains(m)
-                                        || t.artist.to_lowercase().contains(m)
-                                        || t.album.as_deref().unwrap_or("").to_lowercase().contains(m)
-                                })
-                                .cloned()
-                                .collect()
-                        };
-                        let art_url = matching.first().and_then(|t| t.artwork_url.clone());
-                        *on_open_album = Some(Album {
-                            id: format!("pick_{}", pick.cover),
-                            title: pick.title.to_string(),
-                            artist: pick.subtitle.to_string(),
-                            year: None,
-                            artwork_url: art_url,
-                            track_count: matching.len(),
-                            tracks: matching,
+            if !top_picks.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.label(
+                        egui::RichText::new(crate::i18n::t("Top picks for you"))
+                            .family(widgets::bold())
+                            .size(20.0)
+                            .color(palette.text_primary),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new(format!("{} · {}", format!("{} {}", top_picks.len(), crate::i18n::t("songs")), crate::i18n::t("Based on your history")))
+                            .size(12.5)
+                            .color(palette.text_secondary),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(pad);
+                        let play_all = widgets::pill_button(
+                            ui,
+                            ui.id().with("home_top_picks_play_all"),
+                            crate::i18n::t("Play All"),
+                            vec2(86.0, 28.0),
+                            14.0,
+                            palette.accent,
+                            Color32::WHITE,
+                            Color32::WHITE,
+                            true,
+                            true,
+                        );
+                        if play_all.clicked() {
+                            *on_play_queue = Some(top_picks.to_vec());
+                        }
+                    });
+                });
+                ui.add_space(12.0);
+                let pick_w = if pad < 24.0 { 142.0 } else { 158.0 };
+                egui::ScrollArea::horizontal()
+                    .id_salt("home_top_picks_25")
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(pad);
+                            for (i, tr) in top_picks.iter().enumerate() {
+                                if i > 0 {
+                                    ui.add_space(card_gap);
+                                }
+                                let badge_label = format!("#{:02}", i + 1);
+                                let resp = cover_card(
+                                    ui,
+                                    palette,
+                                    pick_w,
+                                    covers.get_for_track(tr),
+                                    Some(&badge_label),
+                                    &tr.title,
+                                    &tr.artist,
+                                );
+                                if resp.clicked() {
+                                    let mut q = Vec::with_capacity(top_picks.len() - i);
+                                    q.extend(top_picks[i..].iter().cloned());
+                                    *on_play_queue = Some(q);
+                                }
+                            }
+                            ui.add_space(pad);
                         });
-                    }
-                }
-            });
+                    });
 
-            ui.add_space(if pad < 24.0 { 26.0 } else { 36.0 });
-            section_header(ui, palette, pad, "Quick picks");
+                ui.add_space(if pad < 24.0 { 26.0 } else { 36.0 });
+            }
+            section_header(ui, palette, pad, crate::i18n::t("Quick picks"));
             let qcols = if content_w > 980.0 { 3 } else if content_w < 460.0 { 1 } else { 2 };
             let gap = if pad < 24.0 { 10.0 } else { 14.0 };
             let pill_w = (content_w - gap * (qcols as f32 - 1.0)) / qcols as f32;
-            let liked_label = format!("{} songs", liked_count);
+            let liked_label = format!("{} {}", liked_count, crate::i18n::t("songs"));
             let mut items: Vec<(String, String, Option<Track>, bool)> = vec![(
-                "Liked Songs".to_owned(),
+                crate::i18n::t("Liked Songs").to_owned(),
                 liked_label,
                 featured_tracks.iter().find(|t| t.liked).cloned().or(featured_tracks.first().cloned()),
                 true,
@@ -179,7 +227,7 @@ pub fn render_home_view(
 
             if !recently_played.is_empty() {
                 ui.add_space(30.0);
-                section_header(ui, palette, pad, "Recently played");
+                section_header(ui, palette, pad, crate::i18n::t("Recently played"));
                 let (cols, card_w) = grid_dims(content_w, if pad < 24.0 { 140.0 } else { 150.0 }, 200.0, card_gap);
                 ui.horizontal(|ui| {
                     ui.add_space(pad);
@@ -240,31 +288,45 @@ fn hero(
         let h = if compact { 194.0 } else { 236.0 };
         let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
         let painter = ui.painter();
-        let left = widgets::mix(palette.bg_card, tint, if palette.is_liquid { 0.34 } else { 0.42 });
-        let right = widgets::mix(palette.bg_card, tint, if palette.is_liquid { 0.10 } else { 0.08 });
-        widgets::rounded_gradient(painter, rect, 18.0, left, right);
+        let hero_pal = covers.palette_for_track(track);
+        let left = widgets::mix(palette.bg_card, hero_pal[0], if palette.is_liquid { 0.30 } else { 0.48 });
+        let right = widgets::mix(palette.bg_card, hero_pal[1], if palette.is_liquid { 0.14 } else { 0.14 });
         if palette.is_liquid {
-            widgets::glass_surface(painter, rect, 18.0, false, true, left, palette.border);
+            widgets::glass_surface(painter, rect, 22.0, false, true, left, palette.border);
         } else {
-            painter.rect_stroke(rect, 18.0, egui::Stroke::new(1.0_f32, Color32::from_white_alpha(14)));
+            widgets::rounded_gradient(painter, rect, 18.0, left, right);
+            painter.rect_stroke(rect, 18.0, egui::Stroke::new(1.0_f32, Color32::from_white_alpha(22)));
         }
 
         let art_pad = if compact { 16.0 } else { 28.0 };
         let art_sz = if compact { 96.0 } else { h - 56.0 };
         let art = Rect::from_min_size(pos2(rect.min.x + art_pad, rect.min.y + art_pad), vec2(art_sz, art_sz));
-        painter.rect_filled(art.translate(vec2(0.0, 6.0)).expand(2.0), 12.0, Color32::from_black_alpha(70));
-        widgets::artwork(ui, art, covers.get_for_track(track), 10.0, palette.bg_hover);
+        if widgets::blur_aura_enabled() {
+            widgets::radial_glow(
+                painter,
+                art.center(),
+                art_sz * 0.78,
+                widgets::with_alpha(tint, 54),
+            );
+        }
+        painter.rect_filled(art.translate(vec2(0.0, 8.0)).expand(2.0), 14.0, Color32::from_black_alpha(95));
+        widgets::artwork(ui, art, covers.get_for_track(track), 12.0, palette.bg_hover);
+        ui.painter().rect_stroke(art, 12.0, egui::Stroke::new(1.0_f32, Color32::from_white_alpha(26)));
 
         let tx = art.max.x + if compact { 14.0 } else { 32.0 };
         let max_w = (rect.max.x - tx - art_pad).max(80.0);
         let painter = ui.painter();
-        let pill1 = Rect::from_min_size(pos2(tx, art.min.y + 4.0), vec2(if compact { 114.0 } else { 126.0 }, 22.0));
+        let badge1 = crate::i18n::t("NOW SPOTLIGHTED");
+        let badge2 = crate::i18n::t("SYNCED LYRICS");
+        let bw1 = (painter.layout_no_wrap(badge1.to_string(), FontId::new(if compact { 9.5 } else { 10.0 }, widgets::bold()), Color32::WHITE).size().x + 22.0).max(114.0);
+        let pill1 = Rect::from_min_size(pos2(tx, art.min.y + 4.0), vec2(bw1, 22.0));
         painter.rect_filled(pill1, 11.0, widgets::with_alpha(palette.accent, 42));
-        painter.text(pill1.center(), Align2::CENTER_CENTER, "NOW SPOTLIGHTED", FontId::new(if compact { 9.5 } else { 10.0 }, widgets::bold()), Color32::WHITE);
+        painter.text(pill1.center(), Align2::CENTER_CENTER, badge1, FontId::new(if compact { 9.5 } else { 10.0 }, widgets::bold()), Color32::WHITE);
         if !compact {
-            let pill2 = Rect::from_min_size(pos2(pill1.max.x + 8.0, art.min.y + 4.0), vec2(108.0, 22.0));
+            let bw2 = (painter.layout_no_wrap(badge2.to_string(), FontId::new(10.0, widgets::semibold()), Color32::WHITE).size().x + 20.0).max(108.0);
+            let pill2 = Rect::from_min_size(pos2(pill1.max.x + 8.0, art.min.y + 4.0), vec2(bw2, 22.0));
             painter.rect_filled(pill2, 11.0, Color32::from_white_alpha(20));
-            painter.text(pill2.center(), Align2::CENTER_CENTER, "SYNCED LYRICS", FontId::new(10.0, widgets::semibold()), Color32::from_white_alpha(210));
+            painter.text(pill2.center(), Align2::CENTER_CENTER, badge2, FontId::new(10.0, widgets::semibold()), Color32::from_white_alpha(210));
         }
 
         widgets::text_fit(
@@ -339,7 +401,7 @@ fn hero(
         ui.painter().text(
             pos2(draw_play.min.x + 40.0, draw_play.center().y),
             Align2::LEFT_CENTER,
-            "Play Now",
+            crate::i18n::t("Play Now"),
             FontId::new(13.5, widgets::semibold()),
             play_tc,
         );
@@ -356,7 +418,7 @@ fn hero(
         ui.painter().text(
             pos2(draw_lyr.min.x + 38.0, draw_lyr.center().y),
             Align2::LEFT_CENTER,
-            if compact { "Lyrics" } else { "Fullscreen Lyrics" },
+            if compact { crate::i18n::t("Lyrics") } else { crate::i18n::t("Fullscreen Lyrics") },
             FontId::new(13.0, widgets::semibold()),
             Color32::WHITE,
         );
@@ -447,11 +509,11 @@ fn quick_pill(
     widgets::glass_surface(
         painter,
         rect,
-        if palette.is_liquid { 16.0 } else { 10.0 },
+        if palette.is_liquid { 16.0 } else { 12.0 },
         hovered,
         palette.is_liquid,
-        if hovered { palette.bg_hover } else { widgets::with_alpha(palette.bg_card, 220) },
-        Color32::TRANSPARENT,
+        if hovered { palette.bg_hover } else { widgets::with_alpha(palette.bg_card, 232) },
+        if hovered { palette.border_light } else { palette.border },
     );
 
     let art = Rect::from_min_size(pos2(rect.min.x + 8.0, rect.min.y + 8.0), vec2(h - 16.0, h - 16.0));

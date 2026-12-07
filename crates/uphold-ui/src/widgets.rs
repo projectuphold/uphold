@@ -1,6 +1,40 @@
 use egui::epaint::Mesh;
 use egui::{pos2, vec2, Color32, FontFamily, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, TextureHandle, Ui, Vec2};
 use std::f32::consts::{PI, TAU};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static AMBIENT_GLOW_DISABLED: AtomicBool = AtomicBool::new(false);
+static BLUR_AURA_ENABLED: AtomicBool = AtomicBool::new(true);
+static ANIMATIONS_ENABLED: AtomicBool = AtomicBool::new(true);
+static COMPACT_MODE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_visual_flags(
+    disable_ambient_glow: bool,
+    blur_enabled: bool,
+    animations_enabled: bool,
+    compact_mode: bool,
+) {
+    AMBIENT_GLOW_DISABLED.store(disable_ambient_glow, Ordering::Relaxed);
+    BLUR_AURA_ENABLED.store(blur_enabled, Ordering::Relaxed);
+    ANIMATIONS_ENABLED.store(animations_enabled, Ordering::Relaxed);
+    COMPACT_MODE.store(compact_mode, Ordering::Relaxed);
+}
+
+pub fn ambient_glow_disabled() -> bool {
+    AMBIENT_GLOW_DISABLED.load(Ordering::Relaxed)
+}
+
+pub fn blur_aura_enabled() -> bool {
+    BLUR_AURA_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn animations_enabled() -> bool {
+    ANIMATIONS_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn is_compact_mode() -> bool {
+    COMPACT_MODE.load(Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
@@ -33,6 +67,20 @@ pub enum Icon {
     ChevronDown,
     Sliders,
     Monitor,
+    Stats,
+    Info,
+    ChevronLeft,
+    ChevronRight,
+    MoreHoriz,
+    Check,
+    User,
+    Shield,
+    Sparkles,
+    Download,
+    Copy,
+    Wrench,
+    Minus,
+    Globe,
 }
 
 #[derive(Clone, Debug)]
@@ -42,46 +90,116 @@ pub enum TrackAction {
     AddToQueue(uphold_core::models::Track),
     ToggleLike(String),
     ViewArtist(String),
+    RepickAudio(uphold_core::models::Track),
+    DownloadOffline(uphold_core::models::Track),
+    ReorderInPlaylist(String, usize, usize),
     AddToPlaylist {
         track: uphold_core::models::Track,
         playlist_id: String,
     },
+    RemoveFromPlaylist {
+        playlist_id: String,
+        track_id: String,
+    },
+}
+
+fn menu_icon_button(ui: &mut Ui, icon: Icon, label: &str, color_override: Option<Color32>) -> bool {
+    let text_col = color_override.unwrap_or_else(|| ui.visuals().text_color());
+    let row_w = ui.available_width().max(196.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 28.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 7.0, Color32::from_white_alpha(18));
+    }
+    let icon_rect = Rect::from_center_size(pos2(rect.min.x + 15.0, rect.center().y), vec2(13.5, 13.5));
+    paint_icon(ui.painter(), icon_rect, icon, text_col);
+    text_fit(
+        ui.painter(),
+        pos2(rect.min.x + 30.0, rect.center().y - 7.5),
+        (row_w - 38.0).max(60.0),
+        label,
+        egui::FontId::proportional(13.0),
+        text_col,
+    );
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 fn render_track_menu_items(
     ui: &mut Ui,
     track: &uphold_core::models::Track,
     playlists: &[uphold_core::models::Playlist],
+    active_playlist_id: Option<&str>,
     out_action: &mut Option<TrackAction>,
 ) {
-    ui.set_min_width(200.0);
-    if ui.button("▶  Play Now").clicked() {
+    ui.set_min_width(220.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    if menu_icon_button(ui, Icon::Play, "Play Now", None) {
         *out_action = Some(TrackAction::PlayNow(track.clone()));
         ui.close_menu();
     }
-    if ui.button("⏭  Play Next").clicked() {
+    if menu_icon_button(ui, Icon::Next, "Play Next", None) {
         *out_action = Some(TrackAction::PlayNext(track.clone()));
         ui.close_menu();
     }
-    if ui.button("☰  Add to Queue").clicked() {
+    if menu_icon_button(ui, Icon::Queue, "Add to Queue", None) {
         *out_action = Some(TrackAction::AddToQueue(track.clone()));
         ui.close_menu();
     }
     ui.separator();
-    let like_label = if track.liked { "♥  Remove from Liked" } else { "♡  Add to Liked" };
-    if ui.button(like_label).clicked() {
+    let (like_icon, like_label) = if track.liked {
+        (Icon::HeartFilled, "Remove from Liked")
+    } else {
+        (Icon::Heart, "Add to Liked")
+    };
+    if menu_icon_button(ui, like_icon, like_label, None) {
         *out_action = Some(TrackAction::ToggleLike(track.id.clone()));
         ui.close_menu();
     }
-    if ui.button("🎤  View Artist").clicked() {
+    if menu_icon_button(ui, Icon::Mic, "View Artist", None) {
         *out_action = Some(TrackAction::ViewArtist(track.artist.clone()));
         ui.close_menu();
     }
+    if !track.is_local {
+        if menu_icon_button(ui, Icon::Download, "Download for Offline", None) {
+            *out_action = Some(TrackAction::DownloadOffline(track.clone()));
+            ui.close_menu();
+        }
+        if menu_icon_button(ui, Icon::Wrench, "Wrong Audio? Re-pick Source", None) {
+            *out_action = Some(TrackAction::RepickAudio(track.clone()));
+            ui.close_menu();
+        }
+    }
+    if let Some(pid) = active_playlist_id {
+        ui.separator();
+        if menu_icon_button(ui, Icon::Close, "Remove from Playlist", Some(Color32::from_rgb(245, 92, 92))) {
+            *out_action = Some(TrackAction::RemoveFromPlaylist {
+                playlist_id: pid.to_string(),
+                track_id: track.id.clone(),
+            });
+            ui.close_menu();
+        }
+    }
     if !playlists.is_empty() {
         ui.separator();
-        ui.label(egui::RichText::new("Add to Playlist").size(11.0).color(Color32::from_gray(160)));
+        ui.label(egui::RichText::new("Playlists").size(11.0).color(Color32::from_gray(160)));
         for pl in playlists {
-            if ui.button(format!("＋  {}", pl.title)).clicked() {
+            if active_playlist_id == Some(pl.id.as_str()) {
+                continue;
+            }
+            let in_pl = pl.tracks.iter().any(|t| t.id == track.id);
+            if in_pl {
+                if menu_icon_button(
+                    ui,
+                    Icon::Minus,
+                    &format!("Remove from {}", pl.title),
+                    Some(Color32::from_rgb(245, 118, 118)),
+                ) {
+                    *out_action = Some(TrackAction::RemoveFromPlaylist {
+                        playlist_id: pl.id.clone(),
+                        track_id: track.id.clone(),
+                    });
+                    ui.close_menu();
+                }
+            } else if menu_icon_button(ui, Icon::Plus, &pl.title, None) {
                 *out_action = Some(TrackAction::AddToPlaylist {
                     track: track.clone(),
                     playlist_id: pl.id.clone(),
@@ -91,7 +209,7 @@ fn render_track_menu_items(
         }
     }
     ui.separator();
-    if ui.button("📋  Copy Track Info").clicked() {
+    if menu_icon_button(ui, Icon::Copy, "Copy Track Info", None) {
         ui.ctx().copy_text(format!("{} - {}", track.artist, track.title));
         ui.close_menu();
     }
@@ -103,8 +221,18 @@ pub fn track_context_menu(
     playlists: &[uphold_core::models::Playlist],
     out_action: &mut Option<TrackAction>,
 ) {
+    track_context_menu_in_playlist(resp, track, playlists, None, out_action);
+}
+
+pub fn track_context_menu_in_playlist(
+    resp: &Response,
+    track: &uphold_core::models::Track,
+    playlists: &[uphold_core::models::Playlist],
+    active_playlist_id: Option<&str>,
+    out_action: &mut Option<TrackAction>,
+) {
     resp.context_menu(|ui| {
-        render_track_menu_items(ui, track, playlists, out_action);
+        render_track_menu_items(ui, track, playlists, active_playlist_id, out_action);
     });
 }
 
@@ -115,6 +243,9 @@ pub fn button_feedback(
     max_r: f32,
     ripple_col: Color32,
 ) -> f32 {
+    if !animations_enabled() {
+        return 1.0;
+    }
     let press_t = ui.ctx().animate_bool_with_time(resp.id.with("btn_prs"), resp.is_pointer_button_down_on(), 0.08);
     let hov_t = ui.ctx().animate_bool_with_time(resp.id.with("btn_hov"), resp.hovered(), 0.14);
     click_ripple(ui, resp.id.with("btn_rip"), center, max_r, ripple_col, resp.clicked());
@@ -171,6 +302,7 @@ pub fn pill_button(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub fn track_dots_button(
     ui: &mut Ui,
     center: Pos2,
@@ -181,6 +313,35 @@ pub fn track_dots_button(
     hover_col: Color32,
     track: &uphold_core::models::Track,
     playlists: &[uphold_core::models::Playlist],
+    out_action: &mut Option<TrackAction>,
+) -> bool {
+    track_dots_button_in_playlist(
+        ui,
+        center,
+        id,
+        row_hovered,
+        always_visible,
+        dim_col,
+        hover_col,
+        track,
+        playlists,
+        None,
+        out_action,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn track_dots_button_in_playlist(
+    ui: &mut Ui,
+    center: Pos2,
+    id: egui::Id,
+    row_hovered: bool,
+    always_visible: bool,
+    dim_col: Color32,
+    hover_col: Color32,
+    track: &uphold_core::models::Track,
+    playlists: &[uphold_core::models::Playlist],
+    active_playlist_id: Option<&str>,
     out_action: &mut Option<TrackAction>,
 ) -> bool {
     let rect = Rect::from_center_size(center, vec2(30.0, 30.0));
@@ -210,7 +371,7 @@ pub fn track_dots_button(
         &resp,
         egui::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
-            render_track_menu_items(ui, track, playlists, out_action);
+            render_track_menu_items(ui, track, playlists, active_playlist_id, out_action);
         },
     );
 
@@ -264,8 +425,339 @@ pub fn install_fonts(ctx: &egui::Context) {
     install_fonts_for_theme(ctx, false);
 }
 
+static EXTENDED_FONTS_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static EXTENDED_FONTS_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static EXTENDED_FONTS_DATA: std::sync::OnceLock<Vec<(String, Vec<u8>)>> = std::sync::OnceLock::new();
+
+fn cached_core_fallback_fonts() -> &'static Vec<(String, Vec<u8>)> {
+    static CACHE: std::sync::OnceLock<Vec<(String, Vec<u8>)>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        let mut loaded = Vec::new();
+        let mut try_load = |key: &str, candidates: &[&str]| {
+            for path in candidates {
+                if let Ok(bytes) = std::fs::read(path) {
+                    if !bytes.is_empty() {
+                        loaded.push((key.to_owned(), bytes));
+                        break;
+                    }
+                }
+            }
+        };
+
+        #[cfg(target_os = "android")]
+        {
+            try_load("sys_roboto", &["/system/fonts/Roboto-Regular.ttf", "/system/fonts/RobotoStatic-Regular.ttf"]);
+            try_load("sys_arabic", &["/system/fonts/NotoNaskhArabic-Regular.ttf", "/system/fonts/SECNaskhArabic-Regular.ttf", "/system/fonts/NotoNaskhArabicUI-Regular.ttf", "/system/fonts/NotoSansArabic-VF.ttf"]);
+            try_load("sys_hebrew", &["/system/fonts/NotoSansHebrew-Regular.ttf"]);
+            try_load("sys_thai", &["/system/fonts/NotoSansThai-Regular.ttf"]);
+            try_load("sys_sym1", &["/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf"]);
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            try_load("sys_segoe", &["C:\\Windows\\Fonts\\segoeui.ttf"]);
+            try_load("sys_arabic", &["C:\\Windows\\Fonts\\arial.ttf", "C:\\Windows\\Fonts\\tahoma.ttf"]);
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            try_load("sys_noto", &["/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]);
+            try_load("sys_arabic", &["/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf", "/usr/share/fonts/noto/NotoNaskhArabic-Regular.ttf"]);
+            try_load("sys_hebrew", &["/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf", "/usr/share/fonts/noto/NotoSansHebrew-Regular.ttf"]);
+            try_load("sys_thai", &["/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf", "/usr/share/fonts/noto/NotoSansThai-Regular.ttf"]);
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            try_load("sys_arabic", &["/System/Library/Fonts/GeezaPro.ttc"]);
+            try_load("sys_hebrew", &["/System/Library/Fonts/ArialHB.ttc"]);
+            try_load("sys_thai", &["/System/Library/Fonts/Thonburi.ttc"]);
+        }
+
+        loaded
+    })
+}
+
+fn load_extended_fallback_fonts() -> Vec<(String, Vec<u8>)> {
+    let mut loaded = Vec::new();
+    let mut try_load = |key: &str, candidates: &[&str]| {
+        for path in candidates {
+            if let Ok(bytes) = std::fs::read(path) {
+                if !bytes.is_empty() {
+                    loaded.push((key.to_owned(), bytes));
+                    break;
+                }
+            }
+        }
+    };
+
+    #[cfg(target_os = "android")]
+    {
+        try_load("sys_devanagari", &["/system/fonts/NotoSansDevanagari-VF.ttf", "/system/fonts/SECDevanagari-Regular.otf"]);
+        try_load("sys_bengali", &["/system/fonts/NotoSansBengali-VF.ttf", "/system/fonts/SECBengali-Regular.otf"]);
+        try_load("sys_tamil", &["/system/fonts/NotoSansTamil-VF.ttf", "/system/fonts/SECTamil-Regular.otf"]);
+        try_load("sys_telugu", &["/system/fonts/NotoSansTelugu-VF.ttf"]);
+        try_load("sys_gujarati", &["/system/fonts/NotoSansGujarati-Regular.ttf"]);
+        try_load("sys_gurmukhi", &["/system/fonts/NotoSansGurmukhi-VF.ttf"]);
+        try_load("sys_kannada", &["/system/fonts/NotoSansKannada-VF.ttf"]);
+        try_load("sys_malayalam", &["/system/fonts/NotoSansMalayalam-VF.ttf"]);
+        try_load("sys_oriya", &["/system/fonts/NotoSansOriya-Regular.ttf"]);
+        try_load("sys_sinhala", &["/system/fonts/NotoSansSinhala-VF.ttf"]);
+        try_load("sys_lao", &["/system/fonts/NotoSansLao-Regular.ttf"]);
+        try_load("sys_khmer", &["/system/fonts/NotoSansKhmer-VF.ttf"]);
+        try_load("sys_myanmar", &["/system/fonts/NotoSansMyanmar-Regular.otf"]);
+        try_load("sys_georgian", &["/system/fonts/NotoSansGeorgian-VF.ttf"]);
+        try_load("sys_armenian", &["/system/fonts/NotoSansArmenian-VF.ttf"]);
+        try_load("sys_ethiopic", &["/system/fonts/NotoSansEthiopic-VF.ttf"]);
+        try_load("sys_tibetan", &["/system/fonts/NotoSerifTibetan-VF.ttf"]);
+        try_load(
+            "sys_cjk",
+            &[
+                "/system/fonts/NotoSansCJK-Regular.ttc",
+                "/system/fonts/SECCJK-Regular.ttc",
+                "/system/fonts/NotoSerifCJK-Regular.ttc",
+                "/product/fonts/NotoSansCJK-Regular.ttc",
+                "/system/fonts/DroidSansFallback.ttf",
+            ],
+        );
+        try_load("sys_sym2", &["/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf"]);
+        if !loaded.iter().any(|(k, _)| k == "sys_cjk") {
+            if let Ok(rd) = std::fs::read_dir("/system/fonts") {
+                for ent in rd.flatten() {
+                    let name = ent.file_name().to_string_lossy().to_ascii_lowercase();
+                    if (name.contains("cjk") || name.contains("hangul") || name.contains("korean") || name.contains("fallback"))
+                        && (name.ends_with(".ttc") || name.ends_with(".ttf") || name.ends_with(".otf"))
+                    {
+                        if let Ok(bytes) = std::fs::read(ent.path()) {
+                            if !bytes.is_empty() {
+                                loaded.push(("sys_cjk_scan".to_owned(), bytes));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        try_load("sys_thai", &["C:\\Windows\\Fonts\\LeelawUI.ttf", "C:\\Windows\\Fonts\\leelawui.ttf"]);
+        try_load("segoe_sym", &["C:\\Windows\\Fonts\\seguisym.ttf"]);
+        try_load("sys_indic", &["C:\\Windows\\Fonts\\Nirmala.ttc", "C:\\Windows\\Fonts\\Nirmala.ttf"]);
+        try_load("sys_korean", &["C:\\Windows\\Fonts\\malgun.ttf"]);
+        try_load("sys_jp", &["C:\\Windows\\Fonts\\YuGothR.ttc", "C:\\Windows\\Fonts\\meiryo.ttc", "C:\\Windows\\Fonts\\msgothic.ttc"]);
+        try_load("sys_cjk", &["C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\msjh.ttc"]);
+        try_load("sys_ethiopic", &["C:\\Windows\\Fonts\\ebrima.ttf"]);
+        try_load("sys_myanmar", &["C:\\Windows\\Fonts\\mmrtext.ttf"]);
+        try_load("sys_tibetan", &["C:\\Windows\\Fonts\\himalaya.ttf"]);
+        try_load("sys_arm_geo", &["C:\\Windows\\Fonts\\sylfaen.ttf"]);
+        try_load("segoe_emoji", &["C:\\Windows\\Fonts\\seguiemj.ttf"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        try_load("sys_devanagari", &["/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf", "/usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf"]);
+        try_load("sys_cjk", &["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        try_load("sys_indic", &["/System/Library/Fonts/Kohinoor.ttc"]);
+        try_load("sys_korean", &["/System/Library/Fonts/AppleSDGothicNeo.ttc"]);
+        try_load("sys_cjk", &["/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc"]);
+        try_load("sys_unicode", &["/System/Library/Fonts/Supplemental/Arial Unicode.ttf"]);
+    }
+
+    loaded
+}
+
+pub fn needs_extended_script_font(text: &str) -> bool {
+    text.chars().any(|c| {
+        let u = c as u32;
+        matches!(
+            u,
+            0x0900..=0x0DFF
+                | 0x0E80..=0x139F
+                | 0x1780..=0x17FF
+                | 0x3000..=0x9FFF
+                | 0xAC00..=0xD7AF
+                | 0xF900..=0xFAFF
+                | 0x1F300..=0x1FAFF
+        )
+    })
+}
+
+pub fn extended_fonts_ready() -> bool {
+    EXTENDED_FONTS_READY.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub fn preload_all_fonts_async(ctx: &egui::Context, pixel: bool) {
+    if EXTENDED_FONTS_READY.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    if EXTENDED_FONTS_REQUESTED
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_ok()
+    {
+        let ctx_c = ctx.clone();
+        std::thread::spawn(move || {
+            let ext = load_extended_fallback_fonts();
+            let _ = EXTENDED_FONTS_DATA.set(ext);
+            EXTENDED_FONTS_READY.store(true, std::sync::atomic::Ordering::Release);
+            install_fonts_for_theme(&ctx_c, pixel);
+            ctx_c.request_repaint();
+        });
+    }
+}
+
+fn load_script_font_bytes(script: &str) -> Option<(String, Vec<u8>)> {
+    let try_paths = |key: &str, candidates: &[&str]| -> Option<(String, Vec<u8>)> {
+        for path in candidates {
+            if let Ok(bytes) = std::fs::read(path) {
+                if !bytes.is_empty() {
+                    return Some((key.to_owned(), bytes));
+                }
+            }
+        }
+        None
+    };
+    #[cfg(target_os = "windows")]
+    {
+        return match script {
+            "ja" => try_paths("sys_jp", &["C:\\Windows\\Fonts\\YuGothR.ttc", "C:\\Windows\\Fonts\\meiryo.ttc", "C:\\Windows\\Fonts\\msgothic.ttc"]),
+            "ko" => try_paths("sys_korean", &["C:\\Windows\\Fonts\\malgun.ttf"]),
+            "zh" => try_paths("sys_cjk", &["C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\msjh.ttc"]),
+            "hi" => try_paths("sys_indic", &["C:\\Windows\\Fonts\\Nirmala.ttc", "C:\\Windows\\Fonts\\Nirmala.ttf"]),
+            "th" => try_paths("sys_thai", &["C:\\Windows\\Fonts\\LeelawUI.ttf", "C:\\Windows\\Fonts\\leelawui.ttf"]),
+            "sym" => try_paths("segoe_sym", &["C:\\Windows\\Fonts\\seguisym.ttf"]),
+            _ => None,
+        };
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (script, &try_paths);
+        None
+    }
+}
+
+static LOADED_SCRIPT_MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>> =
+    std::sync::OnceLock::new();
+
+pub fn ensure_fonts_for_language(ctx: &egui::Context, lang: &str, pixel: bool) {
+    let script = match lang {
+        "ja" => Some("ja"),
+        "ko" => Some("ko"),
+        "zh" => Some("zh"),
+        "hi" => Some("hi"),
+        "th" => Some("th"),
+        _ => None,
+    };
+    let Some(sk) = script else { return };
+    if cfg!(target_os = "android") || EXTENDED_FONTS_READY.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let map = LOADED_SCRIPT_MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let already = map.lock().map(|g| g.contains_key(sk)).unwrap_or(false);
+    if already {
+        return;
+    }
+    if let Some((_, bytes)) = load_script_font_bytes(sk) {
+        if let Ok(mut g) = map.lock() {
+            g.insert(sk.to_owned(), bytes);
+        }
+        install_fonts_for_theme(ctx, pixel);
+    }
+}
+
+pub fn ensure_extended_fonts_for_text(ctx: &egui::Context, text: &str, pixel: bool) {
+    if EXTENDED_FONTS_READY.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    if !needs_extended_script_font(text) {
+        return;
+    }
+    if cfg!(target_os = "android") {
+        preload_all_fonts_async(ctx, pixel);
+        return;
+    }
+    let mut needed: Vec<&'static str> = Vec::new();
+    for ch in text.chars() {
+        let u = ch as u32;
+        if matches!(u, 0x3040..=0x30FF) && !needed.contains(&"ja") {
+            needed.push("ja");
+        } else if matches!(u, 0xAC00..=0xD7AF) && !needed.contains(&"ko") {
+            needed.push("ko");
+        } else if matches!(u, 0x4E00..=0x9FFF | 0xF900..=0xFAFF) && !needed.contains(&"zh") && !needed.contains(&"ja") {
+            needed.push(if crate::i18n::active_language() == "ja" { "ja" } else { "zh" });
+        } else if matches!(u, 0x0900..=0x0DFF) && !needed.contains(&"hi") {
+            needed.push("hi");
+        }
+    }
+    if needed.is_empty() {
+        needed.push("sym");
+    }
+    let map = LOADED_SCRIPT_MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut added = false;
+    for sk in needed {
+        let has = map.lock().map(|g| g.contains_key(sk)).unwrap_or(false);
+        if !has {
+            if let Some((_, bytes)) = load_script_font_bytes(sk) {
+                if let Ok(mut g) = map.lock() {
+                    g.insert(sk.to_owned(), bytes);
+                    added = true;
+                }
+            }
+        }
+    }
+    if added {
+        install_fonts_for_theme(ctx, pixel);
+    }
+}
+
 pub fn install_fonts_for_theme(ctx: &egui::Context, pixel: bool) {
-    let mut fonts = egui::FontDefinitions::default();
+    if cfg!(target_os = "android")
+        && !EXTENDED_FONTS_READY.load(std::sync::atomic::Ordering::Acquire)
+        && EXTENDED_FONTS_DATA.get().is_none()
+        && EXTENDED_FONTS_REQUESTED
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok()
+    {
+        let ext = load_extended_fallback_fonts();
+        let _ = EXTENDED_FONTS_DATA.set(ext);
+        EXTENDED_FONTS_READY.store(true, std::sync::atomic::Ordering::Release);
+    }
+    if !cfg!(target_os = "android") {
+        if let Some(sk) = match crate::i18n::active_language() {
+            "ja" => Some("ja"),
+            "ko" => Some("ko"),
+            "zh" => Some("zh"),
+            "hi" => Some("hi"),
+            "th" => Some("th"),
+            _ => None,
+        } {
+            let map = LOADED_SCRIPT_MAP.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+            let has = map.lock().map(|g| g.contains_key(sk)).unwrap_or(false);
+            if !has {
+                if let Some((_, bytes)) = load_script_font_bytes(sk) {
+                    if let Ok(mut g) = map.lock() {
+                        g.insert(sk.to_owned(), bytes);
+                    }
+                }
+            }
+        }
+    }
+    let mut fonts = egui::FontDefinitions::empty();
     if pixel {
         fonts.font_data.insert(
             "pixel_reg".to_owned(),
@@ -294,45 +786,40 @@ pub fn install_fonts_for_theme(ctx: &egui::Context, pixel: bool) {
         );
     }
 
-    let mut load = |key: &str, file: &str| -> bool {
-        match std::fs::read(format!("C:\\Windows\\Fonts\\{}", file)) {
-            Ok(bytes) => {
-                fonts.font_data.insert(key.to_owned(), egui::FontData::from_owned(bytes));
-                true
-            }
-            Err(_) => false,
-        }
-    };
-    let has_sym = load("segoe_sym", "seguisym.ttf");
-    let has_emoji = load("segoe_emoji", "seguiemj.ttf");
-
-    let base: Vec<String> = fonts
-        .families
-        .get(&FontFamily::Proportional)
-        .cloned()
-        .unwrap_or_default();
-
     let mut fallbacks = Vec::new();
-    if has_sym {
-        fallbacks.push("segoe_sym".to_owned());
+    for (key, bytes) in cached_core_fallback_fonts() {
+        fonts.font_data.insert(key.clone(), egui::FontData::from_owned(bytes.clone()));
+        fallbacks.push(key.clone());
     }
-    if has_emoji {
-        fallbacks.push("segoe_emoji".to_owned());
+    if let Some(ext) = EXTENDED_FONTS_DATA.get() {
+        for (key, bytes) in ext {
+            fonts.font_data.insert(key.clone(), egui::FontData::from_owned(bytes.clone()));
+            fallbacks.push(key.clone());
+        }
+    }
+    if let Some(map) = LOADED_SCRIPT_MAP.get() {
+        if let Ok(g) = map.lock() {
+            for (key, bytes) in g.iter() {
+                fonts.font_data.insert(key.clone(), egui::FontData::from_owned(bytes.clone()));
+                fallbacks.push(key.clone());
+            }
+        }
     }
 
     let build = |primary: &str| -> Vec<String> {
         let mut v = vec![primary.to_owned()];
-        v.extend(base.iter().cloned());
         v.extend(fallbacks.iter().cloned());
         v
     };
 
     if pixel {
         fonts.families.insert(FontFamily::Proportional, build("pixel_reg"));
+        fonts.families.insert(FontFamily::Monospace, vec!["pixel_reg".to_owned()]);
         fonts.families.insert(semibold(), build("pixel_semi"));
         fonts.families.insert(bold(), build("pixel_bold"));
     } else {
         fonts.families.insert(FontFamily::Proportional, build("jakarta_reg"));
+        fonts.families.insert(FontFamily::Monospace, vec!["jakarta_reg".to_owned()]);
         fonts.families.insert(semibold(), build("jakarta_semi"));
         fonts.families.insert(bold(), build("jakarta_bold"));
     }
@@ -340,15 +827,22 @@ pub fn install_fonts_for_theme(ctx: &egui::Context, pixel: bool) {
 }
 
 pub fn radial_glow(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    if radius >= 90.0 && ambient_glow_disabled() {
+        return;
+    }
     let mut mesh = Mesh::default();
-    let segments = 72;
-    let rings = 24;
+    let segments = 20;
+    let rings = 6;
     mesh.colored_vertex(center, color);
     let [r, g, b, a] = color.to_srgba_unmultiplied();
     for ring in 1..=rings {
         let t = ring as f32 / rings as f32;
-        let falloff = (1.0 - t * t).powf(2.2);
-        let c = Color32::from_rgba_unmultiplied(r, g, b, (a as f32 * falloff) as u8);
+        let falloff = if ring == rings {
+            0.0
+        } else {
+            ((1.0 - t * t).powf(2.1) * (-1.4 * t * t).exp()).clamp(0.0, 1.0)
+        };
+        let c = Color32::from_rgba_unmultiplied(r, g, b, (a as f32 * falloff).round() as u8);
         for s in 0..segments {
             let ang = s as f32 / segments as f32 * TAU;
             mesh.colored_vertex(center + vec2(ang.cos(), ang.sin()) * radius * t, c);
@@ -433,20 +927,76 @@ pub fn rounded_gradient(painter: &Painter, rect: Rect, radius: f32, left: Color3
     painter.add(Shape::mesh(mesh));
 }
 
+pub fn marquee_text(ui: &Ui, pos: Pos2, max_w: f32, text: &str, font: egui::FontId, color: Color32) -> f32 {
+    let filtered = uphold_core::content_filter::maybe_censor(text);
+    let shaped = uphold_core::text_shape::shape_for_display(filtered.as_ref());
+    let galley = ui.painter().layout_no_wrap(shaped.into_owned(), font, color);
+    let text_w = galley.size().x;
+    let h = galley.size().y;
+    let clip = Rect::from_min_size(pos2(pos.x, pos.y - 2.0), vec2(max_w.max(1.0), h + 4.0));
+    let overflow = (text_w - max_w).max(0.0);
+    let offset_x = if overflow > 2.0 {
+        let speed = 28.0_f32;
+        let travel_t = (overflow / speed).clamp(1.2, 10.0);
+        let pause_start = 1.8_f32;
+        let pause_end = 1.4_f32;
+        let cycle = pause_start + travel_t + pause_end + travel_t;
+        let t = (ui.input(|i| i.time) as f32).rem_euclid(cycle);
+        let frac = if t < pause_start {
+            0.0
+        } else if t < pause_start + travel_t {
+            let p = (t - pause_start) / travel_t;
+            p * p * (3.0 - 2.0 * p)
+        } else if t < pause_start + travel_t + pause_end {
+            1.0
+        } else {
+            let p = 1.0 - (t - pause_start - travel_t - pause_end) / travel_t;
+            p * p * (3.0 - 2.0 * p)
+        };
+        let scrolling = (t >= pause_start && t < pause_start + travel_t)
+            || (t >= pause_start + travel_t + pause_end);
+        if scrolling {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+        } else {
+            let rem = if t < pause_start {
+                pause_start - t
+            } else {
+                (pause_start + travel_t + pause_end) - t
+            };
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis((rem * 1000.0).clamp(50.0, 400.0) as u64));
+        }
+        -(overflow * frac)
+    } else {
+        0.0
+    };
+    ui.painter()
+        .with_clip_rect(clip)
+        .galley(pos2(pos.x + offset_x, pos.y), galley, color);
+    h
+}
+
 pub fn text_fit(painter: &Painter, pos: Pos2, max_w: f32, text: &str, font: egui::FontId, color: Color32) -> f32 {
     let filtered = uphold_core::content_filter::maybe_censor(text);
-    let mut s = filtered.as_ref().to_owned();
-    let mut galley = painter.layout_no_wrap(s.clone(), font.clone(), color);
+    let shaped = uphold_core::text_shape::shape_for_display(filtered.as_ref());
+    let mut galley = painter.layout_no_wrap(shaped.into_owned(), font.clone(), color);
     if galley.size().x > max_w {
-        let mut chars: Vec<char> = filtered.chars().collect();
-        while !chars.is_empty() {
-            chars.pop();
-            s = chars.iter().collect::<String>().trim_end().to_owned() + "…";
-            galley = painter.layout_no_wrap(s.clone(), font.clone(), color);
-            if galley.size().x <= max_w {
-                break;
+        let chars: Vec<char> = filtered.chars().collect();
+        let mut lo = 0usize;
+        let mut hi = chars.len();
+        let mut best_galley = None;
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2;
+            let raw_trunc = chars[..mid].iter().collect::<String>().trim_end().to_owned() + "…";
+            let s = uphold_core::text_shape::shape_for_display(&raw_trunc).into_owned();
+            let g = painter.layout_no_wrap(s, font.clone(), color);
+            if g.size().x <= max_w {
+                best_galley = Some(g);
+                lo = mid;
+            } else {
+                hi = mid - 1;
             }
         }
+        galley = best_galley.unwrap_or_else(|| painter.layout_no_wrap("…".to_string(), font, color));
     }
     let h = galley.size().y;
     painter.galley(pos, galley, color);
@@ -538,6 +1088,9 @@ pub fn artwork_collage(
 }
 
 pub fn click_ripple(ui: &Ui, id: egui::Id, center: Pos2, base_r: f32, color: Color32, clicked: bool) {
+    if !animations_enabled() {
+        return;
+    }
     let now = ui.input(|i| i.time);
     let key = id.with("ripple_t");
     if clicked {
@@ -594,10 +1147,15 @@ pub fn wavy_seek_bar(ui: &mut Ui, width: f32, frac: f32, fill: Color32, track: C
     let mut display_f = frac.clamp(0.0, 1.0);
     let mut out = None;
     if resp.dragged() {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("uphold_slider_drag"), true));
         if let Some(p) = resp.interact_pointer_pos() {
             let df = ((p.x - rect.min.x) / width).clamp(0.0, 1.0);
+            let prev = ui.ctx().data_mut(|d| d.get_temp::<f32>(drag_id));
             ui.ctx().data_mut(|d| d.insert_temp(drag_id, df));
             display_f = df;
+            if prev.map(|pv| (pv - df).abs() > 0.002).unwrap_or(true) {
+                out = Some(df);
+            }
         }
     } else if resp.drag_stopped() {
         let df = ui.ctx().data_mut(|d| d.get_temp::<f32>(drag_id));
@@ -665,10 +1223,15 @@ pub fn seek_bar(ui: &mut Ui, width: f32, frac: f32, fill: Color32, track: Color3
     let mut f = frac.clamp(0.0, 1.0);
     let mut out = None;
     if resp.dragged() {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("uphold_slider_drag"), true));
         if let Some(p) = resp.interact_pointer_pos() {
             let df = ((p.x - rect.min.x) / width).clamp(0.0, 1.0);
+            let prev = ui.ctx().data_mut(|d| d.get_temp::<f32>(drag_id));
             ui.ctx().data_mut(|d| d.insert_temp(drag_id, df));
             f = df;
+            if prev.map(|pv| (pv - df).abs() > 0.002).unwrap_or(true) {
+                out = Some(df);
+            }
         }
     } else if resp.drag_stopped() {
         let df = ui.ctx().data_mut(|d| d.get_temp::<f32>(drag_id));
@@ -852,6 +1415,35 @@ pub fn paint_icon(painter: &Painter, r: Rect, icon: Icon, c: Color32) {
             poly(painter, r, &[(0.85, 0.15), (0.15, 0.85)], s);
         }
         Icon::ChevronDown => poly(painter, r, &[(0.18, 0.36), (0.5, 0.68), (0.82, 0.36)], s),
+        Icon::ChevronLeft => poly(painter, r, &[(0.64, 0.18), (0.32, 0.50), (0.64, 0.82)], s),
+        Icon::ChevronRight => poly(painter, r, &[(0.36, 0.18), (0.68, 0.50), (0.36, 0.82)], s),
+        Icon::MoreHoriz => {
+            let dr = (r.width() * 0.095).max(1.4);
+            painter.circle_filled(p(r, 0.22, 0.50), dr, c);
+            painter.circle_filled(p(r, 0.50, 0.50), dr, c);
+            painter.circle_filled(p(r, 0.78, 0.50), dr, c);
+        }
+        Icon::Check => poly(painter, r, &[(0.16, 0.52), (0.40, 0.76), (0.84, 0.26)], s),
+        Icon::User => {
+            painter.circle_stroke(p(r, 0.50, 0.32), r.width() * 0.19, s);
+            arc(painter, p(r, 0.50, 0.90), r.width() * 0.34, -PI * 0.88, -PI * 0.12, s);
+        }
+        Icon::Shield => {
+            poly(
+                painter,
+                r,
+                &[(0.50, 0.10), (0.84, 0.24), (0.84, 0.52), (0.50, 0.90), (0.16, 0.52), (0.16, 0.24), (0.50, 0.10)],
+                s,
+            );
+        }
+        Icon::Sparkles => {
+            poly(painter, r, &[(0.50, 0.10), (0.58, 0.42), (0.90, 0.50), (0.58, 0.58), (0.50, 0.90), (0.42, 0.58), (0.10, 0.50), (0.42, 0.42), (0.50, 0.10)], s);
+        }
+        Icon::Download => {
+            poly(painter, r, &[(0.50, 0.14), (0.50, 0.66)], s);
+            poly(painter, r, &[(0.28, 0.46), (0.50, 0.68), (0.72, 0.46)], s);
+            poly(painter, r, &[(0.16, 0.74), (0.16, 0.86), (0.84, 0.86), (0.84, 0.74)], s);
+        }
         Icon::Sliders => {
             poly(painter, r, &[(0.2, 0.14), (0.2, 0.86)], s);
             poly(painter, r, &[(0.5, 0.14), (0.5, 0.86)], s);
@@ -871,6 +1463,22 @@ pub fn paint_icon(painter: &Painter, r: Rect, icon: Icon, c: Color32) {
         Icon::Explore => {
             painter.circle_stroke(r.center(), r.width() * 0.44, s);
             fill(painter, r, &[(0.66, 0.34), (0.56, 0.56), (0.34, 0.66), (0.44, 0.44)], c);
+        }
+        Icon::Stats => {
+            let bw = (r.width() * 0.21).max(2.0);
+            let round = (bw * 0.35).max(1.0);
+            let b1 = Rect::from_min_max(p(r, 0.12, 0.54), pos2(p(r, 0.12, 0.54).x + bw, p(r, 0.12, 0.88).y));
+            let b2 = Rect::from_min_max(p(r, 0.40, 0.28), pos2(p(r, 0.40, 0.28).x + bw, p(r, 0.40, 0.88).y));
+            let b3 = Rect::from_min_max(p(r, 0.68, 0.12), pos2(p(r, 0.68, 0.12).x + bw, p(r, 0.68, 0.88).y));
+            painter.rect_filled(b1, round, c);
+            painter.rect_filled(b2, round, c);
+            painter.rect_filled(b3, round, c);
+            poly(painter, r, &[(0.06, 0.90), (0.94, 0.90)], s);
+        }
+        Icon::Info => {
+            painter.circle_stroke(r.center(), r.width() * 0.44, s);
+            painter.circle_filled(p(r, 0.50, 0.30), (r.width() * 0.08).max(1.2), c);
+            poly(painter, r, &[(0.50, 0.45), (0.50, 0.74)], s);
         }
         Icon::Note => {
             painter.circle_filled(p(r, 0.3, 0.76), r.width() * 0.15, c);
@@ -910,6 +1518,44 @@ pub fn paint_icon(painter: &Painter, r: Rect, icon: Icon, c: Color32) {
                 let d = vec2(a.cos(), a.sin());
                 painter.line_segment([r.center() + d * r.width() * 0.32, r.center() + d * r.width() * 0.46], Stroke::new(w * 1.4, c));
             }
+        }
+        Icon::Copy => {
+            let back = Rect::from_min_max(
+                pos2(r.min.x + r.width() * 0.14, r.min.y + r.height() * 0.14),
+                pos2(r.min.x + r.width() * 0.66, r.min.y + r.height() * 0.66),
+            );
+            let front = Rect::from_min_max(
+                pos2(r.min.x + r.width() * 0.34, r.min.y + r.height() * 0.34),
+                pos2(r.min.x + r.width() * 0.86, r.min.y + r.height() * 0.86),
+            );
+            painter.rect_stroke(back, 2.0, s);
+            painter.rect_stroke(front, 2.0, s);
+        }
+        Icon::Wrench => {
+            poly(painter, r, &[(0.20, 0.80), (0.60, 0.40)], Stroke::new(w * 1.35, c));
+            painter.circle_stroke(pos2(r.min.x + r.width() * 0.68, r.min.y + r.height() * 0.32), r.width() * 0.22, s);
+        }
+        Icon::Minus => {
+            poly(painter, r, &[(0.16, 0.5), (0.84, 0.5)], s);
+        }
+        Icon::Globe => {
+            let rad = r.width().min(r.height()) * 0.38;
+            painter.circle_stroke(r.center(), rad, s);
+            painter.line_segment(
+                [pos2(r.center().x - rad, r.center().y), pos2(r.center().x + rad, r.center().y)],
+                s,
+            );
+            painter.line_segment(
+                [pos2(r.center().x, r.center().y - rad), pos2(r.center().x, r.center().y + rad)],
+                s,
+            );
+            let meridian_pts: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let a = i as f32 / 16.0 * TAU;
+                    pos2(r.center().x + a.cos() * rad * 0.48, r.center().y + a.sin() * rad)
+                })
+                .collect();
+            painter.add(Shape::line(meridian_pts, Stroke::new(w * 0.9, c)));
         }
     }
 }
@@ -1148,24 +1794,7 @@ pub fn cover_equalizer_halo(
 }
 
 pub fn paint_liquid_backdrop(painter: &egui::Painter, rect: Rect, time: f64) {
-    painter.rect_filled(rect, 0.0, Color32::from_rgb(8, 12, 26));
-    let t = time as f32 * 0.22;
-    let w = rect.width().max(320.0);
-    let h = rect.height().max(480.0);
-    let max_d = w.max(h);
-
-    let c1 = pos2(rect.min.x + w * (0.16 + 0.05 * t.sin()), rect.min.y + h * (0.15 + 0.04 * (t * 0.8).cos()));
-    let c2 = pos2(rect.min.x + w * (0.85 + 0.04 * (t * 1.1).cos()), rect.min.y + h * (0.28 + 0.05 * t.sin()));
-    let c3 = pos2(rect.min.x + w * (0.24 + 0.05 * (t * 0.9).cos()), rect.min.y + h * (0.68 + 0.04 * (t * 1.2).sin()));
-    let c4 = pos2(rect.min.x + w * (0.80 + 0.04 * t.sin()), rect.min.y + h * (0.82 + 0.04 * (t * 0.7).cos()));
-    let c5 = pos2(rect.min.x + w * (0.50 + 0.04 * (t * 0.6).cos()), rect.min.y + h * (0.45 + 0.04 * t.sin()));
-
-    let clipped = painter.with_clip_rect(rect);
-    radial_glow(&clipped, c1, max_d * 0.48, Color32::from_rgba_unmultiplied(34, 185, 250, 44));
-    radial_glow(&clipped, c2, max_d * 0.45, Color32::from_rgba_unmultiplied(147, 92, 248, 42));
-    radial_glow(&clipped, c3, max_d * 0.46, Color32::from_rgba_unmultiplied(236, 72, 160, 34));
-    radial_glow(&clipped, c4, max_d * 0.42, Color32::from_rgba_unmultiplied(59, 140, 248, 38));
-    radial_glow(&clipped, c5, max_d * 0.40, Color32::from_rgba_unmultiplied(56, 189, 248, 22));
+    crate::liquid_glass::paint_liquid_backdrop_gpu(painter, rect, time, None);
 }
 
 pub fn glass_surface(
@@ -1193,4 +1822,375 @@ pub fn glass_surface(
         hovered,
         0.0,
     );
+}
+
+pub fn animated_dropdown<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    id_salt: &str,
+    current: &mut T,
+    options: &[(T, &str)],
+    width: f32,
+    palette: &crate::theme::ThemePalette,
+) -> bool {
+    let base_id = ui.id().with(id_salt);
+    let open_key = base_id.with("is_open");
+    let mut is_open = ui.ctx().data_mut(|d| d.get_temp::<bool>(open_key).unwrap_or(false));
+
+    let cur_label = options
+        .iter()
+        .find(|(v, _)| *v == *current)
+        .map(|(_, l)| *l)
+        .unwrap_or("Select...");
+
+    let (btn_rect, resp) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
+    let draw_rect = if palette.is_liquid {
+        let sq = crate::liquid_glass::spring_squash(ui, base_id.with("sq"), resp.is_pointer_button_down_on(), resp.hovered());
+        let dr = crate::liquid_glass::squash_rect(btn_rect, sq);
+        crate::liquid_glass::paint_liquid_group(
+            ui.painter(),
+            dr,
+            &[crate::liquid_glass::GlassPrim::rounded(dr, 12.0)],
+            0.0,
+            resp.hovered() || is_open,
+            sq.max(0.0),
+        );
+        dr
+    } else {
+        let fb = button_feedback(ui, &resp, btn_rect.center(), 24.0, palette.accent);
+        let dr = Rect::from_center_size(btn_rect.center(), btn_rect.size() * fb);
+        let fill = if is_open || resp.hovered() {
+            palette.bg_hover
+        } else {
+            palette.bg_card
+        };
+        let stroke_col = if is_open {
+            palette.accent
+        } else if resp.hovered() {
+            palette.border_light
+        } else {
+            palette.border
+        };
+        ui.painter().rect_filled(dr, 10.0, fill);
+        ui.painter().rect_stroke(dr, 10.0, Stroke::new(1.0_f32, stroke_col));
+        dr
+    };
+
+    let was_open = is_open;
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        is_open = !is_open;
+    }
+
+    let open_t = if animations_enabled() {
+        let t = ui.ctx().animate_bool_with_time(base_id.with("open_t"), is_open, 0.22);
+        if (t > 0.001 && t < 0.999) || (is_open && t < 0.999) || (!is_open && t > 0.001) {
+            ui.ctx().request_repaint();
+        }
+        t
+    } else if is_open {
+        1.0
+    } else {
+        0.0
+    };
+
+    let label_clip = Rect::from_min_max(
+        pos2(draw_rect.min.x + 10.0, draw_rect.min.y),
+        pos2((draw_rect.max.x - 26.0).max(draw_rect.min.x + 20.0), draw_rect.max.y),
+    );
+    ui.painter().with_clip_rect(label_clip).text(
+        pos2(draw_rect.min.x + 12.0, draw_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        cur_label,
+        egui::FontId::new(12.5, semibold()),
+        palette.text_primary,
+    );
+
+    // Rotating chevron
+    let chev_c = pos2(draw_rect.max.x - 16.0, draw_rect.center().y);
+    let ang = open_t * PI;
+    let rot = |dx: f32, dy: f32| -> Pos2 {
+        pos2(
+            chev_c.x + dx * ang.cos() - dy * ang.sin(),
+            chev_c.y + dx * ang.sin() + dy * ang.cos(),
+        )
+    };
+    let chev_stroke = Stroke::new(1.6_f32, if is_open { palette.accent } else { palette.text_secondary });
+    ui.painter().line_segment([rot(-4.0, -2.0), rot(0.0, 2.5)], chev_stroke);
+    ui.painter().line_segment([rot(0.0, 2.5), rot(4.0, -2.0)], chev_stroke);
+
+    let mut changed = false;
+    if open_t > 0.01 {
+        let ease = 1.0 - (1.0 - open_t).powi(3);
+        let item_h = 30.0_f32;
+        let pad_y = 6.0_f32;
+        let full_h = (options.len() as f32 * item_h + pad_y * 2.0).min(280.0);
+        let cur_h = (full_h * ease).max(4.0);
+        let slide_y = (1.0 - ease) * -14.0;
+        let screen = ui.ctx().screen_rect();
+        let drop_below = btn_rect.max.y + 6.0 + full_h <= screen.max.y - 16.0;
+        let popup_pos = if drop_below {
+            pos2(btn_rect.min.x, btn_rect.max.y + 6.0 + slide_y)
+        } else {
+            pos2(btn_rect.min.x, btn_rect.min.y - 6.0 - cur_h - slide_y)
+        };
+        let popup_rect = Rect::from_min_size(popup_pos, vec2(width, cur_h));
+        let alpha_mul = ease.clamp(0.0, 1.0);
+
+        let area_resp = egui::Area::new(base_id.with("popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(popup_pos)
+            .show(ui.ctx(), |ui| {
+                ui.set_clip_rect(popup_rect.expand(18.0));
+                if palette.is_liquid {
+                    crate::liquid_glass::paint_liquid_group(
+                        ui.painter(),
+                        popup_rect,
+                        &[crate::liquid_glass::GlassPrim::rounded(popup_rect, 14.0)],
+                        0.0,
+                        true,
+                        0.0,
+                    );
+                    ui.painter().rect_filled(
+                        popup_rect,
+                        14.0,
+                        Color32::from_rgba_unmultiplied(10, 14, 28, (148.0 * alpha_mul) as u8),
+                    );
+                    ui.set_clip_rect(popup_rect);
+                } else {
+                    ui.painter().rect_filled(
+                        popup_rect.translate(vec2(0.0, 6.0)),
+                        12.0,
+                        Color32::from_black_alpha((120.0 * alpha_mul) as u8),
+                    );
+                    ui.painter().rect_filled(
+                        popup_rect,
+                        12.0,
+                        with_alpha(palette.bg_card, (248.0 * alpha_mul) as u8),
+                    );
+                }
+
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(popup_rect.shrink2(vec2(6.0, pad_y))), |ui| {
+                    ui.set_clip_rect(popup_rect.shrink2(vec2(2.0, 2.0)));
+                    egui::ScrollArea::vertical()
+                        .id_salt(base_id.with("scroll"))
+                        .max_height((cur_h - pad_y * 2.0).max(4.0))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            let sel_idx = options.iter().position(|(v, _)| *v == *current).unwrap_or(0);
+                            let anim_idx = ui.ctx().animate_value_with_time(
+                                base_id.with("sel_idx"),
+                                sel_idx as f32,
+                                if animations_enabled() { 0.14 } else { 0.0 },
+                            );
+                            if (anim_idx - sel_idx as f32).abs() > 0.01 {
+                                ui.ctx().request_repaint();
+                            }
+                            let row_h = item_h - 2.0;
+                            let top_y = ui.cursor().min.y;
+                            let glide_y = top_y + anim_idx * item_h;
+                            let glide_r = Rect::from_min_size(
+                                pos2(ui.cursor().min.x, glide_y),
+                                vec2((width - 12.0).max(40.0), row_h),
+                            );
+                            if palette.is_liquid {
+                                crate::liquid_glass::paint_liquid_group(
+                                    ui.painter(),
+                                    glide_r,
+                                    &[crate::liquid_glass::GlassPrim::rounded(glide_r, 9.0)],
+                                    0.0,
+                                    true,
+                                    0.0,
+                                );
+                                ui.painter().rect_filled(glide_r, 9.0, with_alpha(palette.accent, (62.0 * alpha_mul) as u8));
+                            } else {
+                                ui.painter().rect_filled(glide_r, 9.0, with_alpha(palette.accent, (64.0 * alpha_mul) as u8));
+                            }
+                            for (idx, &(val, label)) in options.iter().enumerate() {
+                                let is_sel = *current == val;
+                                let (ir, iresp) = ui.allocate_exact_size(vec2((width - 12.0).max(40.0), row_h), Sense::click());
+                                let hov_t = ui.ctx().animate_bool_with_time(iresp.id.with(("dd_hov", idx)), iresp.hovered(), 0.10);
+                                if !is_sel && hov_t > 0.01 {
+                                    ui.painter().rect_filled(ir, 8.0, Color32::from_white_alpha((20.0 * hov_t * alpha_mul) as u8));
+                                }
+                                let tc = if is_sel {
+                                    with_alpha(palette.accent, (255.0 * alpha_mul) as u8)
+                                } else {
+                                    with_alpha(palette.text_primary, (255.0 * alpha_mul) as u8)
+                                };
+                                let item_slide = (1.0 - ease) * (4.0 + idx.min(6) as f32 * 2.5);
+                                ui.painter().text(
+                                    pos2(ir.min.x + 10.0, ir.center().y + item_slide),
+                                    egui::Align2::LEFT_CENTER,
+                                    label,
+                                    egui::FontId::new(12.5, if is_sel { semibold() } else { FontFamily::Proportional }),
+                                    tc,
+                                );
+                                if is_sel {
+                                    paint_icon(
+                                        ui.painter(),
+                                        Rect::from_center_size(pos2(ir.max.x - 14.0, ir.center().y + item_slide), vec2(12.0, 12.0)),
+                                        Icon::Check,
+                                        tc,
+                                    );
+                                }
+                                if iresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    *current = val;
+                                    changed = true;
+                                    is_open = false;
+                                }
+                            }
+                        });
+                });
+            });
+
+        if is_open {
+            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            let clicked_elsewhere = ui.input(|i| i.pointer.any_pressed())
+                && !resp.hovered()
+                && !area_resp.response.hovered()
+                && ui.input(|i| {
+                    i.pointer
+                        .interact_pos()
+                        .map(|p| !popup_rect.expand(4.0).contains(p) && !btn_rect.contains(p))
+                        .unwrap_or(false)
+                });
+            if esc || clicked_elsewhere {
+                is_open = false;
+            }
+        }
+    }
+
+    if was_open != is_open {
+        ui.ctx().request_repaint();
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(open_key, is_open));
+    changed
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PlatformBadge {
+    Spotify,
+    AppleMusic,
+    YouTube,
+    SoundCloud,
+    AmazonMusic,
+    Deezer,
+    Tidal,
+    Bandcamp,
+    Audiomack,
+    Qobuz,
+    File,
+}
+
+impl PlatformBadge {
+    pub fn from_url(url: &str) -> Option<Self> {
+        let low = url.trim().to_lowercase();
+        if low.contains("spotify.com") || low.starts_with("spotify:") {
+            Some(Self::Spotify)
+        } else if low.contains("music.apple.com") || low.contains("itunes.apple.com") {
+            Some(Self::AppleMusic)
+        } else if low.contains("youtube.com") || low.contains("youtu.be") {
+            Some(Self::YouTube)
+        } else if low.contains("soundcloud.com") {
+            Some(Self::SoundCloud)
+        } else if low.contains("music.amazon.") || low.contains("amazon.com/music") {
+            Some(Self::AmazonMusic)
+        } else if low.contains("deezer.com") || low.contains("deezer.page.link") {
+            Some(Self::Deezer)
+        } else if low.contains("tidal.com") {
+            Some(Self::Tidal)
+        } else if low.contains("bandcamp.com") {
+            Some(Self::Bandcamp)
+        } else if low.contains("audiomack.com") {
+            Some(Self::Audiomack)
+        } else if low.contains("qobuz.com") {
+            Some(Self::Qobuz)
+        } else {
+            None
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Spotify => "Spotify",
+            Self::AppleMusic => "Apple Music",
+            Self::YouTube => "YouTube",
+            Self::SoundCloud => "SoundCloud",
+            Self::AmazonMusic => "Amazon Music",
+            Self::Deezer => "Deezer",
+            Self::Tidal => "TIDAL",
+            Self::Bandcamp => "Bandcamp",
+            Self::Audiomack => "Audiomack",
+            Self::Qobuz => "Qobuz",
+            Self::File => "File",
+        }
+    }
+
+    pub fn logo_key(self) -> &'static str {
+        match self {
+            Self::Spotify => "spotify",
+            Self::AppleMusic => "apple_music",
+            Self::YouTube => "youtube_music",
+            Self::SoundCloud => "soundcloud",
+            Self::AmazonMusic => "amazon_music",
+            Self::Deezer => "deezer",
+            Self::Tidal => "tidal",
+            Self::Bandcamp => "bandcamp",
+            Self::Audiomack => "audiomack",
+            Self::Qobuz => "qobuz",
+            Self::File => "file",
+        }
+    }
+
+    pub fn brand_color(self) -> Color32 {
+        match self {
+            Self::Spotify => Color32::from_rgb(29, 185, 84),
+            Self::AppleMusic => Color32::from_rgb(250, 36, 60),
+            Self::YouTube => Color32::from_rgb(255, 0, 0),
+            Self::SoundCloud => Color32::from_rgb(255, 85, 0),
+            Self::AmazonMusic => Color32::from_rgb(37, 209, 218),
+            Self::Deezer => Color32::from_rgb(162, 56, 255),
+            Self::Tidal => Color32::from_rgb(0, 229, 255),
+            Self::Bandcamp => Color32::from_rgb(29, 160, 195),
+            Self::Audiomack => Color32::from_rgb(255, 162, 0),
+            Self::Qobuz => Color32::from_rgb(44, 108, 224),
+            Self::File => Color32::from_rgb(99, 102, 241),
+        }
+    }
+}
+
+pub fn paint_platform_logo(
+    ui: &Ui,
+    rect: Rect,
+    kind: PlatformBadge,
+    covers: &crate::covers::CoverManager,
+) {
+    let s = rect.width().min(rect.height());
+    if kind != PlatformBadge::File {
+        if let Some(tex) = covers.get_platform_logo(kind.logo_key()) {
+            let rounding = if matches!(kind, PlatformBadge::Spotify | PlatformBadge::YouTube) {
+                s * 0.5
+            } else {
+                s * 0.22
+            };
+            egui::Image::new(egui::load::SizedTexture::from_handle(tex))
+                .rounding(rounding)
+                .paint_at(ui, rect);
+            return;
+        }
+    }
+    paint_platform_icon(ui.painter(), rect, kind);
+}
+
+pub fn paint_platform_icon(painter: &Painter, rect: Rect, kind: PlatformBadge) {
+    let c = rect.center();
+    let s = rect.width().min(rect.height());
+    let bg = kind.brand_color();
+    if kind == PlatformBadge::File {
+        painter.rect_filled(rect, s * 0.24, bg);
+        paint_icon(painter, Rect::from_center_size(c, Vec2::splat(s * 0.56)), Icon::Folder, Color32::WHITE);
+    } else {
+        painter.rect_filled(rect, s * 0.24, bg);
+        paint_icon(painter, Rect::from_center_size(c, Vec2::splat(s * 0.56)), Icon::Note, Color32::WHITE);
+    }
 }

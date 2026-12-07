@@ -1,14 +1,21 @@
+pub mod cast;
 pub mod components;
 pub mod covers;
+pub mod discovery;
+pub mod feature_widgets;
 pub mod firebase;
+pub mod i18n;
 pub mod liquid_glass;
+pub mod listen_sync;
+pub mod mobile;
+pub mod music_video;
 pub mod platform;
 pub mod theme;
 pub mod updater;
 pub mod views;
 pub mod widgets;
 
-use eframe::egui::{self, Color32, Vec2};
+use egui::{self, Color32, Vec2};
 use log::info;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -44,12 +51,35 @@ pub enum AsyncPlaybackMsg {
         stream: uphold_audio::chunked::ChunkedAudioStream,
         dl_state: std::sync::Arc<uphold_audio::chunked::ChunkedDownloadState>,
     },
+    ChunkedM4aStreamReady {
+        track_id: String,
+        stream: uphold_audio::chunked::ChunkedAudioStream,
+        dl_state: std::sync::Arc<uphold_audio::chunked::ChunkedDownloadState>,
+    },
+    ListenRoomJoined(Result<firebase::ListenRoomState, String>),
+    ListenRoomEvent {
+        event: String,
+        room: firebase::ListenRoomState,
+    },
+    ListenRoomEnded(String),
+    ListenRoomStatus(String),
     AudioReady { track_id: String, path: PathBuf },
+    OfflineDownloadReady { track_id: String, title: String, silent: bool },
     LyricsReady { track_id: String, lyrics: LyricsData },
+    CacheStatsReady(u64, u64, std::collections::HashSet<String>),
+    LyricCandidatesReady {
+        track_id: String,
+        candidates: Vec<uphold_metadata::LrcCandidate>,
+    },
+    AudioCandidatesReady {
+        track_id: String,
+        candidates: Vec<uphold_ytdlp::AudioSourceCandidate>,
+    },
     DownloadFailed { track_id: String, error: String },
     ArtistProfileReady(Artist),
     AlbumTracksReady(Vec<Track>),
     SearchReady {
+        seq: u64,
         query: String,
         result: uphold_ytdlp::YtDlpSearchResult,
     },
@@ -57,6 +87,14 @@ pub enum AsyncPlaybackMsg {
     AuthReady {
         result: Result<firebase::FirebaseSession, String>,
         is_signup: bool,
+        session_path: PathBuf,
+    },
+    PasswordChanged {
+        result: Result<firebase::FirebaseSession, String>,
+        session_path: PathBuf,
+    },
+    ProfileReady {
+        session: firebase::FirebaseSession,
         session_path: PathBuf,
     },
     CloudSyncReady {
@@ -75,6 +113,7 @@ pub enum AsyncPlaybackMsg {
         download_url: String,
         notes: Option<String>,
     },
+    DiscoveryReady(discovery::DiscoveryFeed),
 }
 
 pub struct UpholdApp {
@@ -90,6 +129,7 @@ pub struct UpholdApp {
     search_results_artists: Vec<Artist>,
     search_results_albums: Vec<Album>,
     search_loading: bool,
+    search_seq: u64,
     active_artist: Option<Artist>,
     artist_loading: bool,
     artist_back_view: NavView,
@@ -113,6 +153,11 @@ pub struct UpholdApp {
     playback_rx: Receiver<AsyncPlaybackMsg>,
     is_mini_player: bool,
     prev_mini_player: bool,
+    mini_topmost_frames: u8,
+    dynamic_island: std::sync::Arc<parking_lot::Mutex<components::dynamic_island::IslandDeferredShared>>,
+    volume_save_dirty_since: Option<std::time::Instant>,
+    encore_export_rect: Option<egui::Rect>,
+    encore_export_awaiting_shot: bool,
     show_lyrics_drawer: bool,
     show_queue_drawer: bool,
     show_audio_fx: bool,
@@ -130,15 +175,50 @@ pub struct UpholdApp {
     pending_guest_sync: bool,
     ai_suggestions: Vec<firebase::AiSuggestion>,
     ai_status: Option<String>,
+    discovery_feed: discovery::DiscoveryFeed,
+    last_discovery_sig: String,
+    discovery_in_flight: bool,
     preloading_ids: std::collections::HashSet<String>,
     show_setup_guide: bool,
+    show_create_playlist_modal: bool,
     covers: CoverManager,
     loading_progress: f32,
     loading_stage: Option<&'static str>,
+    loading_covers_queued: bool,
     last_cover_scan: std::time::Instant,
     last_pixel_font: bool,
+    last_simple_mode: bool,
+    last_resource_limits: (u32, u32, bool),
+    last_style_key: (
+        uphold_core::models::ThemeMode,
+        String,
+        String,
+        String,
+        String,
+        String,
+        bool,
+        bool,
+        bool,
+    ),
+    last_cache_policy: (bool, u32),
+    cached_local_tracks: Vec<Track>,
+    cached_liked_count: usize,
+    liked_track_ids: std::collections::HashSet<String>,
+    cached_track_ids: std::sync::Arc<std::collections::HashSet<String>>,
+    gapless_prewarm_id: Option<String>,
+    cast: cast::CastManager,
+    cast_modal_open: bool,
+    listen_together: feature_widgets::ListenTogetherUiState,
+    music_video: music_video::MusicVideoPlayer,
+    pending_startup_playlist: Option<(String, bool, bool)>,
+    cached_local_count: usize,
+    #[allow(dead_code)]
+    last_bridge_push: std::time::Instant,
     last_cloud_sync: std::time::Instant,
+    settings_sync_dirty_since: Option<std::time::Instant>,
+    home_embedded_warmed: bool,
     preload_toast: Option<(String, usize, usize, std::time::Instant)>,
+    action_toast: Option<(String, bool, std::time::Instant)>,
     available_update: Option<(String, String, Option<String>)>,
     update_state: std::sync::Arc<std::sync::Mutex<updater::UpdateState>>,
     show_updated_modal: bool,
@@ -147,10 +227,238 @@ pub struct UpholdApp {
     cache_stats: (u64, u64),
     cache_status: Option<String>,
     diagnostics_status: Option<String>,
+    lyric_offset_sec: f64,
+    last_saved_lyric_offset: f64,
+    last_observed_track_id: Option<String>,
+    lyric_picker_open: bool,
+    lyric_picker_loading: bool,
+    lyric_candidates: Vec<uphold_metadata::LrcCandidate>,
+    #[allow(dead_code)]
+    pending_lrc_android_pick: bool,
+    audio_picker_track: Option<Track>,
+    audio_picker_loading: bool,
+    audio_candidates: Vec<uphold_ytdlp::AudioSourceCandidate>,
+    cached_stats: uphold_db::ListeningStats,
+    last_stats_refresh: std::time::Instant,
+    mobile_lib_section: mobile::LibrarySection,
+    mobile_settings_page: mobile::MobileSettingsPage,
+    mobile_back_view: NavView,
+    last_frame_instant: Option<std::time::Instant>,
+    fps_ema: f32,
+    ms_ema: f32,
+}
+
+static BG_SUPERVISOR_CTX: std::sync::OnceLock<std::sync::Mutex<Option<egui::Context>>> = std::sync::OnceLock::new();
+static BG_SUPERVISOR_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn ensure_headless_background_audio(data_dir: PathBuf) {
+    if BG_SUPERVISOR_STARTED.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let _ = std::fs::create_dir_all(&data_dir);
+    let config_path = data_dir.join("config.toml");
+    let config = AppConfig::load_or_create(&config_path).unwrap_or_default();
+    uphold_core::content_filter::set_censor_enabled(config.playback.censor_bad_words);
+    let db = Database::open(&config.storage.database_path)
+        .unwrap_or_else(|_| Database::in_memory().unwrap());
+    let library_tracks = db.get_all_tracks().unwrap_or_default();
+    let playlists = db.get_playlists().unwrap_or_default();
+    let audio = AudioEngine::shared();
+    audio.set_volume(config.playback.default_volume);
+    audio.set_crossfade_seconds(config.playback.crossfade_seconds);
+    audio.set_mono_audio(config.playback.mono_audio);
+    audio.set_pause_on_mute(config.playback.pause_on_mute);
+    audio.set_speed(config.playback.default_speed);
+    audio.set_reverb(config.playback.reverb_preset, config.playback.reverb_mix);
+    let initial_lyrics = library_tracks
+        .first()
+        .map(|first| MetadataScanner::get_sample_lyrics_for_track(&first.title, &first.artist))
+        .unwrap_or_default();
+    init_shared_media_state(
+        &library_tracks,
+        &playlists,
+        &initial_lyrics,
+        library_tracks.first().map(|t| t.id.as_str()).unwrap_or(""),
+        &config.storage.artwork_dir,
+    );
+    sync_shared_catalog(&library_tracks, &playlists);
+    start_background_supervisor(&config, audio, None);
+}
+
+fn start_background_supervisor(
+    config: &AppConfig,
+    audio: AudioEngine,
+    initial_ctx: Option<egui::Context>,
+) {
+    let slot = BG_SUPERVISOR_CTX.get_or_init(|| std::sync::Mutex::new(None));
+    if let Some(ctx) = initial_ctx {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some(ctx);
+        }
+    }
+    if BG_SUPERVISOR_STARTED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let bg_audio = audio;
+    let bg_ytdlp_bin = resolve_bin_tool(&config.advanced.yt_dlp_path, "yt-dlp");
+    let bg_cache_dir = config.storage.cache_dir.clone();
+    let bg_quality = config.playback.audio_quality;
+    let bg_lossless = config.advanced.lossless_api_url.clone();
+    let bg_prev_3s = config.playback.prev_restarts_after_3s;
+    let bg_provider = config.playback.lyrics_provider;
+    std::thread::spawn(move || {
+        let resolve_and_play = |track: &Track| {
+            bg_audio.prepare_buffering(track.clone());
+            let t_title = track.title.clone();
+            let t_artist = track.artist.clone();
+            let t_album = track.album.clone();
+            let t_dur = track.duration;
+            let t_id = track.id.clone();
+            let prov = bg_provider;
+            std::thread::spawn(move || {
+                if let Some(real_lyrics) = MetadataScanner::fetch_lyrics_with_provider(
+                    &t_title,
+                    &t_artist,
+                    t_album.as_deref(),
+                    Some(t_dur),
+                    prov,
+                ) {
+                    update_shared_lyrics(&t_id, real_lyrics);
+                }
+            });
+            if let Some(ref p) = track.local_path {
+                let pb = PathBuf::from(p);
+                if pb.exists() {
+                    let _ = bg_audio.play_file(&pb);
+                    return;
+                }
+            }
+            let service = YtDlpService::new(&bg_ytdlp_bin, &bg_cache_dir);
+            if let Some(cached) = service.get_cached_path(&track.id) {
+                let _ = bg_audio.play_file(&cached);
+                return;
+            }
+            let lossless_opt = (!bg_lossless.trim().is_empty()).then_some(bg_lossless.as_str());
+            if let Ok(path) = service.download_and_cache_with_source(track, bg_quality, lossless_opt) {
+                let cur_id = bg_audio.status().current_track.map(|t| t.id);
+                if cur_id.as_deref() == Some(track.id.as_str()) {
+                    let _ = bg_audio.play_file(&path);
+                }
+            }
+        };
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let last_ui = LAST_UI_FRAME_MS.load(std::sync::atomic::Ordering::Relaxed);
+            let ui_asleep = last_ui == 0 || now_epoch_ms().saturating_sub(last_ui) > 550;
+            if !ui_asleep {
+                continue;
+            }
+            let wake_ctx = BG_SUPERVISOR_CTX
+                .get()
+                .and_then(|s| s.lock().ok().and_then(|g| g.clone()));
+            while let Some(cmd) = uphold_core::media_bridge::pop_media_command() {
+                match cmd {
+                    uphold_core::media_bridge::MediaCommand::Play => {
+                        let st = bg_audio.status();
+                        if st.state == uphold_audio::PlaybackState::Paused {
+                            bg_audio.resume();
+                        } else if st.state == uphold_audio::PlaybackState::Stopped {
+                            if let Some(t) = st.current_track {
+                                resolve_and_play(&t);
+                            } else if let Some(first) = shared_first_library_track() {
+                                resolve_and_play(&first);
+                            }
+                        }
+                    }
+                    uphold_core::media_bridge::MediaCommand::Pause => bg_audio.pause(),
+                    uphold_core::media_bridge::MediaCommand::PlayPause => {
+                        let st = bg_audio.status();
+                        if st.state == uphold_audio::PlaybackState::Stopped {
+                            if let Some(t) = st.current_track {
+                                resolve_and_play(&t);
+                            } else if let Some(first) = shared_first_library_track() {
+                                resolve_and_play(&first);
+                            }
+                        } else {
+                            bg_audio.toggle_play();
+                        }
+                    }
+                    uphold_core::media_bridge::MediaCommand::Stop => bg_audio.stop(),
+                    uphold_core::media_bridge::MediaCommand::SeekToMs(ms) => {
+                        bg_audio.seek((ms as f64) / 1000.0);
+                    }
+                    uphold_core::media_bridge::MediaCommand::Next => {
+                        if let Some(t) = bg_audio.pop_next() {
+                            resolve_and_play(&t);
+                        }
+                    }
+                    uphold_core::media_bridge::MediaCommand::Previous => {
+                        if bg_prev_3s && bg_audio.get_position_seconds() > 3.0 {
+                            bg_audio.seek(0.0);
+                        } else if let Some(t) = bg_audio.pop_previous() {
+                            resolve_and_play(&t);
+                        } else {
+                            bg_audio.seek(0.0);
+                        }
+                    }
+                    uphold_core::media_bridge::MediaCommand::PlayTrackId(tid) => {
+                        if let Some((track, upcoming)) = shared_find_track_and_queue(&tid, &bg_audio) {
+                            if !upcoming.is_empty() {
+                                bg_audio.set_queue(upcoming);
+                            }
+                            resolve_and_play(&track);
+                        }
+                    }
+                    uphold_core::media_bridge::MediaCommand::PlayPlaylistId(pid) => {
+                        if let Some(tracks) = shared_playlist_tracks(&pid) {
+                            if !tracks.is_empty() {
+                                bg_audio.set_playlist_queue(tracks);
+                                if let Some(first) = bg_audio.pop_next() {
+                                    resolve_and_play(&first);
+                                }
+                            }
+                        }
+                    }
+                    uphold_core::media_bridge::MediaCommand::PlaySearchQuery(query) => {
+                        if let Some(local_hit) = shared_search_local(&query) {
+                            resolve_and_play(&local_hit);
+                        } else {
+                            let service = YtDlpService::new(&bg_ytdlp_bin, &bg_cache_dir);
+                            if let Ok(res) = service.search(&query, 5) {
+                                if let Some(first) = res.tracks.into_iter().next() {
+                                    resolve_and_play(&first);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(ref c) = wake_ctx {
+                    c.request_repaint();
+                }
+            }
+            if let Some(auto_t) = bg_audio.update() {
+                resolve_and_play(&auto_t);
+                if let Some(ref c) = wake_ctx {
+                    c.request_repaint();
+                }
+            }
+            push_android_bridge_from_shared(&bg_audio);
+        }
+    });
 }
 
 impl UpholdApp {
     pub fn new(cc: &eframe::CreationContext<'_>, config_path: PathBuf) -> Self {
+        let egui_ctx = &cc.egui_ctx;
+        #[cfg(target_os = "windows")]
+        let hwnd_isize: Option<isize> = raw_window_handle::HasWindowHandle::window_handle(cc)
+            .ok()
+            .and_then(|wh| match wh.as_raw() {
+                raw_window_handle::RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+                _ => None,
+            });
+        #[cfg(not(target_os = "windows"))]
+        let hwnd_isize: Option<isize> = None;
         let mut config = AppConfig::load_or_create(&config_path).unwrap_or_default();
         let log_dir = config
             .storage
@@ -185,10 +493,7 @@ impl UpholdApp {
             }
             false
         };
-        let cache_stats = (
-            dir_size_bytes(&config.storage.cache_dir),
-            dir_size_bytes(&config.storage.artwork_dir),
-        );
+        let cache_stats = (0u64, 0u64);
         let db = Database::open(&config.storage.database_path)
             .unwrap_or_else(|_| Database::in_memory().unwrap());
         let audio = AudioEngine::shared();
@@ -197,6 +502,8 @@ impl UpholdApp {
         audio.set_mono_audio(config.playback.mono_audio);
         audio.set_pause_on_mute(config.playback.pause_on_mute);
         audio.set_speed(config.playback.default_speed);
+        audio.set_reverb(config.playback.reverb_preset, config.playback.reverb_mix);
+    audio.set_reverb(config.playback.reverb_preset, config.playback.reverb_mix);
         let ytdlp = YtDlpService::new(&config.advanced.yt_dlp_path, &config.storage.cache_dir);
 
         let library_tracks = db.get_all_tracks().unwrap_or_default();
@@ -242,22 +549,31 @@ impl UpholdApp {
         let show_setup_guide = !config.general.first_run_completed && !resume_active;
 
         let last_pixel_font = config.appearance.theme == uphold_core::models::ThemeMode::Pixel;
-        widgets::install_fonts_for_theme(&cc.egui_ctx, last_pixel_font);
+        widgets::install_fonts_for_theme(egui_ctx, last_pixel_font);
 
+        let simple_mode_init = config.appearance.simple_mode;
         let mut covers = CoverManager::new(&config.storage.artwork_dir);
-        covers.load_logo(&cc.egui_ctx);
-        covers.prewarm_embedded_covers(&cc.egui_ctx);
-        for t in recently_played.iter().take(8) {
-            covers.prewarm_disk_cover_for_track(&cc.egui_ctx, t);
-        }
-        for t in library_tracks.iter().take(10) {
-            covers.prewarm_disk_cover_for_track(&cc.egui_ctx, t);
-        }
-        for pl in playlists.iter().take(8) {
-            covers.prewarm_disk_cover_for_playlist(&cc.egui_ctx, pl);
-        }
+        covers.set_memory_budget(if simple_mode_init { 48 } else { 96 });
+        covers.load_logo(egui_ctx);
+        covers.spawn_disk_cache_prune(if simple_mode_init { 40 * 1024 * 1024 } else { 120 * 1024 * 1024 });
 
         let (playback_tx, playback_rx) = channel();
+        {
+            let tx_stats = playback_tx.clone();
+            let cdir = config.storage.cache_dir.clone();
+            let adir = config.storage.artwork_dir.clone();
+            let keep_cache = config.storage.keep_downloaded_cache;
+            let max_gb = config.storage.max_cache_gb;
+            let ctx_s = egui_ctx.clone();
+            std::thread::spawn(move || {
+                enforce_audio_cache_policy(&cdir, keep_cache, max_gb, None);
+                let a = dir_size_bytes(&cdir);
+                let b = dir_size_bytes(&adir);
+                let cached_ids = scan_cached_track_ids(&cdir);
+                let _ = tx_stats.send(AsyncPlaybackMsg::CacheStatsReady(a, b, cached_ids));
+                ctx_s.request_repaint();
+            });
+        }
         let session_path = config.storage.database_path.with_file_name("firebase_session.json");
         let firebase_session = firebase::load_session(&session_path);
         let selected_playlist_id = playlists.first().map(|p| p.id.clone());
@@ -270,163 +586,47 @@ impl UpholdApp {
             library_tracks.first().map(|t| t.id.as_str()).unwrap_or(""),
             &config.storage.artwork_dir,
         );
-        static BG_SUPERVISOR_CTX: std::sync::OnceLock<std::sync::Mutex<egui::Context>> = std::sync::OnceLock::new();
-        if let Some(slot) = BG_SUPERVISOR_CTX.get() {
-            if let Ok(mut guard) = slot.lock() {
-                *guard = cc.egui_ctx.clone();
-            }
-        } else if BG_SUPERVISOR_CTX.set(std::sync::Mutex::new(cc.egui_ctx.clone())).is_ok() {
-            let _flag = std::sync::Arc::clone(&bg_hidden_flag);
-            let bg_audio = audio.clone();
-            let bg_ytdlp_bin = resolve_bin_tool(&config.advanced.yt_dlp_path, "yt-dlp");
-            let bg_cache_dir = config.storage.cache_dir.clone();
-            let bg_quality = config.playback.audio_quality;
-            let bg_lossless = config.advanced.lossless_api_url.clone();
-            let bg_prev_3s = config.playback.prev_restarts_after_3s;
-            std::thread::spawn(move || {
-                let resolve_and_play = |track: &Track| {
-                    bg_audio.prepare_buffering(track.clone());
-                    let t_title = track.title.clone();
-                    let t_artist = track.artist.clone();
-                    let t_album = track.album.clone();
-                    let t_dur = track.duration;
-                    let t_id = track.id.clone();
-                    std::thread::spawn(move || {
-                        if let Some(real_lyrics) = MetadataScanner::fetch_lrclib(
-                            &t_title,
-                            &t_artist,
-                            t_album.as_deref(),
-                            Some(t_dur),
-                        ) {
-                            update_shared_lyrics(&t_id, real_lyrics);
-                        }
-                    });
-                    if let Some(ref p) = track.local_path {
-                        let pb = PathBuf::from(p);
-                        if pb.exists() {
-                            let _ = bg_audio.play_file(&pb);
-                            return;
-                        }
-                    }
-                    let service = YtDlpService::new(&bg_ytdlp_bin, &bg_cache_dir);
-                    if let Some(cached) = service.get_cached_path(&track.id) {
-                        let _ = bg_audio.play_file(&cached);
-                        return;
-                    }
-                    let lossless_opt = (!bg_lossless.trim().is_empty()).then_some(bg_lossless.as_str());
-                    if let Ok(path) = service.download_and_cache_with_source(track, bg_quality, lossless_opt) {
-                        let cur_id = bg_audio.status().current_track.map(|t| t.id);
-                        if cur_id.as_deref() == Some(track.id.as_str()) {
-                            let _ = bg_audio.play_file(&path);
-                        }
-                    }
-                };
-                loop {
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                    let last_ui = LAST_UI_FRAME_MS.load(std::sync::atomic::Ordering::Relaxed);
-                    let ui_asleep = last_ui == 0 || now_epoch_ms().saturating_sub(last_ui) > 550;
-                    if !ui_asleep {
-                        continue;
-                    }
-                    let wake_ctx = BG_SUPERVISOR_CTX.get().and_then(|s| s.lock().ok().map(|g| g.clone()));
-                    while let Some(cmd) = uphold_core::media_bridge::pop_media_command() {
-                        match cmd {
-                            uphold_core::media_bridge::MediaCommand::Play => {
-                                let st = bg_audio.status();
-                                if st.state == uphold_audio::PlaybackState::Paused {
-                                    bg_audio.resume();
-                                } else if st.state == uphold_audio::PlaybackState::Stopped {
-                                    if let Some(t) = st.current_track {
-                                        resolve_and_play(&t);
-                                    } else if let Some(first) = shared_first_library_track() {
-                                        resolve_and_play(&first);
-                                    }
-                                }
-                            }
-                            uphold_core::media_bridge::MediaCommand::Pause => bg_audio.pause(),
-                            uphold_core::media_bridge::MediaCommand::PlayPause => {
-                                let st = bg_audio.status();
-                                if st.state == uphold_audio::PlaybackState::Stopped {
-                                    if let Some(t) = st.current_track {
-                                        resolve_and_play(&t);
-                                    } else if let Some(first) = shared_first_library_track() {
-                                        resolve_and_play(&first);
-                                    }
-                                } else {
-                                    bg_audio.toggle_play();
-                                }
-                            }
-                            uphold_core::media_bridge::MediaCommand::Stop => bg_audio.stop(),
-                            uphold_core::media_bridge::MediaCommand::SeekToMs(ms) => {
-                                bg_audio.seek((ms as f64) / 1000.0);
-                            }
-                            uphold_core::media_bridge::MediaCommand::Next => {
-                                if let Some(t) = bg_audio.pop_next() {
-                                    resolve_and_play(&t);
-                                }
-                            }
-                            uphold_core::media_bridge::MediaCommand::Previous => {
-                                if bg_prev_3s && bg_audio.get_position_seconds() > 3.0 {
-                                    bg_audio.seek(0.0);
-                                } else if let Some(t) = bg_audio.pop_previous() {
-                                    resolve_and_play(&t);
-                                } else {
-                                    bg_audio.seek(0.0);
-                                }
-                            }
-                            uphold_core::media_bridge::MediaCommand::PlayTrackId(tid) => {
-                                if let Some((track, upcoming)) = shared_find_track_and_queue(&tid, &bg_audio) {
-                                    if !upcoming.is_empty() {
-                                        bg_audio.set_queue(upcoming);
-                                    }
-                                    resolve_and_play(&track);
-                                }
-                            }
-                            uphold_core::media_bridge::MediaCommand::PlayPlaylistId(pid) => {
-                                if let Some(mut tracks) = shared_playlist_tracks(&pid) {
-                                    if !tracks.is_empty() {
-                                        if bg_audio.is_shuffle() && tracks.len() > 1 {
-                                            bg_audio.set_queue(tracks);
-                                            if let Some(first) = bg_audio.pop_next() {
-                                                resolve_and_play(&first);
-                                            }
-                                        } else {
-                                            let first = tracks.remove(0);
-                                            bg_audio.set_queue(tracks);
-                                            resolve_and_play(&first);
-                                        }
-                                    }
-                                }
-                            }
-                            uphold_core::media_bridge::MediaCommand::PlaySearchQuery(query) => {
-                                if let Some(local_hit) = shared_search_local(&query) {
-                                    resolve_and_play(&local_hit);
-                                } else {
-                                    let service = YtDlpService::new(&bg_ytdlp_bin, &bg_cache_dir);
-                                    if let Ok(res) = service.search(&query, 5) {
-                                        if let Some(first) = res.tracks.into_iter().next() {
-                                            resolve_and_play(&first);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(ref c) = wake_ctx {
-                            c.request_repaint();
-                        }
-                    }
-                    if let Some(auto_t) = bg_audio.update() {
-                        resolve_and_play(&auto_t);
-                        if let Some(ref c) = wake_ctx {
-                            c.request_repaint();
-                        }
-                    }
-                    push_android_bridge_from_shared(&bg_audio);
-                }
-            });
-        }
+        start_background_supervisor(&config, audio.clone(), Some(egui_ctx.clone()));
 
-        let app = Self {
+        let cached_local_tracks: Vec<Track> = Vec::new();
+        let liked_track_ids: std::collections::HashSet<String> = library_tracks.iter().filter(|t| t.liked).map(|t| t.id.clone()).collect();
+        let cached_liked_count = liked_track_ids.len();
+        let cached_local_count = library_tracks.iter().filter(|t| t.is_local).count();
+        let last_style_key = (
+            config.appearance.theme,
+            config.appearance.accent_color.clone(),
+            config.appearance.custom_primary.clone(),
+            config.appearance.custom_secondary.clone(),
+            config.appearance.custom_background.clone(),
+            config.appearance.custom_text.clone(),
+            simple_mode_init,
+            config.appearance.compact_mode,
+            config.appearance.animations_enabled,
+        );
+        let last_cache_policy = (
+            config.storage.keep_downloaded_cache,
+            config.storage.max_cache_gb,
+        );
+        widgets::set_visual_flags(
+            config.appearance.disable_ambient_glow,
+            config.appearance.blur_enabled,
+            config.appearance.animations_enabled && !simple_mode_init,
+            config.appearance.compact_mode,
+        );
+        let init_pal = ThemePalette::from_config(&config.appearance);
+        theme::apply_style(
+            egui_ctx,
+            &init_pal,
+            config.appearance.compact_mode,
+            config.appearance.animations_enabled && !simple_mode_init,
+        );
+        let discovery_cache_path = config.storage.database_path.with_file_name("discovery_cache.json");
+        let cached_discovery = discovery::load_cached_feed(&discovery_cache_path).unwrap_or_default();
+        let init_history_sig = discovery::compute_history_sig(&recently_played);
+        let init_ram_lim = config.appearance.ram_limit_mb;
+        let init_cpu_lim = config.appearance.cpu_limit_pct;
+        let initial_stats = uphold_db::ListeningStats::default();
+        let mut app = Self {
             config,
             config_path,
             db,
@@ -439,6 +639,7 @@ impl UpholdApp {
             search_results_artists: Vec::new(),
             search_results_albums: Vec::new(),
             search_loading: false,
+            search_seq: 0,
             active_artist: None,
             artist_loading: false,
             artist_back_view: NavView::Home,
@@ -455,18 +656,27 @@ impl UpholdApp {
             lyrics: initial_lyrics,
             is_fullscreen: false,
             prev_fullscreen: false,
-            fullscreen_mode: FullscreenMode::Lyrics,
+            fullscreen_mode: if cfg!(target_os = "android") {
+                FullscreenMode::Vinyl
+            } else {
+                FullscreenMode::Lyrics
+            },
             pending_monitor_swap: 0,
             pending_re_fullscreen: false,
             playback_tx,
             playback_rx,
             is_mini_player: false,
             prev_mini_player: false,
+            mini_topmost_frames: 0,
+            dynamic_island: std::sync::Arc::new(parking_lot::Mutex::new(components::dynamic_island::IslandDeferredShared::default())),
+            volume_save_dirty_since: None,
+            encore_export_rect: None,
+            encore_export_awaiting_shot: false,
             show_lyrics_drawer: false,
             show_queue_drawer: false,
             show_audio_fx: false,
             sleep_timer: SleepTimerMode::Off,
-            platform: PlatformIntegration::new(cc, include_bytes!("../../../assets/brand/uphold-logo.png"), std::sync::Arc::clone(&bg_hidden_flag)),
+            platform: PlatformIntegration::new(egui_ctx, hwnd_isize, include_bytes!("../../../assets/brand/uphold-logo.png"), std::sync::Arc::clone(&bg_hidden_flag)),
             hidden_to_tray: false,
             bg_hidden_flag,
             allow_close: false,
@@ -479,19 +689,43 @@ impl UpholdApp {
             pending_guest_sync: false,
             ai_suggestions: Vec::new(),
             ai_status: None,
+            discovery_feed: cached_discovery,
+            last_discovery_sig: init_history_sig,
+            discovery_in_flight: false,
             preloading_ids: std::collections::HashSet::new(),
             show_setup_guide,
+            show_create_playlist_modal: false,
             covers,
-            loading_progress: 0.1,
-            loading_stage: if resume_active {
-                None
-            } else {
-                Some("Initializing UPHOLD 64-bit native engine...")
-            },
+            loading_progress: 0.08,
+            loading_stage: Some("Initializing UPHOLD native engine..."),
+            loading_covers_queued: false,
             last_cover_scan: std::time::Instant::now() - std::time::Duration::from_secs(5),
             last_pixel_font,
+            last_simple_mode: simple_mode_init,
+            last_resource_limits: (init_ram_lim, init_cpu_lim, simple_mode_init),
+            last_style_key,
+            last_cache_policy,
+            cached_local_tracks,
+            cached_liked_count,
+            liked_track_ids,
+            cached_track_ids: std::sync::Arc::new(std::collections::HashSet::new()),
+            gapless_prewarm_id: None,
+            cast: cast::CastManager::default(),
+            cast_modal_open: false,
+            listen_together: feature_widgets::ListenTogetherUiState::default(),
+            music_video: music_video::MusicVideoPlayer::default(),
+            pending_startup_playlist: std::env::var("UPHOLD_AUTO_PLAYLIST").ok().filter(|s| !s.trim().is_empty()).map(|name| {
+                let rep = std::env::var("UPHOLD_AUTO_REPEAT").ok().as_deref() == Some("1");
+                let shuf = std::env::var("UPHOLD_AUTO_SHUFFLE").ok().as_deref() == Some("1");
+                (name, rep, shuf)
+            }),
+            cached_local_count,
+            last_bridge_push: std::time::Instant::now(),
             last_cloud_sync: std::time::Instant::now(),
+            settings_sync_dirty_since: None,
+            home_embedded_warmed: false,
             preload_toast: None,
+            action_toast: None,
             available_update: None,
             update_state: std::sync::Arc::new(std::sync::Mutex::new(updater::UpdateState::default())),
             show_updated_modal,
@@ -500,6 +734,24 @@ impl UpholdApp {
             cache_stats,
             cache_status: None,
             diagnostics_status: None,
+            lyric_offset_sec: 0.0,
+            last_saved_lyric_offset: 0.0,
+            last_observed_track_id: None,
+            lyric_picker_open: false,
+            lyric_picker_loading: false,
+            lyric_candidates: Vec::new(),
+            pending_lrc_android_pick: false,
+            audio_picker_track: None,
+            audio_picker_loading: false,
+            audio_candidates: Vec::new(),
+            cached_stats: initial_stats,
+            last_stats_refresh: std::time::Instant::now(),
+            mobile_lib_section: mobile::LibrarySection::Collections,
+            mobile_settings_page: mobile::MobileSettingsPage::Root,
+            mobile_back_view: NavView::Home,
+            last_frame_instant: None,
+            fps_ema: 60.0,
+            ms_ema: 16.7,
         };
 
         if app.config.general.check_updates {
@@ -516,11 +768,152 @@ impl UpholdApp {
                 app.config.general.auto_update,
             );
         }
-        spawn_update_check(app.playback_tx.clone(), cc.egui_ctx.clone());
+        spawn_update_check(app.playback_tx.clone(), egui_ctx.clone());
+        app.apply_resource_limits();
+        let synced_name = firebase::effective_display_name(
+            app.firebase_session.as_ref(),
+            &app.config.general.user_name,
+        );
+        if !synced_name.is_empty() && synced_name != app.config.general.user_name {
+            app.config.general.user_name = synced_name;
+        }
+        app.spawn_discovery_refresh(egui_ctx, false);
 
-        app.spawn_cloud_pull(&cc.egui_ctx, "Cloud library synced.");
+        app.spawn_cloud_pull(egui_ctx, "Cloud library synced.");
+        if let Some(mut sess) = app.firebase_session.clone() {
+            if sess.username.as_deref().map(|u| u.trim().is_empty()).unwrap_or(true) {
+                let tx_p = app.playback_tx.clone();
+                let ctx_p = egui_ctx.clone();
+                let spath = app.config.storage.database_path.with_file_name("firebase_session.json");
+                std::thread::spawn(move || {
+                    if firebase::fetch_user_profile(&mut sess).is_ok() && sess.username.is_some() {
+                        let _ = tx_p.send(AsyncPlaybackMsg::ProfileReady {
+                            session: sess,
+                            session_path: spath,
+                        });
+                        ctx_p.request_repaint();
+                    }
+                });
+            }
+        }
 
         app
+    }
+
+    fn spawn_discovery_refresh(&mut self, ctx: &egui::Context, force_charts: bool) {
+        if self.discovery_in_flight {
+            return;
+        }
+        self.discovery_in_flight = true;
+        let cache_path = self.config.storage.database_path.with_file_name("discovery_cache.json");
+        let hist = self.recently_played.clone();
+        let lib_tracks = self.library_tracks.clone();
+        let tx = self.playback_tx.clone();
+        let ctx_c = ctx.clone();
+        std::thread::spawn(move || {
+            let feed = discovery::refresh_discovery_feed(&cache_path, hist, lib_tracks, force_charts);
+            let _ = tx.send(AsyncPlaybackMsg::DiscoveryReady(feed));
+            ctx_c.request_repaint();
+        });
+    }
+
+    fn apply_resource_limits(&mut self) {
+        let simple = self.config.appearance.simple_mode;
+        let eco = self.config.appearance.eco_mode;
+        let ram = self.config.appearance.ram_limit_mb;
+        let cpu = self.config.appearance.cpu_limit_pct.clamp(25, 100);
+        let hd_allowed = !eco && (ram == 0 || ram >= 193);
+        let hd_max_dim = if eco || (ram > 0 && ram <= 256) { 480 } else { 768 };
+        let hd_prewarm = !eco && (ram == 0 || ram >= 256);
+        let (mut max_tex, mut disk_mb) = match ram {
+            0 => (if simple { 14 } else { 18 }, if simple { 20 } else { 40 }),
+            1..=192 => (10, 16),
+            193..=384 => (if simple { 16 } else { 22 }, 36),
+            385..=768 => (if simple { 24 } else { 36 }, 64),
+            769..=1536 => (if simple { 36 } else { 54 }, 100),
+            _ => (if simple { 48 } else { 88 }, 180),
+        };
+        if eco {
+            max_tex = (max_tex / 2).max(8);
+            disk_mb = (disk_mb / 2).max(16);
+        }
+        let fetches = if eco {
+            1
+        } else {
+            match cpu {
+                0..=30 => 1,
+                31..=60 => 2,
+                61..=85 => 4,
+                _ => 8,
+            }
+        };
+        if ram > 0 && ram <= 192 {
+            self.cached_local_tracks.clear();
+            self.cached_local_tracks.shrink_to_fit();
+        }
+        self.covers.set_hd_allowed(hd_allowed);
+        self.covers.set_hd_config(hd_max_dim, hd_prewarm);
+        self.covers.set_memory_budget(max_tex);
+        self.covers.set_fetch_concurrency(fetches);
+        self.covers.spawn_disk_cache_prune(disk_mb * 1024 * 1024);
+        self.db.apply_memory_limit_mb(if ram == 0 { 128 } else { ram });
+        self.last_simple_mode = simple;
+        self.last_resource_limits = (ram, cpu, simple || eco);
+    }
+
+    fn import_lrc_bytes(&mut self, bytes: &[u8], file_label: &str) {
+        let content = String::from_utf8_lossy(bytes);
+        let mut parsed = MetadataScanner::parse_lrc(&content);
+        if !parsed.found {
+            let plain_lines: Vec<uphold_core::models::LyricLine> = content
+                .lines()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .map(|l| uphold_core::models::LyricLine {
+                    time_sec: 0.0,
+                    text: l.to_string(),
+                    words: Vec::new(),
+                    romaji: None,
+                })
+                .collect();
+            if !plain_lines.is_empty() {
+                let plain_text = plain_lines
+                    .iter()
+                    .map(|l| l.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                parsed = LyricsData {
+                    found: true,
+                    synced: false,
+                    lines: plain_lines,
+                    plain_lyrics: plain_text,
+                    source: "lrc-file".to_string(),
+                };
+            }
+        }
+        if parsed.found {
+            if let Some(cur) = self.audio.status().current_track {
+                let _ = self.db.save_track_lyrics(&cur.id, &parsed);
+                let _ = self.db.save_track_lyric_offset(&cur.id, 0.0);
+                update_shared_lyrics(&cur.id, parsed.clone());
+            }
+            let count = parsed.lines.len();
+            self.lyrics = parsed;
+            self.lyric_offset_sec = 0.0;
+            self.last_saved_lyric_offset = 0.0;
+            self.lyric_picker_open = false;
+            self.action_toast = Some((
+                format!("Imported {} lines from {}", count, file_label),
+                false,
+                std::time::Instant::now(),
+            ));
+        } else {
+            self.action_toast = Some((
+                "No lyrics found in selected file".to_string(),
+                true,
+                std::time::Instant::now(),
+            ));
+        }
     }
 
     fn apply_config_to_engine(&self) {
@@ -528,6 +921,7 @@ impl UpholdApp {
         uphold_core::content_filter::set_censor_enabled(self.config.playback.censor_bad_words);
         self.audio.set_crossfade_seconds(self.config.playback.crossfade_seconds);
         self.audio.set_mono_audio(self.config.playback.mono_audio);
+        self.audio.set_replay_gain(self.config.playback.replay_gain);
         self.audio.set_pause_on_mute(self.config.playback.pause_on_mute);
     }
 
@@ -568,17 +962,205 @@ impl UpholdApp {
         }
     }
 
-    fn sync_settings_to_cloud(&self) {
-        if let Some(sess) = self.firebase_session.clone() {
-            let cfg = self.config.clone();
-            std::thread::spawn(move || {
-                let _ = firebase::sync_user_settings(&sess, &cfg);
-            });
+    pub fn target_fps(&self) -> u32 {
+        self.config.appearance.target_fps
+    }
+
+    pub fn is_eco_mode(&self) -> bool {
+        self.config.appearance.eco_mode
+    }
+
+    pub fn min_frame_duration(&self) -> std::time::Duration {
+        if self.config.appearance.eco_mode {
+            return std::time::Duration::from_millis(50);
+        }
+        let cpu_lim = self.config.appearance.cpu_limit_pct.clamp(25, 100);
+        let cpu_fps_cap = match cpu_lim {
+            0..=30 => 24,
+            31..=60 => 40,
+            61..=85 => 60,
+            _ => u32::MAX,
+        };
+        let target = self.config.appearance.target_fps;
+        if target == 0 && cpu_fps_cap == u32::MAX {
+            return std::time::Duration::ZERO;
+        }
+        let raw_fps = if target == 0 { u32::MAX } else { target };
+        let fps = raw_fps.min(cpu_fps_cap).clamp(15, 240);
+        std::time::Duration::from_micros((1_000_000u64 / fps as u64).max(1000))
+    }
+
+    fn prewarm_listen_queue(&mut self, ctx: &egui::Context, queue: &[firebase::ListenQueueItem]) {
+        for (idx, item) in queue.iter().take(4).enumerate() {
+            if item.id.is_empty() {
+                continue;
+            }
+            let mut tr = Track::new(&item.id, &item.title, &item.artist);
+            tr.artwork_url = item.artwork_url.clone();
+            tr.duration = item.duration_sec;
+            self.covers.ensure_track_cover(ctx, &tr);
+            if idx < 2
+                && !self.preloading_ids.contains(&tr.id)
+                && self.ytdlp.get_cached_path(&tr.id).is_none()
+            {
+                self.preloading_ids.insert(tr.id.clone());
+                let ytdlp_bin = resolve_bin_tool(&self.config.advanced.yt_dlp_path, "yt-dlp");
+                let cache_dir = self.config.storage.cache_dir.clone();
+                let quality = self.config.playback.audio_quality;
+                let lossless_api_url = self.config.advanced.lossless_api_url.clone();
+                std::thread::spawn(move || {
+                    let svc = YtDlpService::new(&ytdlp_bin, &cache_dir);
+                    let lossless_url = lossless_api_url.trim();
+                    let lossless_opt = (!lossless_url.is_empty()).then_some(lossless_url);
+                    let _ = svc.download_and_cache_with_source(&tr, quality, lossless_opt);
+                });
+            }
+        }
+    }
+
+    fn sync_settings_to_cloud(&mut self) {
+        if self.firebase_session.is_some() {
+            self.settings_sync_dirty_since = Some(std::time::Instant::now());
+        }
+    }
+
+    fn flush_settings_cloud_if_dirty(&mut self) {
+        if let Some(since) = self.settings_sync_dirty_since {
+            if since.elapsed() >= std::time::Duration::from_secs(6) {
+                self.settings_sync_dirty_since = None;
+                if let Some(sess) = self.firebase_session.clone() {
+                    let cfg = self.config.clone();
+                    std::thread::spawn(move || {
+                        if !cfg.general.user_name.trim().is_empty() {
+                            let _ = firebase::update_auth_display_name(&sess, &cfg.general.user_name);
+                        }
+                        let _ = firebase::sync_user_settings(&sess, &cfg);
+                    });
+                }
+            }
+        }
+    }
+
+    fn handle_listen_together_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: feature_widgets::ListenTogetherAction,
+    ) {
+        let worker_url = self.config.general.listen_worker_url.clone();
+        match action {
+            feature_widgets::ListenTogetherAction::CreateRoom => {
+                if let Some(old) = self.listen_together.socket.take() {
+                    old.close(self.listen_together.is_host);
+                }
+                let code = firebase::generate_room_code();
+                let st = self.audio.status();
+                let host_name = firebase::effective_display_name(
+                    self.firebase_session.as_ref(),
+                    &self.config.general.user_name,
+                );
+                let host_uid = self
+                    .firebase_session
+                    .as_ref()
+                    .map(|s| s.uid.clone())
+                    .unwrap_or_else(|| "local-host".to_string());
+                let cur_tid = st.current_track.as_ref().map(|t| t.id.clone()).unwrap_or_default();
+                let cur_playing = st.state == uphold_audio::PlaybackState::Playing;
+                let queue_items: Vec<firebase::ListenQueueItem> = self
+                    .audio
+                    .queue()
+                    .into_iter()
+                    .take(8)
+                    .map(|t| firebase::ListenQueueItem {
+                        id: t.id,
+                        title: t.title,
+                        artist: t.artist,
+                        artwork_url: t.artwork_url,
+                        duration_sec: t.duration,
+                    })
+                    .collect();
+                let room = firebase::ListenRoomState {
+                    code: code.clone(),
+                    host_name,
+                    host_uid,
+                    track_id: cur_tid.clone(),
+                    track_title: st.current_track.as_ref().map(|t| t.title.clone()).unwrap_or_default(),
+                    track_artist: st.current_track.as_ref().map(|t| t.artist.clone()).unwrap_or_default(),
+                    artwork_url: st.current_track.as_ref().and_then(|t| t.artwork_url.clone()),
+                    duration_sec: st.duration_sec,
+                    position_sec: st.position_sec,
+                    is_playing: cur_playing,
+                    updated_epoch_ms: now_epoch_ms(),
+                    queue: queue_items,
+                };
+                self.listen_together.active_room = Some(room.clone());
+                self.listen_together.is_host = true;
+                self.listen_together.last_sent_track_id = cur_tid;
+                self.listen_together.last_sent_playing = cur_playing;
+                self.listen_together.status_msg = Some(format!("Room {} created!", code));
+                let handle = listen_sync::connect_room(
+                    &worker_url,
+                    &code,
+                    true,
+                    Some(room),
+                    self.playback_tx.clone(),
+                    ctx.clone(),
+                );
+                self.listen_together.socket = Some(handle);
+            }
+            feature_widgets::ListenTogetherAction::JoinRoom(code) => {
+                let clean: String = code
+                    .trim()
+                    .to_ascii_uppercase()
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric())
+                    .take(12)
+                    .collect();
+                if clean.len() < 4 {
+                    self.listen_together.status_msg = Some("Enter a valid room code.".to_string());
+                    return;
+                }
+                if let Some(old) = self.listen_together.socket.take() {
+                    old.close(self.listen_together.is_host);
+                }
+                self.listen_together.busy = true;
+                self.listen_together.is_host = false;
+                self.listen_together.status_msg = Some(format!("Joining room {}...", clean));
+                let handle = listen_sync::connect_room(
+                    &worker_url,
+                    &clean,
+                    false,
+                    None,
+                    self.playback_tx.clone(),
+                    ctx.clone(),
+                );
+                self.listen_together.socket = Some(handle);
+            }
+            feature_widgets::ListenTogetherAction::LeaveRoom => {
+                let was_host = self.listen_together.is_host;
+                if let Some(sock) = self.listen_together.socket.take() {
+                    sock.close(was_host);
+                }
+                self.listen_together.active_room = None;
+                self.listen_together.is_host = false;
+                self.listen_together.expected_track_id.clear();
+                self.listen_together.last_sent_track_id.clear();
+                self.listen_together.status_msg = Some("Left room.".to_string());
+            }
+            feature_widgets::ListenTogetherAction::None => {}
         }
     }
 
     fn refresh_data(&mut self) {
         if let Ok(tracks) = self.db.get_all_tracks() {
+            self.liked_track_ids = tracks.iter().filter(|t| t.liked).map(|t| t.id.clone()).collect();
+            self.cached_liked_count = self.liked_track_ids.len();
+            self.cached_local_count = tracks.iter().filter(|t| t.is_local).count();
+            if self.current_view == NavView::LocalMusic {
+                self.cached_local_tracks = tracks.iter().filter(|t| t.is_local).cloned().collect();
+            } else {
+                self.cached_local_tracks.clear();
+                self.cached_local_tracks.shrink_to_fit();
+            }
             self.library_tracks = tracks;
         }
         if let Ok(recent) = self.db.get_recently_played(10) {
@@ -666,19 +1248,73 @@ impl UpholdApp {
             return;
         }
 
+        let mut track = track;
+        if !self.listen_together.is_host
+            && self.listen_together.active_room.is_some()
+            && !self.listen_together.applying_room_sync
+            && track.id != self.listen_together.expected_track_id
+        {
+            if let Some(sock) = self.listen_together.socket.take() {
+                sock.close(false);
+            }
+            self.listen_together.active_room = None;
+            self.listen_together.expected_track_id.clear();
+            self.listen_together.status_msg = Some(crate::i18n::t("Disconnected: you switched songs.").to_string());
+        }
+        if let Ok(Some(db_tr)) = self.db.get_track(&track.id) {
+            if let Some(ref s_url) = db_tr.stream_url {
+                if !s_url.is_empty() && track.stream_url.as_deref() != Some(s_url.as_str()) {
+                    track.stream_url = Some(s_url.clone());
+                }
+            }
+        }
+
         info!("Starting playback for track: {} - {}", track.artist, track.title);
+        let ta_key = format!("ta:{}|{}", track.title.trim().to_lowercase(), track.artist.trim().to_lowercase());
+        let saved_lyric_prefs = self
+            .db
+            .get_track_lyrics_prefs(&track.id)
+            .ok()
+            .flatten()
+            .or_else(|| self.db.get_track_lyrics_prefs(&ta_key).ok().flatten());
+        let saved_offset = saved_lyric_prefs.as_ref().map(|(_, off)| *off).unwrap_or(0.0);
+        let saved_lyrics = saved_lyric_prefs.and_then(|(lyr, _)| lyr);
+        self.lyric_offset_sec = saved_offset;
+        self.last_saved_lyric_offset = saved_offset;
+        self.last_observed_track_id = Some(track.id.clone());
         if self.config.general.last_track_id != track.id {
             self.config.general.last_track_id = track.id.clone();
             if self.config.general.resume_on_startup {
                 let _ = self.config.save(&self.config_path);
             }
         }
-        let _ = self.db.record_play(&track.id);
+        if self.config.general.collect_listening_stats {
+            let _ = self.db.record_play(&track.id);
+            if self.config.general.sync_listening_stats {
+                if let Some(sess) = self.firebase_session.clone() {
+                    let sync_track = self.db.get_track(&track.id).ok().flatten().unwrap_or_else(|| {
+                        let mut t = track.clone();
+                        t.play_count = t.play_count.saturating_add(1);
+                        t
+                    });
+                    std::thread::spawn(move || {
+                        let _ = firebase::sync_song_with_stats(&sess, &sync_track, true);
+                    });
+                }
+            }
+        }
         self.covers.ensure_track_cover(ctx, &track);
 
-        let sample = MetadataScanner::get_sample_lyrics_for_track(&track.title, &track.artist);
-        self.lyrics = sample.clone();
-        update_shared_lyrics(&track.id, sample);
+        let has_saved_lyrics = if let Some(lyr) = saved_lyrics {
+            self.lyrics = lyr.clone();
+            update_shared_lyrics(&track.id, lyr);
+            true
+        } else {
+            let sample = MetadataScanner::get_sample_lyrics_for_track(&track.title, &track.artist);
+            self.lyrics = sample.clone();
+            update_shared_lyrics(&track.id, sample);
+            false
+        };
 
         let cached_path = if let Some(ref p) = track.local_path {
             let pb = PathBuf::from(p);
@@ -691,6 +1327,12 @@ impl UpholdApp {
             let mut t_with_path = track.clone();
             t_with_path.local_path = Some(path.to_string_lossy().to_string());
             if self.audio.play_track(t_with_path).is_ok() {
+                if let Some((ref sid, spos)) = self.listen_together.pending_listen_seek {
+                    if sid == &track.id && spos > 0.5 {
+                        self.audio.seek(spos);
+                        self.listen_together.pending_listen_seek = None;
+                    }
+                }
                 true
             } else {
                 log::warn!(
@@ -724,21 +1366,58 @@ impl UpholdApp {
                 std::sync::atomic::AtomicU64::new(1);
             let stream_seq = CHUNK_PART_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
+            let instant_playback = self.config.playback.instant_playback;
             std::thread::spawn(move || {
                 let (target, _) = uphold_ytdlp::track_ytdlp_target(&track_clone);
+                let safe_id: String = track_clone
+                    .id
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
 
-                if !cfg!(target_os = "android") {
-                    let safe_id: String = track_clone
-                        .id
-                        .chars()
-                        .map(|c| {
-                            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                                c
-                            } else {
-                                '_'
+                if instant_playback {
+                    let service = YtDlpService::new(&ytdlp_bin, &cache_dir);
+                    if let Some((audio_url, ua, _cl, final_m4a)) = service.resolve_instant_audio_stream(&track_clone) {
+                        let part_path = cache_dir.join(format!("{}.{}.m4a.part", safe_id, stream_seq));
+                        if let Ok((dl_state, stream)) = uphold_audio::chunked::start_chunked_download_with_ua(
+                            audio_url,
+                            ua,
+                            part_path,
+                            final_m4a,
+                        ) {
+                            let cur_id = bg_audio.status().current_track.map(|t| t.id);
+                            if cur_id.as_deref() != Some(track_clone.id.as_str()) {
+                                dl_state.cancel();
+                                return;
                             }
-                        })
-                        .collect();
+                            let last_ui = LAST_UI_FRAME_MS.load(std::sync::atomic::Ordering::Relaxed);
+                            let is_bg = last_ui > 0 && now_epoch_ms().saturating_sub(last_ui) > 550;
+                            if is_bg {
+                                if bg_audio.play_chunked_m4a_stream(stream, dl_state.clone()).is_ok() {
+                                    ctx_c.request_repaint();
+                                    return;
+                                }
+                                dl_state.cancel();
+                            } else {
+                                let _ = tx.send(AsyncPlaybackMsg::ChunkedM4aStreamReady {
+                                    track_id: track_clone.id,
+                                    stream,
+                                    dl_state,
+                                });
+                                ctx_c.request_repaint();
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                if instant_playback && !cfg!(target_os = "android") {
                     let part_path = cache_dir.join(format!("{}.{}.mp3.part", safe_id, stream_seq));
                     let final_path = cache_dir.join(format!("{}.mp3", safe_id));
 
@@ -750,13 +1429,28 @@ impl UpholdApp {
                         final_path,
                     ) {
                         Ok((dl_state, stream)) => {
-                            let _ = tx.send(AsyncPlaybackMsg::ChunkedStreamReady {
-                                track_id: track_clone.id,
-                                stream,
-                                dl_state,
-                            });
-                            ctx_c.request_repaint();
-                            return;
+                            let cur_id = bg_audio.status().current_track.map(|t| t.id);
+                            if cur_id.as_deref() != Some(track_clone.id.as_str()) {
+                                dl_state.cancel();
+                                return;
+                            }
+                            let last_ui = LAST_UI_FRAME_MS.load(std::sync::atomic::Ordering::Relaxed);
+                            let is_bg = last_ui > 0 && now_epoch_ms().saturating_sub(last_ui) > 550;
+                            if is_bg {
+                                if bg_audio.play_chunked_stream(stream, dl_state.clone()).is_ok() {
+                                    ctx_c.request_repaint();
+                                    return;
+                                }
+                                dl_state.cancel();
+                            } else {
+                                let _ = tx.send(AsyncPlaybackMsg::ChunkedStreamReady {
+                                    track_id: track_clone.id,
+                                    stream,
+                                    dl_state,
+                                });
+                                ctx_c.request_repaint();
+                                return;
+                            }
                         }
                         Err(e) => {
                             log::warn!(
@@ -765,6 +1459,11 @@ impl UpholdApp {
                             );
                         }
                     }
+                }
+
+                let cur_id = bg_audio.status().current_track.map(|t| t.id);
+                if cur_id.as_deref() != Some(track_clone.id.as_str()) {
+                    return;
                 }
 
                 let service = YtDlpService::new(&ytdlp_bin, &cache_dir);
@@ -777,7 +1476,10 @@ impl UpholdApp {
                         if is_bg {
                             let cur_id = bg_audio.status().current_track.map(|t| t.id);
                             if cur_id.as_deref() == Some(track_clone.id.as_str()) {
-                                let _ = bg_audio.play_file(&path);
+                                if let Err(e) = bg_audio.play_file(&path) {
+                                    log::warn!("Background play_file failed for {}: {}", track_clone.id, e);
+                                    bg_audio.stop();
+                                }
                             }
                         } else {
                             let _ = tx.send(AsyncPlaybackMsg::AudioReady {
@@ -798,27 +1500,33 @@ impl UpholdApp {
             });
         }
 
-        let lyrics_tx = self.playback_tx.clone();
-        let track_title = track.title.clone();
-        let track_artist = track.artist.clone();
-        let track_album = track.album.clone();
-        let track_duration = track.duration;
-        let track_id = track.id.clone();
+        if !has_saved_lyrics {
+            let lyrics_tx = self.playback_tx.clone();
+            let ctx_lyr = ctx.clone();
+            let track_title = track.title.clone();
+            let track_artist = track.artist.clone();
+            let track_album = track.album.clone();
+            let track_duration = track.duration;
+            let track_id = track.id.clone();
+            let lyrics_provider = self.config.playback.lyrics_provider;
 
-        std::thread::spawn(move || {
-            if let Some(real_lyrics) = MetadataScanner::fetch_lrclib(
-                &track_title,
-                &track_artist,
-                track_album.as_deref(),
-                Some(track_duration),
-            ) {
-                update_shared_lyrics(&track_id, real_lyrics.clone());
-                let _ = lyrics_tx.send(AsyncPlaybackMsg::LyricsReady {
-                    track_id,
-                    lyrics: real_lyrics,
-                });
-            }
-        });
+            std::thread::spawn(move || {
+                if let Some(real_lyrics) = MetadataScanner::fetch_lyrics_with_provider(
+                    &track_title,
+                    &track_artist,
+                    track_album.as_deref(),
+                    Some(track_duration),
+                    lyrics_provider,
+                ) {
+                    update_shared_lyrics(&track_id, real_lyrics.clone());
+                    let _ = lyrics_tx.send(AsyncPlaybackMsg::LyricsReady {
+                        track_id,
+                        lyrics: real_lyrics,
+                    });
+                    ctx_lyr.request_repaint();
+                }
+            });
+        }
 
         self.refresh_data();
     }
@@ -835,6 +1543,7 @@ struct SharedMediaState {
 static SHARED_MEDIA_STATE: std::sync::OnceLock<std::sync::Mutex<SharedMediaState>> =
     std::sync::OnceLock::new();
 
+#[cfg(target_os = "android")]
 fn init_shared_media_state(
     library: &[Track],
     playlists: &[Playlist],
@@ -860,6 +1569,17 @@ fn init_shared_media_state(
     }
 }
 
+#[cfg(not(target_os = "android"))]
+fn init_shared_media_state(
+    _library: &[Track],
+    _playlists: &[Playlist],
+    _lyrics: &LyricsData,
+    _track_id: &str,
+    _artwork_dir: &std::path::Path,
+) {
+}
+
+#[cfg(target_os = "android")]
 fn sync_shared_catalog(library: &[Track], playlists: &[Playlist]) {
     if let Some(slot) = SHARED_MEDIA_STATE.get() {
         if let Ok(mut st) = slot.lock() {
@@ -868,6 +1588,9 @@ fn sync_shared_catalog(library: &[Track], playlists: &[Playlist]) {
         }
     }
 }
+
+#[cfg(not(target_os = "android"))]
+fn sync_shared_catalog(_library: &[Track], _playlists: &[Playlist]) {}
 
 fn update_shared_lyrics(track_id: &str, lyrics: LyricsData) {
     if let Some(slot) = SHARED_MEDIA_STATE.get() {
@@ -950,19 +1673,38 @@ fn shared_search_local(query: &str) -> Option<Track> {
         .cloned()
 }
 
-fn compute_active_lyric_line(lyrics: &LyricsData, pos_sec: f64) -> String {
+fn compute_widget_lyric_window(lyrics: &LyricsData, pos_sec: f64) -> (String, String, String) {
     if lyrics.lines.is_empty() {
-        return String::new();
+        return (String::new(), String::new(), String::new());
     }
-    let mut active = "";
-    for line in &lyrics.lines {
-        if pos_sec + 0.12 >= line.time_sec {
-            active = line.text.trim();
+    let mut active_idx = 0usize;
+    for (i, line) in lyrics.lines.iter().enumerate() {
+        if pos_sec + 0.14 >= line.time_sec {
+            active_idx = i;
         } else {
             break;
         }
     }
-    active.to_string()
+    let prev = (0..active_idx)
+        .rev()
+        .find_map(|i| {
+            let t = lyrics.lines[i].text.trim();
+            if !t.is_empty() { Some(t.to_string()) } else { None }
+        })
+        .unwrap_or_default();
+    let cur_raw = lyrics.lines[active_idx].text.trim();
+    let active = if cur_raw.is_empty() {
+        "• • •".to_string()
+    } else {
+        cur_raw.to_string()
+    };
+    let next = (active_idx + 1..lyrics.lines.len())
+        .find_map(|i| {
+            let t = lyrics.lines[i].text.trim();
+            if !t.is_empty() { Some(t.to_string()) } else { None }
+        })
+        .unwrap_or_default();
+    (prev, active, next)
 }
 
 fn push_android_bridge_from_shared(audio: &AudioEngine) {
@@ -973,11 +1715,11 @@ fn push_android_bridge_from_shared(audio: &AudioEngine) {
     let Ok(st) = slot.lock() else {
         return;
     };
-    let (title, artist, album, active_lyric, cover_path) = if let Some(ref tr) = status.current_track {
-        let lyr = if st.lyrics_track_id == tr.id {
-            compute_active_lyric_line(&st.lyrics, status.position_sec)
+    let (title, artist, album, prev_lyric, active_lyric, next_lyric, cover_path) = if let Some(ref tr) = status.current_track {
+        let (pl, al, nl) = if st.lyrics_track_id == tr.id {
+            compute_widget_lyric_window(&st.lyrics, status.position_sec)
         } else {
-            String::new()
+            (String::new(), String::new(), String::new())
         };
         let safe: String = tr
             .id
@@ -997,13 +1739,17 @@ fn push_android_bridge_from_shared(audio: &AudioEngine) {
                 .as_deref()
                 .map(|a| uphold_core::content_filter::maybe_censor(a).into_owned())
                 .unwrap_or_default(),
-            uphold_core::content_filter::maybe_censor(&lyr).into_owned(),
+            uphold_core::content_filter::maybe_censor(&pl).into_owned(),
+            uphold_core::content_filter::maybe_censor(&al).into_owned(),
+            uphold_core::content_filter::maybe_censor(&nl).into_owned(),
             cp,
         )
     } else {
         (
             "UPHOLD".to_string(),
             "Ready to play".to_string(),
+            String::new(),
+            String::new(),
             String::new(),
             String::new(),
             String::new(),
@@ -1082,7 +1828,9 @@ fn push_android_bridge_from_shared(audio: &AudioEngine) {
             title,
             artist,
             album,
+            prev_lyric,
             active_lyric,
+            next_lyric,
             cover_path,
             playing,
             buffering,
@@ -1111,13 +1859,239 @@ fn now_epoch_ms() -> u64 {
 }
 
 impl eframe::App for UpholdApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        egui::Rgba::TRANSPARENT.to_array()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         LAST_UI_FRAME_MS.store(now_epoch_ms(), std::sync::atomic::Ordering::Relaxed);
-        let auto_next_track = self.audio.update();
+        i18n::set_active_language(&self.config.general.language);
+        let is_px_lang = self.config.appearance.theme == uphold_core::models::ThemeMode::Pixel;
+        widgets::ensure_fonts_for_language(ctx, &self.config.general.language, is_px_lang);
+        if let Some((pl_query, want_repeat, want_shuffle)) = self.pending_startup_playlist.take() {
+            let q = pl_query.trim().to_lowercase();
+            if let Some(pl) = self.playlists.iter().find(|p| p.title.trim().to_lowercase() == q).cloned()
+                .or_else(|| self.playlists.iter().find(|p| p.title.to_lowercase().contains(&q)).cloned())
+            {
+                if !pl.tracks.is_empty() {
+                    self.loading_stage = None;
+                    self.selected_playlist_id = Some(pl.id.clone());
+                    self.current_view = NavView::Playlists;
+                    self.audio.set_repeat(want_repeat);
+                    self.audio.set_shuffle(want_shuffle);
+                    let mut tracks = pl.tracks.clone();
+                    if want_shuffle && tracks.len() > 1 {
+                        let seed = now_epoch_ms();
+                        let start_idx = (seed as usize) % tracks.len();
+                        tracks.rotate_left(start_idx);
+                    }
+                    let first = tracks[0].clone();
+                    self.audio.set_playlist_queue(tracks);
+                    if self.audio.status().volume <= 0.01 {
+                        self.audio.set_volume(0.65);
+                    }
+                    self.start_or_resolve_track(ctx, first);
+                    info!("Auto-started playlist '{}' (repeat={}, shuffle={})", pl.title, want_repeat, want_shuffle);
+                }
+            }
+        }
+        let pre_status = self.audio.status();
+        let was_playing_before_update = pre_status.state == uphold_audio::PlaybackState::Playing;
+        let mut auto_next_track = self.audio.update();
+        if auto_next_track.is_none()
+            && was_playing_before_update
+            && self.config.playback.autoplay_recommendations
+            && !self.audio.is_repeat()
+            && self.audio.queue().is_empty()
+            && self.audio.status().state == uphold_audio::PlaybackState::Stopped
+        {
+            if let Some(ref finished_tr) = pre_status.current_track {
+                let artist_low = finished_tr.artist.to_lowercase();
+                let candidate = self
+                    .library_tracks
+                    .iter()
+                    .find(|t| t.id != finished_tr.id && t.artist.to_lowercase() == artist_low)
+                    .or_else(|| {
+                        if self.library_tracks.len() > 1 {
+                            let idx = (now_epoch_ms() as usize) % self.library_tracks.len();
+                            self.library_tracks
+                                .iter()
+                                .cycle()
+                                .skip(idx)
+                                .take(self.library_tracks.len())
+                                .find(|t| t.id != finished_tr.id)
+                        } else {
+                            None
+                        }
+                    })
+                    .cloned();
+                if let Some(rec) = candidate {
+                    auto_next_track = Some(rec);
+                }
+            }
+        }
+        if self.config.playback.gapless_playback && pre_status.state == uphold_audio::PlaybackState::Playing {
+            let rem = pre_status.duration_sec - pre_status.position_sec;
+            if pre_status.duration_sec > 15.0 && rem > 0.5 && rem <= 12.0 {
+                if let Some(next_tr) = self.audio.queue().first().cloned() {
+                    if rem <= 5.0
+                        && self.config.playback.crossfade_seconds == 0
+                        && !self.audio.is_gapless_queued_for(&next_tr.id)
+                    {
+                        let ready_path = next_tr
+                            .local_path
+                            .as_ref()
+                            .map(PathBuf::from)
+                            .filter(|p| p.exists())
+                            .or_else(|| {
+                                let ytdlp_bin = resolve_bin_tool(&self.config.advanced.yt_dlp_path, "yt-dlp");
+                                let svc = YtDlpService::new(&ytdlp_bin, &self.config.storage.cache_dir);
+                                svc.get_cached_path(&next_tr.id)
+                            });
+                        if let Some(p) = ready_path {
+                            let _ = self.audio.queue_gapless_file(next_tr.clone(), &p);
+                        }
+                    }
+                    if !next_tr.is_local
+                        && !self.cached_track_ids.contains(&next_tr.id)
+                        && self.gapless_prewarm_id.as_deref() != Some(next_tr.id.as_str())
+                    {
+                        self.gapless_prewarm_id = Some(next_tr.id.clone());
+                        let ytdlp_bin = resolve_bin_tool(&self.config.advanced.yt_dlp_path, "yt-dlp");
+                        let cache_dir = self.config.storage.cache_dir.clone();
+                        let quality = self.config.playback.audio_quality;
+                        let lossless_api_url = self.config.advanced.lossless_api_url.clone();
+                        let tx = self.playback_tx.clone();
+                        let ctx_c = ctx.clone();
+                        std::thread::spawn(move || {
+                            let service = YtDlpService::new(&ytdlp_bin, &cache_dir);
+                            let lossless_url = lossless_api_url.trim();
+                            let lossless_opt = (!lossless_url.is_empty()).then_some(lossless_url);
+                            if service.download_and_cache_with_source(&next_tr, quality, lossless_opt).is_ok() {
+                                let _ = tx.send(AsyncPlaybackMsg::OfflineDownloadReady {
+                                    track_id: next_tr.id,
+                                    title: next_tr.title,
+                                    silent: true,
+                                });
+                                ctx_c.request_repaint();
+                            }
+                        });
+                    }
+                }
+            }
+        }
         self.covers.poll_updates(ctx);
 
         while let Ok(msg) = self.playback_rx.try_recv() {
             match msg {
+                AsyncPlaybackMsg::ChunkedM4aStreamReady { track_id, stream, dl_state } => {
+                    let cur_track = self.audio.status().current_track;
+                    let cur_id = cur_track.as_ref().map(|t| t.id.clone());
+                    if cur_id.as_deref() == Some(&track_id) {
+                        info!("Instant M4A chunk 0 ready for {}, starting progressive playback", track_id);
+                        if let Err(e) = self.audio.play_chunked_m4a_stream(stream, dl_state.clone()) {
+                            log::warn!("Instant M4A decode fallback for {}: {}", track_id, e);
+                            dl_state.cancel();
+                            if let Some(tr) = cur_track {
+                                let ytdlp_bin = resolve_bin_tool(&self.config.advanced.yt_dlp_path, "yt-dlp");
+                                let cache_dir = self.config.storage.cache_dir.clone();
+                                let quality = self.config.playback.audio_quality;
+                                let lossless_api_url = self.config.advanced.lossless_api_url.clone();
+                                let tx = self.playback_tx.clone();
+                                let ctx_c = ctx.clone();
+                                std::thread::spawn(move || {
+                                    let service = YtDlpService::new(&ytdlp_bin, &cache_dir);
+                                    let lossless_url = lossless_api_url.trim();
+                                    let lossless_opt = (!lossless_url.is_empty()).then_some(lossless_url);
+                                    match service.download_and_cache_with_source(&tr, quality, lossless_opt) {
+                                        Ok(path) => {
+                                            let _ = tx.send(AsyncPlaybackMsg::AudioReady { track_id: tr.id, path });
+                                        }
+                                        Err(err) => {
+                                            let _ = tx.send(AsyncPlaybackMsg::DownloadFailed { track_id: tr.id, error: err.to_string() });
+                                        }
+                                    }
+                                    ctx_c.request_repaint();
+                                });
+                            }
+                        }
+                    } else {
+                        dl_state.cancel();
+                    }
+                }
+                AsyncPlaybackMsg::ListenRoomJoined(res) => {
+                    self.listen_together.busy = false;
+                    match res {
+                        Ok(room) => {
+                            self.listen_together.status_msg = Some(format!("Joined room {}", room.code));
+                            self.listen_together.is_host = false;
+                            let cur_status = self.audio.status();
+                            let cur_id = cur_status.current_track.as_ref().map(|t| t.id.as_str()).unwrap_or("");
+                            if !room.track_id.is_empty() && cur_id != room.track_id {
+                                self.listen_together.pending_listen_seek =
+                                    (room.position_sec > 0.5).then(|| (room.track_id.clone(), room.position_sec));
+                                let mut tr = Track::new(&room.track_id, &room.track_title, &room.track_artist);
+                                tr.artwork_url = room.artwork_url.clone();
+                                tr.duration = room.duration_sec;
+                                self.listen_together.applying_room_sync = true;
+                                self.listen_together.expected_track_id = room.track_id.clone();
+                                self.start_or_resolve_track(ctx, tr);
+                                self.listen_together.applying_room_sync = false;
+                            } else if !room.track_id.is_empty() && room.position_sec > 0.5 {
+                                self.audio.seek(room.position_sec);
+                            }
+                            if !room.is_playing && self.audio.status().state == uphold_audio::PlaybackState::Playing {
+                                self.audio.pause();
+                            }
+                            self.prewarm_listen_queue(ctx, &room.queue);
+                            self.listen_together.active_room = Some(room);
+                        }
+                        Err(e) => {
+                            if let Some(sock) = self.listen_together.socket.take() {
+                                sock.close(false);
+                            }
+                            self.listen_together.active_room = None;
+                            self.listen_together.status_msg = Some(e);
+                        }
+                    }
+                }
+                AsyncPlaybackMsg::ListenRoomEvent { event, room } => {
+                    if !self.listen_together.is_host && self.listen_together.active_room.is_some() {
+                        let cur_status = self.audio.status();
+                        let cur_id = cur_status.current_track.as_ref().map(|t| t.id.as_str()).unwrap_or("");
+                        if (event == "track_change" || cur_id != room.track_id) && !room.track_id.is_empty() {
+                            if cur_id != room.track_id {
+                                let mut tr = Track::new(&room.track_id, &room.track_title, &room.track_artist);
+                                tr.artwork_url = room.artwork_url.clone();
+                                tr.duration = room.duration_sec;
+                                self.listen_together.applying_room_sync = true;
+                                self.listen_together.expected_track_id = room.track_id.clone();
+                                self.start_or_resolve_track(ctx, tr);
+                                self.listen_together.applying_room_sync = false;
+                            }
+                        }
+                        if !room.track_id.is_empty() {
+                            let post_state = self.audio.status().state;
+                            if room.is_playing && post_state == uphold_audio::PlaybackState::Paused {
+                                self.audio.resume();
+                            } else if !room.is_playing && post_state == uphold_audio::PlaybackState::Playing {
+                                self.audio.pause();
+                            }
+                        }
+                        self.prewarm_listen_queue(ctx, &room.queue);
+                        self.listen_together.active_room = Some(room);
+                    }
+                }
+                AsyncPlaybackMsg::ListenRoomEnded(reason) => {
+                    self.listen_together.busy = false;
+                    self.listen_together.socket = None;
+                    self.listen_together.active_room = None;
+                    self.listen_together.expected_track_id.clear();
+                    self.listen_together.status_msg = Some(reason);
+                }
+                AsyncPlaybackMsg::ListenRoomStatus(msg) => {
+                    self.listen_together.status_msg = Some(msg);
+                }
                 AsyncPlaybackMsg::ChunkedStreamReady { track_id, stream, dl_state } => {
                     let cur_track = self.audio.status().current_track;
                     let cur_id = cur_track.as_ref().map(|t| t.id.clone());
@@ -1154,19 +2128,98 @@ impl eframe::App for UpholdApp {
                                     ctx_c.request_repaint();
                                 });
                             }
+                        } else if let Some((ref sid, spos)) = self.listen_together.pending_listen_seek {
+                            if sid == &track_id && spos > 0.5 {
+                                self.audio.seek(spos);
+                                self.listen_together.pending_listen_seek = None;
+                            }
                         }
                     } else {
                         dl_state.cancel();
                     }
                 }
                 AsyncPlaybackMsg::AudioReady { track_id, path } => {
+                    if !self.cached_track_ids.contains(&track_id) {
+                        let mut next = (*self.cached_track_ids).clone();
+                        next.insert(track_id.clone());
+                        self.cached_track_ids = std::sync::Arc::new(next);
+                        ctx.data_mut(|d| {
+                            d.insert_temp(
+                                egui::Id::new("uphold_cached_track_ids"),
+                                std::sync::Arc::clone(&self.cached_track_ids),
+                            );
+                        });
+                    }
                     let cur_id = self.audio.status().current_track.as_ref().map(|t| t.id.clone());
                     if cur_id.as_deref() == Some(&track_id) {
                         info!("Async audio download ready for {}: {:?}", track_id, path);
-                        let _ = self.audio.play_file_at(&path, Duration::ZERO);
+                        let start_at = if let Some((ref sid, spos)) = self.listen_together.pending_listen_seek {
+                            if sid == &track_id && spos > 0.5 {
+                                let d = Duration::from_secs_f64(spos);
+                                self.listen_together.pending_listen_seek = None;
+                                d
+                            } else {
+                                Duration::ZERO
+                            }
+                        } else {
+                            Duration::ZERO
+                        };
+                        if let Err(e) = self.audio.play_file_at(&path, start_at) {
+                            log::warn!("Async play_file_at failed for {}: {}", track_id, e);
+                            self.audio.stop();
+                        }
+                    }
+                    if !self.config.storage.keep_downloaded_cache || self.config.storage.max_cache_gb > 0 {
+                        let cdir = self.config.storage.cache_dir.clone();
+                        let adir = self.config.storage.artwork_dir.clone();
+                        let keep = self.config.storage.keep_downloaded_cache;
+                        let max_gb = self.config.storage.max_cache_gb;
+                        let pin = cur_id.or(Some(track_id));
+                        let tx_s = self.playback_tx.clone();
+                        let ctx_s = ctx.clone();
+                        std::thread::spawn(move || {
+                            enforce_audio_cache_policy(&cdir, keep, max_gb, pin.as_deref());
+                            let a = dir_size_bytes(&cdir);
+                            let b = dir_size_bytes(&adir);
+                            let ids = scan_cached_track_ids(&cdir);
+                            let _ = tx_s.send(AsyncPlaybackMsg::CacheStatsReady(a, b, ids));
+                            ctx_s.request_repaint();
+                        });
                     }
                 }
+                AsyncPlaybackMsg::OfflineDownloadReady { track_id, title, silent } => {
+                    let mut next = (*self.cached_track_ids).clone();
+                    next.insert(track_id);
+                    self.cached_track_ids = std::sync::Arc::new(next);
+                    ctx.data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::new("uphold_cached_track_ids"),
+                            std::sync::Arc::clone(&self.cached_track_ids),
+                        );
+                    });
+                    if !silent {
+                        self.action_toast = Some((
+                            format!("Downloaded \"{}\" for offline", title),
+                            false,
+                            std::time::Instant::now(),
+                        ));
+                    }
+                }
+                AsyncPlaybackMsg::CacheStatsReady(audio_b, art_b, cached_ids) => {
+                    self.cache_stats = (audio_b, art_b);
+                    self.cached_track_ids = std::sync::Arc::new(cached_ids);
+                    ctx.data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::new("uphold_cached_track_ids"),
+                            std::sync::Arc::clone(&self.cached_track_ids),
+                        );
+                    });
+                }
                 AsyncPlaybackMsg::LyricsReady { track_id, lyrics } => {
+                    let is_px = self.config.appearance.theme == uphold_core::models::ThemeMode::Pixel;
+                    for l in lyrics.lines.iter().take(12) {
+                        widgets::ensure_extended_fonts_for_text(ctx, &l.text, is_px);
+                    }
                     let cur_id = self.audio.status().current_track.as_ref().map(|t| t.id.clone());
                     if self.config.playback.block_explicit_content
                         && cur_id.as_deref() == Some(&track_id)
@@ -1189,6 +2242,19 @@ impl eframe::App for UpholdApp {
                             info!("Async lyrics ready for {}: {} synced lines from {}", track_id, lyrics.lines.len(), lyrics.source);
                             self.lyrics = lyrics;
                         }
+                    }
+                }
+                AsyncPlaybackMsg::LyricCandidatesReady { track_id, candidates } => {
+                    let cur_id = self.audio.status().current_track.as_ref().map(|t| t.id.clone());
+                    if cur_id.as_deref() == Some(&track_id) {
+                        self.lyric_candidates = candidates;
+                        self.lyric_picker_loading = false;
+                    }
+                }
+                AsyncPlaybackMsg::AudioCandidatesReady { track_id, candidates } => {
+                    if self.audio_picker_track.as_ref().map(|t| t.id.as_str()) == Some(&track_id) {
+                        self.audio_candidates = candidates;
+                        self.audio_picker_loading = false;
                     }
                 }
                 AsyncPlaybackMsg::DownloadFailed { track_id, error } => {
@@ -1238,8 +2304,8 @@ impl eframe::App for UpholdApp {
                     }
                     self.album_loading = false;
                 }
-                AsyncPlaybackMsg::SearchReady { query, mut result } => {
-                    if self.search_query.trim().eq_ignore_ascii_case(query.trim()) || self.search_loading {
+                AsyncPlaybackMsg::SearchReady { seq, query: _, mut result } => {
+                    if seq == self.search_seq {
                         for t in &mut result.tracks {
                             if let Some(existing) = self.library_tracks.iter().find(|lt| lt.id == t.id) {
                                 t.liked = existing.liked;
@@ -1290,8 +2356,14 @@ impl eframe::App for UpholdApp {
                             self.auth_status = Some(msg);
                             let sess_c = sess.clone();
                             let pls_c = self.playlists.clone();
-                            let liked_c: Vec<Track> =
-                                self.library_tracks.iter().filter(|t| t.liked).cloned().collect();
+                            let sync_stats = self.config.general.collect_listening_stats
+                                && self.config.general.sync_listening_stats;
+                            let liked_c: Vec<Track> = self
+                                .library_tracks
+                                .iter()
+                                .filter(|t| t.liked || (sync_stats && t.play_count > 0))
+                                .cloned()
+                                .collect();
                             let cfg_c = self.config.clone();
                             let tx = self.playback_tx.clone();
                             let ctx_c = ctx.clone();
@@ -1301,7 +2373,7 @@ impl eframe::App for UpholdApp {
                                     let _ = firebase::sync_playlist(&sess_c, pl, &pl.tracks);
                                 }
                                 for t in &liked_c {
-                                    let _ = firebase::sync_song(&sess_c, t);
+                                    let _ = firebase::sync_song_with_stats(&sess_c, t, sync_stats);
                                 }
                                 let _ = firebase::sync_user_settings(&sess_c, &cfg_c);
                                 let _ = tx.send(AsyncPlaybackMsg::CloudSyncReady {
@@ -1316,16 +2388,18 @@ impl eframe::App for UpholdApp {
                             });
                         } else {
                             self.pending_guest_sync = false;
-                            let label = sess
-                                .username
-                                .as_deref()
-                                .map(|u| format!("Signed in as @{} ({})", u, sess.email))
-                                .unwrap_or_else(|| format!("Signed in as {}", sess.email));
+                            let label = format!("Signed in as {}", firebase::display_handle(&sess, &self.config.general.user_name));
                             self.auth_status = Some(format!("{} · Importing cloud account...", label));
                             let sess_c = sess.clone();
                             let pls_c = self.playlists.clone();
-                            let liked_c: Vec<Track> =
-                                self.library_tracks.iter().filter(|t| t.liked).cloned().collect();
+                            let sync_stats = self.config.general.collect_listening_stats
+                                && self.config.general.sync_listening_stats;
+                            let liked_c: Vec<Track> = self
+                                .library_tracks
+                                .iter()
+                                .filter(|t| t.liked || (sync_stats && t.play_count > 0))
+                                .cloned()
+                                .collect();
                             let cfg_c = self.config.clone();
                             let tx = self.playback_tx.clone();
                             let ctx_c = ctx.clone();
@@ -1357,6 +2431,28 @@ impl eframe::App for UpholdApp {
                     }
                     Err(e) => self.auth_status = Some(e),
                 },
+                AsyncPlaybackMsg::PasswordChanged {
+                    result,
+                    session_path,
+                } => match result {
+                    Ok(sess) => {
+                        firebase::save_session(&session_path, &sess);
+                        self.firebase_session = Some(sess);
+                        self.auth_status = Some("Password updated successfully.".to_string());
+                    }
+                    Err(e) => self.auth_status = Some(e),
+                },
+                AsyncPlaybackMsg::ProfileReady {
+                    session,
+                    session_path,
+                } => {
+                    firebase::save_session(&session_path, &session);
+                    let synced_name = firebase::effective_display_name(Some(&session), &self.config.general.user_name);
+                    if !synced_name.is_empty() && synced_name != self.config.general.user_name {
+                        self.config.general.user_name = synced_name;
+                    }
+                    self.firebase_session = Some(session);
+                }
                 AsyncPlaybackMsg::CloudSyncReady {
                     snapshot,
                     force_apply_settings,
@@ -1412,8 +2508,18 @@ impl eframe::App for UpholdApp {
                         } else {
                             self.sync_settings_to_cloud();
                         }
+                        let synced_name = firebase::effective_display_name(
+                            self.firebase_session.as_ref(),
+                            &self.config.general.user_name,
+                        );
+                        if !synced_name.is_empty() && synced_name != self.config.general.user_name {
+                            self.config.general.user_name = synced_name;
+                        }
                         if changed {
                             self.refresh_data();
+                            if let Ok(st) = self.db.get_listening_stats() {
+                                self.cached_stats = st;
+                            }
                             if self.selected_playlist_id.is_none() {
                                 self.selected_playlist_id = self.playlists.first().map(|p| p.id.clone());
                             }
@@ -1450,31 +2556,100 @@ impl eframe::App for UpholdApp {
                 } => {
                     self.available_update = Some((version, download_url, notes));
                 }
+                AsyncPlaybackMsg::DiscoveryReady(feed) => {
+                    self.discovery_in_flight = false;
+                    self.last_discovery_sig = feed.history_sig.clone();
+                    for alb in feed.featured_releases.iter().take(12) {
+                        self.covers.ensure_album_cover(ctx, alb);
+                    }
+                    for t in feed.top_picks.iter().take(25) {
+                        self.covers.ensure_track_cover(ctx, t);
+                    }
+                    for t in feed.trending_tracks.iter().take(12) {
+                        self.covers.ensure_track_cover(ctx, t);
+                    }
+                    self.discovery_feed = feed;
+                }
             }
+        }
+
+        let cur_disc_sig = discovery::compute_history_sig(&self.recently_played);
+        if !self.discovery_in_flight && cur_disc_sig != self.last_discovery_sig {
+            self.last_discovery_sig = cur_disc_sig;
+            self.spawn_discovery_refresh(ctx, false);
+        }
+        if !ctx.input(|i| i.pointer.any_down()) {
+            ctx.data_mut(|d| d.remove::<bool>(egui::Id::new("uphold_slider_drag")));
         }
 
         if let Some(stage) = self.loading_stage {
+            if !self.loading_covers_queued {
+                self.loading_covers_queued = true;
+                if !self.config.appearance.simple_mode {
+                    for tr in self.recently_played.iter().take(12) {
+                        self.covers.ensure_track_cover(ctx, tr);
+                    }
+                    for tr in self.discovery_feed.top_picks.iter().take(12) {
+                        self.covers.ensure_track_cover(ctx, tr);
+                    }
+                    for tr in self.library_tracks.iter().take(20) {
+                        self.covers.ensure_track_cover(ctx, tr);
+                    }
+                    for pl in self.playlists.iter().take(8) {
+                        self.covers.ensure_playlist_cover(ctx, pl);
+                    }
+                }
+            }
+            self.covers.poll_updates(ctx);
             let dt = ctx.input(|i| i.stable_dt).clamp(0.004, 0.05);
-            self.loading_progress += dt * 0.24;
+            self.loading_progress += dt * 0.48;
             let pending = self.covers.pending_count();
-            if self.loading_progress < 0.35 {
-                self.loading_stage = Some("Connecting to SQLite audio database...");
-            } else if self.loading_progress < 0.70 {
-                self.loading_stage = Some("Warming native audio engine...");
-            } else if self.loading_progress < 1.0 || (pending > 0 && self.loading_progress < 2.2) {
-                self.loading_stage = Some("Preparing your space...");
+            if self.loading_progress < 0.25 {
+                self.loading_stage = Some(crate::i18n::t("Connecting to SQLite audio database..."));
+            } else if self.loading_progress < 0.52 {
+                self.loading_stage = Some(crate::i18n::t("Warming native audio engine..."));
+            } else if self.loading_progress < 0.84 || (pending > 0 && self.loading_progress < 2.6) {
+                self.loading_stage = Some(crate::i18n::t("Loading album & playlist artwork..."));
+            } else if self.loading_progress < 1.0 {
+                self.loading_stage = Some(crate::i18n::t("Preparing your space..."));
             } else {
                 self.loading_stage = None;
-                trim_process_working_set();
             }
 
             render_loading_screen(ctx, self.loading_progress.clamp(0.0, 1.0), stage, self.covers.get_logo());
-            ctx.request_repaint();
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
             return;
         }
 
+        self.covers.begin_frame();
+        let eco_mode = self.config.appearance.eco_mode;
+        widgets::set_visual_flags(
+            self.config.appearance.disable_ambient_glow || eco_mode,
+            self.config.appearance.blur_enabled && !eco_mode && !self.config.appearance.simple_mode,
+            self.config.appearance.animations_enabled && !self.config.appearance.simple_mode && !eco_mode,
+            self.config.appearance.compact_mode,
+        );
         let palette = ThemePalette::from_config(&self.config.appearance);
-        theme::apply_style(ctx, &palette);
+        let style_key = (
+            self.config.appearance.theme,
+            self.config.appearance.accent_color.clone(),
+            self.config.appearance.custom_primary.clone(),
+            self.config.appearance.custom_secondary.clone(),
+            self.config.appearance.custom_background.clone(),
+            self.config.appearance.custom_text.clone(),
+            self.config.appearance.simple_mode,
+            self.config.appearance.compact_mode,
+            self.config.appearance.animations_enabled,
+        );
+        if style_key != self.last_style_key {
+            theme::apply_style(
+                ctx,
+                &palette,
+                self.config.appearance.compact_mode,
+                self.config.appearance.animations_enabled && !self.config.appearance.simple_mode,
+            );
+            self.last_style_key = style_key;
+        }
 
         let audio_status = self.audio.status();
         let is_active_playback = matches!(
@@ -1491,14 +2666,21 @@ impl eframe::App for UpholdApp {
                 PlatformEvent::TraySetVisible(visible) => {
                     self.hidden_to_tray = !visible;
                     self.bg_hidden_flag.store(self.hidden_to_tray, std::sync::atomic::Ordering::Relaxed);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(*visible));
                     if *visible {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                         platform::restore_and_focus_window();
+                    } else {
+                        #[cfg(target_os = "windows")]
+                        platform::hide_main_window_to_tray();
+                        #[cfg(not(target_os = "windows"))]
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        self.dynamic_island.lock().state.topmost_frames = 10;
                     }
                 }
                 PlatformEvent::TrayQuit => {
+                    self.flush_volume_save_now();
                     self.audio.stop();
                     self.allow_close = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -1576,17 +2758,11 @@ impl eframe::App for UpholdApp {
                 }
                 uphold_core::media_bridge::MediaCommand::PlayPlaylistId(pid) => {
                     if let Some(pl) = self.playlists.iter().find(|p| p.id == pid) {
-                        let mut tracks = pl.tracks.clone();
+                        let tracks = pl.tracks.clone();
                         if !tracks.is_empty() {
                             self.selected_playlist_id = Some(pid);
-                            if self.audio.is_shuffle() && tracks.len() > 1 {
-                                self.audio.set_queue(tracks);
-                                on_play_track = self.audio.pop_next();
-                            } else {
-                                let first = tracks.remove(0);
-                                self.audio.set_queue(tracks);
-                                on_play_track = Some(first);
-                            }
+                            self.audio.set_playlist_queue(tracks);
+                            on_play_track = self.audio.pop_next();
                             queue_already_set = true;
                         }
                     }
@@ -1596,12 +2772,14 @@ impl eframe::App for UpholdApp {
                         on_play_track = Some(hit);
                         queue_already_set = true;
                     } else {
+                        self.search_seq = self.search_seq.wrapping_add(1);
+                        let seq = self.search_seq;
                         let ytdlp = self.ytdlp.clone();
                         let tx = self.playback_tx.clone();
                         let ctx_c = ctx.clone();
                         std::thread::spawn(move || {
-                            if let Ok(res) = ytdlp.search(&query, 5) {
-                                let _ = tx.send(AsyncPlaybackMsg::SearchReady { query, result: res });
+                            if let Ok(res) = ytdlp.search(&query, 25) {
+                                let _ = tx.send(AsyncPlaybackMsg::SearchReady { seq, query, result: res });
                                 ctx_c.request_repaint();
                             }
                         });
@@ -1624,7 +2802,11 @@ impl eframe::App for UpholdApp {
                 }
             }
         }
-        push_android_bridge_from_shared(&self.audio);
+        #[cfg(target_os = "android")]
+        if self.last_bridge_push.elapsed() >= std::time::Duration::from_millis(250) {
+            self.last_bridge_push = std::time::Instant::now();
+            push_android_bridge_from_shared(&self.audio);
+        }
 
         let screen_rect = ctx.screen_rect();
         let is_minimized = ctx.input(|i| i.viewport().minimized == Some(true))
@@ -1650,33 +2832,126 @@ impl eframe::App for UpholdApp {
             }
             let refreshed = self.audio.status();
             let cur = refreshed.current_track.as_ref();
+            let rpc_cov = cur.and_then(|t| self.covers.resolved_url_for_track(t));
+            let smtc_cov = cur
+                .and_then(|t| self.covers.windows_cover_for_track(t))
+                .or_else(|| rpc_cov.clone());
             self.platform.sync_playback(
                 cur.map(|t| t.title.as_str()),
                 cur.map(|t| t.artist.as_str()),
                 cur.and_then(|t| t.album.as_deref()),
-                cur.and_then(|t| t.artwork_url.as_deref()),
+                smtc_cov.as_deref(),
+                rpc_cov.as_deref(),
                 refreshed.position_sec,
                 refreshed.duration_sec,
                 refreshed.state == uphold_audio::PlaybackState::Playing,
                 refreshed.state == uphold_audio::PlaybackState::Paused,
                 self.config.general.discord_rpc_enabled,
             );
-            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            self.render_dynamic_island(ctx);
+            self.persist_volume_if_dirty();
+            let island_rep = if self.config.general.dynamic_island_enabled { 33 } else { 250 };
+            ctx.request_repaint_after(std::time::Duration::from_millis(island_rep));
             return;
         }
+        let simple_mode = self.config.appearance.simple_mode;
+        let cur_limits = (
+            self.config.appearance.ram_limit_mb,
+            self.config.appearance.cpu_limit_pct.clamp(25, 100),
+            simple_mode || self.config.appearance.eco_mode,
+        );
+        if cur_limits != self.last_resource_limits {
+            self.apply_resource_limits();
+        }
+        if self.current_view == NavView::Home && !self.home_embedded_warmed {
+            self.home_embedded_warmed = true;
+            self.covers.prewarm_embedded_covers(ctx);
+        }
+        if self.current_view != NavView::LocalMusic && !self.cached_local_tracks.is_empty() {
+            self.cached_local_tracks.clear();
+            self.cached_local_tracks.shrink_to_fit();
+        }
+        self.covers.set_pinned_track(audio_status.current_track.as_ref().map(|t| t.id.as_str()));
+
+        let cpu_lim = self.config.appearance.cpu_limit_pct.clamp(25, 100);
+        let cpu_fps_cap = match cpu_lim {
+            0..=30 => 24,
+            31..=60 => 40,
+            61..=85 => 60,
+            _ => u32::MAX,
+        };
+        let window_focused = ctx.input(|i| i.focused);
+        let liquid_animating = palette.is_liquid
+            && self.config.appearance.animations_enabled
+            && !self.config.appearance.eco_mode
+            && !simple_mode;
         if is_active_playback || self.pending_monitor_swap > 0 {
-            let interval_ms = if self.is_fullscreen {
-                if cfg!(target_os = "android") { 28 } else { 28 }
-            } else if self.is_mini_player || self.show_lyrics_drawer {
-                33
-            } else if cfg!(target_os = "android") {
-                45
+            if !window_focused && self.pending_monitor_swap == 0 {
+                ctx.request_repaint_after(std::time::Duration::from_millis(if self.config.appearance.eco_mode { 250 } else { 100 }));
+            } else if self.config.appearance.eco_mode {
+                ctx.request_repaint_after(std::time::Duration::from_millis(42));
+            } else if self.config.appearance.target_fps > 60 && cpu_fps_cap == u32::MAX {
+                let fps_cap = self.config.appearance.target_fps.clamp(15, 240);
+                let min_us = (1_000_000u64 / fps_cap as u64).max(1000);
+                ctx.request_repaint_after(std::time::Duration::from_micros(min_us));
             } else {
-                50
-            };
-            ctx.request_repaint_after(std::time::Duration::from_millis(interval_ms));
+                let raw_fps = if self.config.appearance.target_fps == 0 {
+                    60
+                } else {
+                    self.config.appearance.target_fps
+                };
+                let fps_cap = raw_fps.min(cpu_fps_cap).clamp(15, 240);
+                let min_us = (1_000_000u64 / fps_cap as u64).max(1000);
+                ctx.request_repaint_after(std::time::Duration::from_micros(min_us));
+            }
+        } else if liquid_animating && window_focused {
+            ctx.request_repaint_after(std::time::Duration::from_millis(66));
         } else {
-            ctx.request_repaint_after(std::time::Duration::from_millis(1000));
+            let idle_ms = if simple_mode || self.config.appearance.eco_mode || cpu_lim <= 30 { 2200 } else { 1000 };
+            ctx.request_repaint_after(std::time::Duration::from_millis(idle_ms));
+        }
+
+        if let Some(ref cur_tr) = audio_status.current_track {
+            let is_px_now = self.config.appearance.theme == uphold_core::models::ThemeMode::Pixel;
+            widgets::ensure_extended_fonts_for_text(ctx, &cur_tr.title, is_px_now);
+            widgets::ensure_extended_fonts_for_text(ctx, &cur_tr.artist, is_px_now);
+            if self.last_observed_track_id.as_deref() != Some(cur_tr.id.as_str()) {
+                self.last_observed_track_id = Some(cur_tr.id.clone());
+                self.covers.ensure_track_cover(ctx, cur_tr);
+                let ta_key = format!("ta:{}|{}", cur_tr.title.trim().to_lowercase(), cur_tr.artist.trim().to_lowercase());
+                let saved = self
+                    .db
+                    .get_track_lyrics_prefs(&cur_tr.id)
+                    .ok()
+                    .flatten()
+                    .or_else(|| self.db.get_track_lyrics_prefs(&ta_key).ok().flatten());
+                let saved_off = saved.as_ref().map(|(_, o)| *o).unwrap_or(0.0);
+                self.lyric_offset_sec = saved_off;
+                self.last_saved_lyric_offset = saved_off;
+                if let Some(lyr) = saved.and_then(|(l, _)| l) {
+                    self.lyrics = lyr.clone();
+                    update_shared_lyrics(&cur_tr.id, lyr);
+                } else {
+                    let sample = MetadataScanner::get_sample_lyrics_for_track(&cur_tr.title, &cur_tr.artist);
+                    self.lyrics = sample.clone();
+                    update_shared_lyrics(&cur_tr.id, sample);
+                    let tx_l = self.playback_tx.clone();
+                    let ctx_l = ctx.clone();
+                    let tid = cur_tr.id.clone();
+                    let title = cur_tr.title.clone();
+                    let artist = cur_tr.artist.clone();
+                    let album = cur_tr.album.clone();
+                    let dur = cur_tr.duration;
+                    let prov = self.config.playback.lyrics_provider;
+                    std::thread::spawn(move || {
+                        if let Some(real_lyrics) = MetadataScanner::fetch_lyrics_with_provider(&title, &artist, album.as_deref(), Some(dur), prov) {
+                            update_shared_lyrics(&tid, real_lyrics.clone());
+                            let _ = tx_l.send(AsyncPlaybackMsg::LyricsReady { track_id: tid, lyrics: real_lyrics });
+                            ctx_l.request_repaint();
+                        }
+                    });
+                }
+            }
         }
         let cur_id = audio_status.current_track.as_ref().map(|t| t.id.as_str());
         let is_playing = audio_status.state == uphold_audio::PlaybackState::Playing;
@@ -1687,12 +2962,14 @@ impl eframe::App for UpholdApp {
             widgets::install_fonts_for_theme(ctx, is_pixel);
             self.last_pixel_font = is_pixel;
         }
+        let sync_interval = 900;
         if self.firebase_session.is_some()
-            && self.last_cloud_sync.elapsed() >= std::time::Duration::from_secs(35)
+            && self.last_cloud_sync.elapsed() >= std::time::Duration::from_secs(sync_interval)
         {
             self.last_cloud_sync = std::time::Instant::now();
             self.spawn_cloud_pull(ctx, "Cloud library synced.");
         }
+        self.flush_settings_cloud_if_dirty();
 
         let mut on_toggle_like: Option<String> = None;
         let mut on_toggle_fs = false;
@@ -1700,7 +2977,8 @@ impl eframe::App for UpholdApp {
         let mut on_rescan_local = false;
         let mut on_select_folder = false;
         let mut on_save_config = false;
-        let mut on_swap_monitor = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::M));
+        let mut on_swap_monitor = !self.hidden_to_tray
+            && ctx.input(|i| i.focused && i.modifiers.ctrl && i.key_pressed(egui::Key::M));
         let mut on_finish_setup = false;
         let mut on_commit_transfer: Option<(String, Option<String>, Vec<Track>)> = None;
         let mut on_play_queue_idx: Option<usize> = None;
@@ -1708,12 +2986,29 @@ impl eframe::App for UpholdApp {
         let mut on_open_artist: Option<String> = None;
         let mut on_open_album: Option<Album> = None;
 
-        if ctx.input(|i| i.viewport().close_requested()) && self.config.general.minimize_to_tray && !self.allow_close {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.hidden_to_tray = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.flush_volume_save_now();
+            if self.config.general.minimize_to_tray && !self.allow_close {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.hidden_to_tray = true;
+                self.covers.evict_for_tray();
+                self.dynamic_island.lock().state.topmost_frames = 10;
+                #[cfg(target_os = "windows")]
+                platform::hide_main_window_to_tray();
+                #[cfg(not(target_os = "windows"))]
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
         }
         self.bg_hidden_flag.store(self.hidden_to_tray, std::sync::atomic::Ordering::Relaxed);
+
+        if let Some(vis_tracks) = ctx.data_mut(|d| {
+            d.remove_temp::<Vec<Track>>(egui::Id::new("uphold_visible_cover_tracks"))
+        }) {
+            for t in &vis_tracks {
+                self.covers.ensure_track_cover(ctx, t);
+            }
+        }
+        self.covers.drain_queued_requests(ctx);
 
         if self.last_cover_scan.elapsed() >= std::time::Duration::from_millis(500) {
             self.last_cover_scan = std::time::Instant::now();
@@ -1722,90 +3017,180 @@ impl eframe::App for UpholdApp {
                 if let Some(first) = pl.tracks.first() {
                     self.covers.ensure_track_cover(ctx, first);
                 }
-                if self.current_view == NavView::Playlists
-                    && (Some(&pl.id) == self.selected_playlist_id.as_ref() || self.selected_playlist_id.is_none())
-                {
-                    for t in &pl.tracks {
-                        self.covers.ensure_track_cover(ctx, t);
-                    }
-                }
             }
             if let Some(ref cur) = audio_status.current_track {
                 self.covers.ensure_track_cover(ctx, cur);
             }
-            for t in self.recently_played.iter().take(24) {
-                self.covers.ensure_track_cover(ctx, t);
+            if let Some(next_tr) = self.audio.queue().first().cloned() {
+                self.covers.ensure_track_cover(ctx, &next_tr);
+                self.covers.prewarm_hd_track_cover(ctx, &next_tr);
             }
-            for t in self.library_tracks.iter().take(60) {
+            for t in self.recently_played.iter().take(12) {
                 self.covers.ensure_track_cover(ctx, t);
             }
             for t in &self.search_results_tracks {
                 self.covers.ensure_track_cover(ctx, t);
             }
-            for a in &self.search_results_artists {
+            let prefetch_lim = if simple_mode { 6 } else { 18 };
+            for alb in self.discovery_feed.featured_releases.iter().take(12) {
+                self.covers.ensure_album_cover(ctx, alb);
+            }
+            for t in self.discovery_feed.top_picks.iter().take(25) {
+                self.covers.ensure_track_cover(ctx, t);
+            }
+            for t in self.discovery_feed.trending_tracks.iter().take(12) {
+                self.covers.ensure_track_cover(ctx, t);
+            }
+            for a in self.search_results_artists.iter().take(prefetch_lim) {
                 self.covers.ensure_artist_cover(ctx, a);
             }
-            for alb in &self.search_results_albums {
+            for alb in self.search_results_albums.iter().take(prefetch_lim) {
                 self.covers.ensure_album_cover(ctx, alb);
             }
             if let Some(ref art) = self.active_artist {
                 self.covers.ensure_artist_cover(ctx, art);
-                for t in &art.top_tracks {
+                for t in art.top_tracks.iter().take(prefetch_lim) {
                     self.covers.ensure_track_cover(ctx, t);
                 }
-                for alb in &art.albums {
+                for alb in art.albums.iter().take(prefetch_lim) {
                     self.covers.ensure_album_cover(ctx, alb);
                 }
             }
             if let Some(ref alb) = self.active_album {
                 self.covers.ensure_album_cover(ctx, alb);
-                for t in &alb.tracks {
+                for t in alb.tracks.iter().take(if simple_mode { 4 } else { 12 }) {
                     self.covers.ensure_track_cover(ctx, t);
                 }
             }
         }
 
         if !self.hidden_to_tray {
-        if self.is_fullscreen && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        let app_focused = ctx.input(|i| i.focused);
+        if app_focused && self.is_fullscreen && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.is_fullscreen = false;
         }
-        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::K)) {
+        if app_focused && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::K)) {
             self.is_fullscreen = false;
             self.current_view = NavView::Search;
+        }
+        if app_focused
+            && !ctx.wants_keyboard_input()
+            && !self.show_setup_guide
+            && self.pending_crash_report.is_none()
+            && self.loading_stage.is_none()
+        {
+            let (space, ctrl_left, ctrl_right, left, right, up, down, key_m, key_f, key_l) =
+                ctx.input(|i| {
+                    let plain = !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.command;
+                    let ctrl_only = (i.modifiers.ctrl || i.modifiers.command) && !i.modifiers.alt;
+                    (
+                        plain && i.key_pressed(egui::Key::Space),
+                        ctrl_only && i.key_pressed(egui::Key::ArrowLeft),
+                        ctrl_only && i.key_pressed(egui::Key::ArrowRight),
+                        plain && i.key_pressed(egui::Key::ArrowLeft),
+                        plain && i.key_pressed(egui::Key::ArrowRight),
+                        plain && i.key_pressed(egui::Key::ArrowUp),
+                        plain && i.key_pressed(egui::Key::ArrowDown),
+                        plain && i.key_pressed(egui::Key::M),
+                        plain && i.key_pressed(egui::Key::F),
+                        plain && i.key_pressed(egui::Key::L),
+                    )
+                });
+            if space && audio_status.current_track.is_some() {
+                self.audio.toggle_play();
+            }
+            if ctrl_left {
+                on_prev_next = Some(false);
+            } else if ctrl_right {
+                on_prev_next = Some(true);
+            } else if left && audio_status.current_track.is_some() {
+                let target = (audio_status.position_sec - 5.0).max(0.0);
+                self.audio.seek(target);
+            } else if right && audio_status.current_track.is_some() {
+                let max_t = audio_status.duration_sec.max(0.0);
+                let target = (audio_status.position_sec + 5.0).min(max_t);
+                self.audio.seek(target);
+            }
+            if up {
+                let v = (audio_status.volume + 0.05).clamp(0.0, 1.0);
+                self.audio.set_volume(v);
+                self.config.playback.default_volume = v;
+                self.volume_save_dirty_since = Some(std::time::Instant::now());
+            } else if down {
+                let v = (audio_status.volume - 0.05).clamp(0.0, 1.0);
+                self.audio.set_volume(v);
+                self.config.playback.default_volume = v;
+                self.volume_save_dirty_since = Some(std::time::Instant::now());
+            }
+            if key_m {
+                self.audio.toggle_mute();
+            }
+            if key_f {
+                self.is_fullscreen = !self.is_fullscreen;
+            }
+            if key_l {
+                if let Some(ref cur) = audio_status.current_track {
+                    on_toggle_like = Some(cur.id.clone());
+                }
+            }
         }
 
         let fs_t = ctx.animate_bool_with_time(egui::Id::new("fullscreen_open_t"), self.is_fullscreen, 0.24);
         let fs_fully_open = self.is_fullscreen && fs_t >= 0.999;
 
-        let display_lyrics: LyricsData = if self.config.playback.block_explicit_content
-            && uphold_core::content_filter::is_explicit_lyrics(&self.lyrics)
-        {
-            LyricsData {
-                found: true,
-                synced: false,
-                source: "filtered".to_string(),
-                plain_lyrics: String::new(),
-                lines: vec![uphold_core::models::LyricLine {
-                    time_sec: 0.0,
-                    text: "Explicit lyrics hidden by Content Filter".to_string(),
-                    words: Vec::new(),
-                }],
+        fn compute_display_lyrics<'a>(
+            lyrics: &'a LyricsData,
+            playback: &uphold_core::config::PlaybackConfig,
+        ) -> std::borrow::Cow<'a, LyricsData> {
+            if playback.block_explicit_content && uphold_core::content_filter::is_explicit_lyrics(lyrics) {
+                std::borrow::Cow::Owned(LyricsData {
+                    found: true,
+                    synced: false,
+                    source: "filtered".to_string(),
+                    plain_lyrics: String::new(),
+                    lines: vec![uphold_core::models::LyricLine {
+                        time_sec: 0.0,
+                        text: "Explicit lyrics hidden by Content Filter".to_string(),
+                        words: Vec::new(),
+                        romaji: None,
+                    }],
+                })
+            } else if playback.censor_bad_words {
+                uphold_core::content_filter::maybe_censor_lyrics(lyrics)
+            } else {
+                std::borrow::Cow::Borrowed(lyrics)
             }
-        } else {
-            uphold_core::content_filter::maybe_censor_lyrics(&self.lyrics).into_owned()
-        };
+        }
+
+        let palette = palette;
+        let is_mobile = ctx.screen_rect().width() < 640.0;
+        let mobile_theme = mobile::tokens::MobileTheme::from_palette(
+            &palette,
+            self.config.appearance.animations_enabled && !simple_mode,
+        );
+        let has_active_track = audio_status.current_track.is_some();
+        let mobile_fx_active = self.show_audio_fx
+            || self.audio.eq_snapshot().enabled
+            || (self.audio.speed() - 1.0).abs() > 0.01
+            || self.sleep_timer != SleepTimerMode::Off;
+        let mut pending_pl_action = views::playlists::PlaylistViewAction::None;
+        let mut shuffle_tracks_req: Option<Vec<Track>> = None;
+        let mut sidebar_submit_search = false;
+        let mut on_save_queue_as_playlist = false;
 
         if self.is_mini_player {
-            if palette.is_liquid {
-                widgets::paint_liquid_backdrop(
-                    &ctx.layer_painter(egui::LayerId::background()),
-                    ctx.screen_rect(),
-                    ctx.input(|i| i.time),
-                );
-            }
+            let lyric_tint = audio_status.current_track.as_ref().and_then(|tr| {
+                views::fullscreen::lyric_tint_for_mode(
+                    self.config.appearance.lyric_color_mode,
+                    self.covers.palette_for_track(tr),
+                    false,
+                )
+            });
+            views::fullscreen::set_active_lyric_tint(lyric_tint);
             egui::CentralPanel::default()
-                .frame(egui::Frame::none().fill(if palette.is_liquid { egui::Color32::TRANSPARENT } else { palette.player_bg }))
+                .frame(egui::Frame::none().fill(egui::Color32::TRANSPARENT))
                 .show(ctx, |ui| {
+                    let display_lyrics = compute_display_lyrics(&self.lyrics, &self.config.playback);
                     render_mini_player_view(
                         ui,
                         &mut self.audio,
@@ -1820,467 +3205,33 @@ impl eframe::App for UpholdApp {
                     );
                 });
         } else if !fs_fully_open {
-            let is_mobile = ctx.screen_rect().width() < 640.0;
             if palette.is_liquid {
                 let bg_painter = ctx.layer_painter(egui::LayerId::background());
-                widgets::paint_liquid_backdrop(
+                let bg_time = if self.config.appearance.animations_enabled && !self.config.appearance.eco_mode {
+                    ctx.input(|i| i.time)
+                } else {
+                    0.0
+                };
+                let act_glow = audio_status.current_track.as_ref().map(|track| {
+                    let c = self.covers.color_for_track(track);
+                    [c.r(), c.g(), c.b()]
+                });
+                liquid_glass::paint_liquid_backdrop_gpu(
                     &bg_painter,
                     ctx.screen_rect(),
-                    ctx.input(|i| i.time),
+                    bg_time,
+                    act_glow,
                 );
-                if let Some(ref track) = audio_status.current_track {
-                    let glow = self.covers.color_for_track(track);
-                    widgets::radial_glow(
-                        &bg_painter.with_clip_rect(ctx.screen_rect()),
-                        egui::pos2(ctx.screen_rect().center().x, ctx.screen_rect().max.y - 60.0),
-                        ctx.screen_rect().width().max(600.0) * 0.45,
-                        widgets::with_alpha(glow, 48),
-                    );
-                }
             }
 
-            if is_mobile {
-                let top_pad = if cfg!(target_os = "android") { 32.0 } else { 8.0 };
-                let screen = ctx.screen_rect();
-                let header_target_id = egui::Id::new("mobile_hdr_target");
-                let header_anim_id = egui::Id::new("mobile_hdr_anim");
-                let header_time_id = egui::Id::new("mobile_hdr_time");
-
-                let (dy, scroll_y, any_down, now, ptr_pos) = ctx.input(|i| {
-                    (
-                        i.pointer.delta().y,
-                        i.smooth_scroll_delta.y,
-                        i.pointer.any_down(),
-                        i.time,
-                        i.pointer.interact_pos(),
-                    )
-                });
-
-                let pill_w = (screen.width() - 28.0).clamp(240.0, 460.0);
-                let pill_h = 48.0;
-                let shown_rect = egui::Rect::from_min_size(
-                    egui::pos2(screen.center().x - pill_w * 0.5, top_pad + 6.0),
-                    egui::vec2(pill_w, pill_h),
-                );
-                let in_header = ptr_pos.map(|p| shown_rect.expand(8.0).contains(p)).unwrap_or(false);
-
-                let (mut target_vis, mut reveal_t) = ctx.data_mut(|d| {
-                    (
-                        d.get_temp::<bool>(header_target_id).unwrap_or(false),
-                        d.get_temp::<f64>(header_time_id).unwrap_or(now),
-                    )
-                });
-
-                if !in_header {
-                    if (any_down && dy > 6.0) || scroll_y > 4.0 {
-                        target_vis = true;
-                        reveal_t = now;
-                    } else if (any_down && dy < -6.0) || scroll_y < -4.0 {
-                        target_vis = false;
-                    }
-                } else if any_down {
-                    reveal_t = now;
-                }
-
-                if target_vis
-                    && !self.show_audio_fx
-                    && self.current_view != NavView::Settings
-                    && self.current_view != NavView::Artists
-                    && (now - reveal_t) > 5.0
-                {
-                    target_vis = false;
-                }
-
-                let mut anim = ctx.data_mut(|d| d.get_temp::<f32>(header_anim_id).unwrap_or(0.0));
-                let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.05);
-                let goal = if target_vis { 1.0 } else { 0.0 };
-                if (anim - goal).abs() > 0.005 {
-                    anim += (goal - anim) * (1.0 - (-14.0 * dt).exp());
-                    ctx.request_repaint();
-                } else {
-                    anim = goal;
-                }
-
-                ctx.data_mut(|d| {
-                    d.insert_temp(header_target_id, target_vis);
-                    d.insert_temp(header_anim_id, anim);
-                    d.insert_temp(header_time_id, reveal_t);
-                });
-
-                if anim > 0.01 {
-                    let ease = 1.0 - (1.0 - anim).powi(3);
-                    let y_pos = top_pad + 6.0 - (1.0 - ease) * 76.0;
-                    egui::Area::new(egui::Id::new("mobile_floating_header"))
-                        .order(egui::Order::Foreground)
-                        .fixed_pos(egui::pos2(screen.center().x - pill_w * 0.5, y_pos))
-                        .interactable(anim > 0.25)
-                        .show(ctx, |ui| {
-                            ui.multiply_opacity(ease);
-                            let (pill_rect, _) = ui.allocate_exact_size(egui::vec2(pill_w, pill_h), egui::Sense::hover());
-
-                            let btn_y = pill_rect.center().y;
-                            let gear_c = egui::pos2(pill_rect.max.x - 24.0, btn_y);
-                            let fx_c = egui::pos2(pill_rect.max.x - 62.0, btn_y);
-                            let mic_c = egui::pos2(pill_rect.max.x - 100.0, btn_y);
-
-                            let gear_r = egui::Rect::from_center_size(gear_c, egui::vec2(34.0, 34.0));
-                            let fx_r = egui::Rect::from_center_size(fx_c, egui::vec2(34.0, 34.0));
-                            let mic_r = egui::Rect::from_center_size(mic_c, egui::vec2(34.0, 34.0));
-
-                            let sresp = ui.interact(gear_r, ui.id().with("mh_gear"), egui::Sense::click());
-                            let fxresp = ui.interact(fx_r, ui.id().with("mh_fx"), egui::Sense::click());
-                            let aresp = ui.interact(mic_r, ui.id().with("mh_mic"), egui::Sense::click());
-
-                            let g_sq = crate::liquid_glass::spring_squash(ui, sresp.id, sresp.is_pointer_button_down_on(), sresp.hovered());
-                            let fx_sq = crate::liquid_glass::spring_squash(ui, fxresp.id, fxresp.is_pointer_button_down_on(), fxresp.hovered());
-                            let m_sq = crate::liquid_glass::spring_squash(ui, aresp.id, aresp.is_pointer_button_down_on(), aresp.hovered());
-
-                            if palette.is_liquid {
-                                let prims = [
-                                    crate::liquid_glass::GlassPrim::rounded(pill_rect, 24.0),
-                                    crate::liquid_glass::GlassPrim::circle(mic_c, 16.0 * (1.0 - 0.10 * m_sq)),
-                                    crate::liquid_glass::GlassPrim::circle(fx_c, 16.0 * (1.0 - 0.10 * fx_sq)),
-                                    crate::liquid_glass::GlassPrim::circle(gear_c, 16.0 * (1.0 - 0.10 * g_sq)),
-                                ];
-                                let any_hov = sresp.hovered() || fxresp.hovered() || aresp.hovered();
-                                let any_prs = (g_sq.abs() + fx_sq.abs() + m_sq.abs()).clamp(0.0, 1.0);
-                                crate::liquid_glass::paint_liquid_group(ui.painter(), pill_rect, &prims, 12.0, any_hov, any_prs);
-                            } else {
-                                widgets::glass_surface(
-                                    ui.painter(),
-                                    pill_rect,
-                                    24.0,
-                                    true,
-                                    false,
-                                    palette.bg_surface,
-                                    palette.border_light,
-                                );
-                            }
-
-                            let mut x = pill_rect.min.x + 14.0;
-                            if let Some(logo) = self.covers.get_logo() {
-                                let logo_rect = egui::Rect::from_center_size(egui::pos2(x + 11.0, btn_y), egui::vec2(22.0, 22.0));
-                                ui.painter().image(
-                                    logo.id(),
-                                    logo_rect,
-                                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                                    egui::Color32::WHITE,
-                                );
-                                x += 28.0;
-                            }
-                            ui.painter().text(
-                                egui::pos2(x, btn_y),
-                                egui::Align2::LEFT_CENTER,
-                                "UPHOLD",
-                                egui::FontId::new(15.0, widgets::bold()),
-                                palette.text_primary,
-                            );
-
-                            let settings_active = self.current_view == NavView::Settings;
-                            let g_scale = 1.0 - 0.12 * g_sq;
-                            widgets::click_ripple(ui, sresp.id.with("rip"), gear_c, 16.0, palette.accent, sresp.clicked());
-                            if settings_active || sresp.hovered() {
-                                ui.painter().circle_filled(gear_c, 15.0 * g_scale, if settings_active { palette.accent } else { palette.bg_hover });
-                            }
-                            widgets::paint_icon(
-                                ui.painter(),
-                                egui::Rect::from_center_size(gear_c, egui::vec2(15.0 * g_scale, 15.0 * g_scale)),
-                                widgets::Icon::Gear,
-                                if settings_active { egui::Color32::WHITE } else { palette.text_primary },
-                            );
-                            if sresp.clicked() {
-                                self.current_view = NavView::Settings;
-                            }
-
-                            let fx_scale = 1.0 - 0.12 * fx_sq;
-                            widgets::click_ripple(ui, fxresp.id.with("rip"), fx_c, 16.0, palette.accent, fxresp.clicked());
-                            if self.show_audio_fx || fxresp.hovered() {
-                                ui.painter().circle_filled(fx_c, 15.0 * fx_scale, if self.show_audio_fx { palette.accent } else { palette.bg_hover });
-                            }
-                            widgets::paint_icon(
-                                ui.painter(),
-                                egui::Rect::from_center_size(fx_c, egui::vec2(15.0 * fx_scale, 15.0 * fx_scale)),
-                                widgets::Icon::Sliders,
-                                if self.show_audio_fx { egui::Color32::WHITE } else { palette.text_primary },
-                            );
-                            if fxresp.clicked() {
-                                self.show_audio_fx = !self.show_audio_fx;
-                            }
-
-                            let artists_active = self.current_view == NavView::Artists || self.current_view == NavView::ArtistDetail;
-                            let a_scale = 1.0 - 0.12 * m_sq;
-                            widgets::click_ripple(ui, aresp.id.with("rip"), mic_c, 16.0, palette.accent, aresp.clicked());
-                            if artists_active || aresp.hovered() {
-                                ui.painter().circle_filled(mic_c, 15.0 * a_scale, if artists_active { palette.accent } else { palette.bg_hover });
-                            }
-                            widgets::paint_icon(
-                                ui.painter(),
-                                egui::Rect::from_center_size(mic_c, egui::vec2(15.0 * a_scale, 15.0 * a_scale)),
-                                widgets::Icon::Mic,
-                                if artists_active { egui::Color32::WHITE } else { palette.text_primary },
-                            );
-                            if aresp.clicked() {
-                                self.current_view = NavView::Artists;
-                            }
-                        });
-                }
-
-                let bottom_pad = if cfg!(target_os = "android") { 44.0 } else { 6.0 };
-                egui::TopBottomPanel::bottom("mobile_nav_panel")
-                    .resizable(false)
-                    .exact_height(64.0 + bottom_pad)
-                    .frame(egui::Frame::none().fill(palette.bg_surface).inner_margin(egui::Margin {
-                        left: 6.0,
-                        right: 6.0,
-                        top: 6.0,
-                        bottom: bottom_pad,
-                    }))
-                    .show(ctx, |ui| {
-                        let top_line = ui.max_rect();
-                        if palette.is_liquid {
-                            ui.painter().line_segment(
-                                [egui::pos2(top_line.min.x, top_line.min.y), egui::pos2(top_line.max.x, top_line.min.y)],
-                                egui::Stroke::new(1.2_f32, egui::Color32::from_rgba_unmultiplied(185, 240, 255, 130)),
-                            );
-                        } else {
-                            ui.painter().line_segment(
-                                [egui::pos2(top_line.min.x, top_line.min.y), egui::pos2(top_line.max.x, top_line.min.y)],
-                                egui::Stroke::new(1.0_f32, palette.border),
-                            );
-                        }
-                        let nav_items = [
-                            (NavView::Home, widgets::Icon::Home, "Home"),
-                            (NavView::Explore, widgets::Icon::Explore, "Explore"),
-                            (NavView::Search, widgets::Icon::Search, "Search"),
-                            (NavView::Library, widgets::Icon::Note, "Library"),
-                            (NavView::Playlists, widgets::Icon::Disc, "Playlists"),
-                        ];
-                        let item_w = (ui.available_width() / nav_items.len() as f32).max(56.0);
-                        ui.horizontal_centered(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            let origin_x = ui.cursor().min.x;
-                            let pill_id = egui::Id::new("mobile_nav_glass_pill_rel_x");
-                            let target_pill_id = egui::Id::new("mobile_nav_glass_target_rel_x");
-                            let target_rel_opt = ui.ctx().data_mut(|d| d.get_temp::<f32>(target_pill_id));
-                            if let Some(target_rel) = target_rel_opt {
-                                let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
-                                let cur_rel = ui.ctx().data_mut(|d| d.get_temp::<f32>(pill_id).unwrap_or(target_rel));
-                                let next_rel = cur_rel + (target_rel - cur_rel) * (1.0 - (-16.0 * dt).exp());
-                                ui.ctx().data_mut(|d| d.insert_temp(pill_id, next_rel));
-                                if (target_rel - next_rel).abs() > 0.3 {
-                                    ui.ctx().request_repaint();
-                                }
-                                let bar_cx = origin_x + next_rel + item_w * 0.5;
-                                if palette.is_liquid {
-                                    let pill = egui::Rect::from_center_size(
-                                        egui::pos2(bar_cx, top_line.min.y + 30.0),
-                                        egui::vec2((item_w - 10.0).max(46.0), 42.0),
-                                    );
-                                    widgets::glass_surface(
-                                        ui.painter(),
-                                        pill,
-                                        15.0,
-                                        true,
-                                        true,
-                                        palette.bg_hover,
-                                        palette.border_light,
-                                    );
-                                } else {
-                                    let bar = egui::Rect::from_min_max(
-                                        egui::pos2(bar_cx - 18.0, top_line.min.y + 1.0),
-                                        egui::pos2(bar_cx + 18.0, top_line.min.y + 4.0),
-                                    );
-                                    ui.painter().rect_filled(bar, 1.5, palette.accent);
-                                }
-                            }
-
-                            for (view, icon, label) in nav_items {
-                                let active = self.current_view == view;
-                                let (r, resp) = ui.allocate_exact_size(egui::vec2(item_w, 56.0), egui::Sense::click());
-                                if active {
-                                    ui.ctx().data_mut(|d| d.insert_temp(target_pill_id, r.min.x - origin_x));
-                                }
-                                let active_t = ui.ctx().animate_bool_with_time(resp.id.with("nav_act"), active, 0.16);
-                                let press_t = ui.ctx().animate_bool_with_time(resp.id.with("nav_prs"), resp.is_pointer_button_down_on(), 0.08);
-                                widgets::click_ripple(ui, resp.id.with("rip"), r.center(), 20.0, palette.accent, resp.clicked());
-                                let scale = 1.0 + 0.08 * active_t - 0.12 * press_t;
-                                let col = widgets::mix(palette.text_dim, palette.accent, active_t);
-                                widgets::paint_icon(
-                                    ui.painter(),
-                                    egui::Rect::from_center_size(egui::pos2(r.center().x, r.min.y + 19.0), egui::vec2(20.0 * scale, 20.0 * scale)),
-                                    icon,
-                                    col,
-                                );
-                                ui.painter().text(
-                                    egui::pos2(r.center().x, r.min.y + 42.0),
-                                    egui::Align2::CENTER_CENTER,
-                                    label,
-                                    egui::FontId::new(11.5, if active { widgets::semibold() } else { egui::FontFamily::Proportional }),
-                                    col,
-                                );
-                                if resp.clicked() {
-                                    if view == NavView::Playlists {
-                                        self.selected_playlist_id = None;
-                                    }
-                                    self.current_view = view;
-                                }
-                            }
-                        });
-                    });
-
-                egui::TopBottomPanel::bottom("mobile_player_panel")
-                    .resizable(false)
-                    .exact_height(70.0)
-                    .frame(egui::Frame::none().fill(if palette.is_liquid { egui::Color32::TRANSPARENT } else { palette.player_bg }).inner_margin(egui::Margin::symmetric(if palette.is_liquid { 24.0 } else { 16.0 }, 10.0)))
-                    .show(ctx, |ui| {
-                        let status = self.audio.status();
-                        let prog = if status.duration_sec > 0.0 {
-                            (status.position_sec / status.duration_sec).clamp(0.0, 1.0) as f32
-                        } else {
-                            0.0
-                        };
-                        let panel_rect = ui.max_rect();
-                        if palette.is_liquid {
-                            widgets::glass_surface(
-                                ui.painter(),
-                                ui.clip_rect().shrink2(egui::vec2(12.0, 3.0)),
-                                18.0,
-                                false,
-                                true,
-                                palette.player_bg,
-                                palette.border,
-                            );
-                        }
-                        let (prog_x, prog_y, prog_w) = if palette.is_liquid {
-                            (panel_rect.min.x + 26.0, panel_rect.max.y + 3.0, (panel_rect.width() - 52.0).max(40.0))
-                        } else {
-                            (ui.clip_rect().min.x, ui.clip_rect().min.y, ui.clip_rect().width())
-                        };
-                        ui.painter().rect_filled(
-                            egui::Rect::from_min_size(egui::pos2(prog_x, prog_y), egui::vec2(prog_w, 2.0)),
-                            1.0,
-                            palette.border,
-                        );
-                        ui.painter().rect_filled(
-                            egui::Rect::from_min_size(egui::pos2(prog_x, prog_y), egui::vec2(prog_w * prog, 2.0)),
-                            1.0,
-                            palette.accent,
-                        );
-                        ui.horizontal_centered(|ui| {
-                            let info_w = (ui.available_width() - 156.0).max(100.0);
-                            let (info_r, info_resp) = ui.allocate_exact_size(egui::vec2(info_w, 44.0), egui::Sense::click());
-                            if let Some(ref tr) = status.current_track {
-                                let art_r = egui::Rect::from_min_size(
-                                    egui::pos2(info_r.min.x + 2.0, info_r.center().y - 19.0),
-                                    egui::vec2(38.0, 38.0),
-                                );
-                                if !palette.is_apple {
-                                    widgets::cover_equalizer_halo(
-                                        ui.painter(),
-                                        art_r,
-                                        7.0,
-                                        self.covers.color_for_track(tr),
-                                        &status.spectrum_bands,
-                                        is_playing,
-                                        ui.input(|i| i.time),
-                                    );
-                                }
-                                widgets::artwork(ui, art_r, self.covers.get_for_track(tr), 7.0, palette.bg_card);
-                                let tx = art_r.max.x + 12.0;
-                                let tw = (info_r.max.x - tx).max(40.0);
-                                widgets::text_fit(
-                                    ui.painter(),
-                                    egui::pos2(tx, info_r.min.y + 4.0),
-                                    tw,
-                                    &tr.title,
-                                    egui::FontId::new(13.5, widgets::semibold()),
-                                    palette.text_primary,
-                                );
-                                widgets::text_fit(
-                                    ui.painter(),
-                                    egui::pos2(tx, info_r.min.y + 23.0),
-                                    tw,
-                                    &tr.artist,
-                                    egui::FontId::proportional(11.5),
-                                    palette.text_secondary,
-                                );
-                            } else {
-                                ui.painter().text(
-                                    egui::pos2(info_r.min.x + 2.0, info_r.min.y + 12.0),
-                                    egui::Align2::LEFT_CENTER,
-                                    "Nothing playing",
-                                    egui::FontId::new(13.5, widgets::semibold()),
-                                    palette.text_primary,
-                                );
-                                ui.painter().text(
-                                    egui::pos2(info_r.min.x + 2.0, info_r.min.y + 29.0),
-                                    egui::Align2::LEFT_CENTER,
-                                    "Tap a song to start listening",
-                                    egui::FontId::proportional(11.5),
-                                    palette.text_secondary,
-                                );
-                            }
-                            if info_resp.clicked() && status.current_track.is_some() {
-                                self.is_fullscreen = true;
-                            }
-
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let (nr, nresp) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), egui::Sense::click());
-                                let np = ui.ctx().animate_bool_with_time(nresp.id.with("prs"), nresp.is_pointer_button_down_on(), 0.08);
-                                let ns = 1.0 - 0.14 * np;
-                                widgets::click_ripple(ui, nresp.id.with("rip"), nr.center(), 16.0, palette.text_primary, nresp.clicked());
-                                widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(nr.center(), egui::vec2(14.0 * ns, 14.0 * ns)), widgets::Icon::Next, palette.text_primary);
-                                if nresp.clicked() {
-                                    on_prev_next = Some(true);
-                                }
-
-                                let (pr, presp) = ui.allocate_exact_size(egui::vec2(42.0, 42.0), egui::Sense::click());
-                                let pp = ui.ctx().animate_bool_with_time(presp.id.with("prs"), presp.is_pointer_button_down_on(), 0.08);
-                                let ps = 1.0 - 0.12 * pp;
-                                widgets::click_ripple(ui, presp.id.with("rip"), pr.center(), 18.0, palette.accent, presp.clicked());
-                                ui.painter().circle_filled(pr.center(), 18.0 * ps, palette.text_primary);
-                                let play_icon = if status.state == uphold_audio::PlaybackState::Playing {
-                                    widgets::Icon::Pause
-                                } else {
-                                    widgets::Icon::Play
-                                };
-                                widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(pr.center(), egui::vec2(14.0 * ps, 14.0 * ps)), play_icon, palette.bg_base);
-                                if presp.clicked() {
-                                    self.audio.toggle_play();
-                                }
-
-                                let (pvr, pvresp) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), egui::Sense::click());
-                                let pvp = ui.ctx().animate_bool_with_time(pvresp.id.with("prs"), pvresp.is_pointer_button_down_on(), 0.08);
-                                let pvs = 1.0 - 0.14 * pvp;
-                                widgets::click_ripple(ui, pvresp.id.with("rip"), pvr.center(), 16.0, palette.text_primary, pvresp.clicked());
-                                widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(pvr.center(), egui::vec2(14.0 * pvs, 14.0 * pvs)), widgets::Icon::Prev, palette.text_primary);
-                                if pvresp.clicked() {
-                                    on_prev_next = Some(false);
-                                }
-
-                                if let Some(ref tr) = status.current_track {
-                                    let (hr, hresp) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::click());
-                                    let hp = ui.ctx().animate_bool_with_time(hresp.id.with("prs"), hresp.is_pointer_button_down_on(), 0.08);
-                                    let hs = 1.0 - 0.14 * hp;
-                                    widgets::click_ripple(ui, hresp.id.with("rip"), hr.center(), 16.0, palette.accent, hresp.clicked());
-                                    let h_icon = if tr.liked { widgets::Icon::HeartFilled } else { widgets::Icon::Heart };
-                                    let h_col = if tr.liked { palette.accent } else { palette.text_secondary };
-                                    widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(hr.center(), egui::vec2(15.0 * hs, 15.0 * hs)), h_icon, h_col);
-                                    if hresp.clicked() {
-                                        on_toggle_like = Some(tr.id.clone());
-                                    }
-                                }
-                            });
-                        });
-                    });
-            } else {
+            if !is_mobile {
                 egui::SidePanel::left("sidebar_panel")
                     .resizable(false)
                     .exact_width(240.0)
                     .frame(egui::Frame::none().fill(if palette.is_liquid { egui::Color32::TRANSPARENT } else { palette.bg_surface }))
                     .show(ctx, |ui| {
-                        let liked_count = self.library_tracks.iter().filter(|t| t.liked).count();
-                        let local_count = self.library_tracks.iter().filter(|t| t.is_local).count();
+                        let liked_count = self.cached_liked_count;
+                        let local_count = self.cached_local_count;
                         render_sidebar(
                             ui,
                             &mut self.current_view,
@@ -2293,6 +3244,7 @@ impl eframe::App for UpholdApp {
                             &self.playlists,
                             &mut self.selected_playlist_id,
                             &mut on_create_playlist,
+                            &mut sidebar_submit_search,
                         );
                     });
 
@@ -2355,7 +3307,7 @@ impl eframe::App for UpholdApp {
                 }
             }
 
-            if self.show_queue_drawer {
+            if self.show_queue_drawer && !is_mobile {
                 egui::SidePanel::right("queue_drawer")
                     .resizable(false)
                     .exact_width(310.0)
@@ -2368,16 +3320,18 @@ impl eframe::App for UpholdApp {
                             &self.covers,
                             &mut self.show_queue_drawer,
                             &mut on_play_queue_idx,
+                            &mut on_save_queue_as_playlist,
                         );
                     });
             }
 
-            if self.show_lyrics_drawer {
+            if self.show_lyrics_drawer && !is_mobile {
                 egui::SidePanel::right("lyrics_drawer")
                     .resizable(false)
                     .exact_width(320.0)
                     .frame(egui::Frame::none().fill(if palette.is_liquid { egui::Color32::TRANSPARENT } else { palette.bg_surface }))
                     .show(ctx, |ui| {
+                        let display_lyrics = compute_display_lyrics(&self.lyrics, &self.config.playback);
                         render_inline_lyrics_drawer(ui, &mut self.audio, &display_lyrics, &palette, &mut self.show_lyrics_drawer);
                     });
             }
@@ -2385,10 +3339,16 @@ impl eframe::App for UpholdApp {
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::none()
-                        .fill(if palette.is_liquid { egui::Color32::TRANSPARENT } else { palette.bg_base })
+                        .fill(if palette.is_liquid {
+                            egui::Color32::TRANSPARENT
+                        } else if is_mobile {
+                            mobile_theme.canvas
+                        } else {
+                            palette.bg_base
+                        })
                         .inner_margin(egui::Margin {
                             top: if is_mobile {
-                                if cfg!(target_os = "android") { 42.0 } else { 8.0 }
+                                mobile::tokens::top_safe_inset()
                             } else {
                                 0.0
                             },
@@ -2398,24 +3358,38 @@ impl eframe::App for UpholdApp {
                 .show(ctx, |ui| {
                     let last_view_id = egui::Id::new("last_rendered_nav_view");
                     let anim_t_id = egui::Id::new("nav_view_anim_t");
+                    let dir_id = egui::Id::new("nav_view_anim_dir");
+                    let view_order = |v: NavView| -> i32 {
+                        match v {
+                            NavView::Home => 0,
+                            NavView::Explore => 1,
+                            NavView::Search => 2,
+                            NavView::Settings | NavView::Credits => 4,
+                            _ => 3,
+                        }
+                    };
                     let prev_view = ctx.data_mut(|d| d.get_temp::<NavView>(last_view_id));
                     let mut view_t = ctx.data_mut(|d| d.get_temp::<f32>(anim_t_id).unwrap_or(1.0));
+                    let mut anim_dir = ctx.data_mut(|d| d.get_temp::<f32>(dir_id).unwrap_or(1.0));
                     if prev_view != Some(self.current_view) {
                         ctx.data_mut(|d| d.insert_temp(last_view_id, self.current_view));
-                        if prev_view.is_some() {
+                        if let Some(pv) = prev_view {
+                            anim_dir = if view_order(self.current_view) >= view_order(pv) { 1.0 } else { -1.0 };
+                            ctx.data_mut(|d| d.insert_temp(dir_id, anim_dir));
                             view_t = 0.0;
                         }
                     }
                     if view_t < 1.0 {
                         let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
-                        view_t = (view_t + dt / 0.22).min(1.0);
+                        view_t = (view_t + dt / 0.24).min(1.0);
                         ctx.request_repaint();
                     }
                     ctx.data_mut(|d| d.insert_temp(anim_t_id, view_t));
                     let ease = 1.0 - (1.0 - view_t).powi(3);
-                    let slide_y = (1.0 - ease) * 14.0;
+                    let slide_x = if is_mobile { (1.0 - ease) * 34.0 * anim_dir } else { (1.0 - ease) * 18.0 * anim_dir };
+                    let slide_y = if is_mobile { (1.0 - ease) * 4.0 } else { (1.0 - ease) * 8.0 };
                     let base_rect = ui.available_rect_before_wrap();
-                    let shifted_rect = base_rect.translate(egui::vec2(0.0, slide_y));
+                    let shifted_rect = base_rect.translate(egui::vec2(slide_x, slide_y));
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(shifted_rect), |ui| {
                         ui.multiply_opacity(ease);
                         let block_exp = self.config.playback.block_explicit_content;
@@ -2435,52 +3409,151 @@ impl eframe::App for UpholdApp {
                         NavView::Home => {
                             let vis_lib = filter_tracks(&self.library_tracks, block_exp);
                             let vis_rec = filter_tracks(&self.recently_played, block_exp);
+                            let vis_picks = filter_tracks(&self.discovery_feed.top_picks, block_exp);
                             let liked_count = vis_lib.iter().filter(|t| t.liked).count();
-                            render_home_view(
-                                ui,
-                                &palette,
-                                &self.config.general.user_name,
-                                liked_count,
-                                &vis_rec,
-                                &vis_lib,
-                                &self.covers,
-                                &mut on_play_track,
-                                &mut on_open_album,
-                                &mut on_toggle_fs,
-                            );
+                            if is_mobile {
+                                let res = mobile::home::render_mobile_home(
+                                    ui,
+                                    &mobile_theme,
+                                    &self.config.general.user_name,
+                                    liked_count,
+                                    &vis_rec,
+                                    &vis_lib,
+                                    &self.discovery_feed.featured_releases,
+                                    &self.covers,
+                                    has_active_track,
+                                    mobile_fx_active,
+                                );
+                                if let Some(tr) = res.play_track {
+                                    on_play_track = Some(tr);
+                                }
+                                if let Some(alb) = res.open_album {
+                                    on_open_album = Some(alb);
+                                }
+                                if res.open_fullscreen {
+                                    self.fullscreen_mode = FullscreenMode::Lyrics;
+                                    self.is_fullscreen = true;
+                                }
+                                if res.open_encore {
+                                    self.mobile_back_view = NavView::Home;
+                                    self.current_view = NavView::Encore;
+                                }
+                                if res.open_liked {
+                                    self.mobile_back_view = NavView::Home;
+                                    self.current_view = NavView::LikedSongs;
+                                }
+                                if res.open_recent {
+                                    self.mobile_back_view = NavView::Home;
+                                    self.current_view = NavView::RecentlyPlayed;
+                                }
+                                if res.open_settings {
+                                    self.mobile_back_view = NavView::Home;
+                                    self.mobile_settings_page = mobile::MobileSettingsPage::Root;
+                                    self.current_view = NavView::Settings;
+                                }
+                                if res.open_audio_fx {
+                                    self.show_audio_fx = true;
+                                }
+                            } else {
+                                let mut open_encore = false;
+                                let mut play_queue: Option<Vec<Track>> = None;
+                                render_home_view(
+                                    ui,
+                                    &palette,
+                                    &self.config.general.user_name,
+                                    liked_count,
+                                    &vis_rec,
+                                    &vis_lib,
+                                    &vis_picks,
+                                    &self.covers,
+                                    &mut on_play_track,
+                                    &mut play_queue,
+                                    &mut on_toggle_fs,
+                                    &mut open_encore,
+                                );
+                                if let Some(mut tracks) = play_queue {
+                                    if !tracks.is_empty() {
+                                        let first = tracks.remove(0);
+                                        self.audio.set_queue(tracks);
+                                        on_play_track = Some(first);
+                                        queue_already_set = true;
+                                    }
+                                }
+                                if open_encore {
+                                    self.current_view = NavView::Encore;
+                                }
+                            }
                         }
                         NavView::Search => {
                             let mut trigger_search = false;
                             let vis_search = filter_tracks(&self.search_results_tracks, block_exp);
-                            render_search_view(
-                                ui,
-                                &mut self.search_query,
-                                &mut self.search_tab,
-                                &palette,
-                                &self.covers,
-                                &vis_search,
-                                &self.search_results_artists,
-                                &self.search_results_albums,
-                                &self.playlists,
-                                self.search_loading,
-                                cur_id,
-                                is_playing,
-                                &mut trigger_search,
-                                &mut on_play_track,
-                                &mut on_toggle_like,
-                                &mut on_open_artist,
-                                &mut on_open_album,
-                                &mut on_track_action,
-                            );
-                            if trigger_search && !self.search_query.trim().is_empty() {
+                            let vis_trend = filter_tracks(&self.discovery_feed.trending_tracks, block_exp);
+                            if is_mobile {
+                                let res = mobile::search::render_mobile_search(
+                                    ui,
+                                    &mobile_theme,
+                                    &mut self.search_query,
+                                    &mut self.search_tab,
+                                    &self.covers,
+                                    &vis_search,
+                                    &self.search_results_artists,
+                                    &self.search_results_albums,
+                                    &self.playlists,
+                                    &self.discovery_feed.trending_queries,
+                                    &vis_trend,
+                                    self.search_loading,
+                                    cur_id,
+                                    is_playing,
+                                    has_active_track,
+                                );
+                                trigger_search = res.trigger_search;
+                                if let Some(tr) = res.play_track {
+                                    on_play_track = Some(tr);
+                                }
+                                if let Some(art) = res.open_artist {
+                                    on_open_artist = Some(art);
+                                }
+                                if let Some(alb) = res.open_album {
+                                    on_open_album = Some(alb);
+                                }
+                                if let Some(pid) = res.open_playlist {
+                                    self.selected_playlist_id = Some(pid);
+                                    self.current_view = NavView::Playlists;
+                                }
+                            } else {
+                                render_search_view(
+                                    ui,
+                                    &mut self.search_query,
+                                    &mut self.search_tab,
+                                    &palette,
+                                    &self.covers,
+                                    &vis_search,
+                                    &self.search_results_artists,
+                                    &self.search_results_albums,
+                                    &self.playlists,
+                                    &self.discovery_feed.trending_queries,
+                                    self.search_loading,
+                                    cur_id,
+                                    is_playing,
+                                    &mut trigger_search,
+                                    &mut on_play_track,
+                                    &mut on_toggle_like,
+                                    &mut on_open_artist,
+                                    &mut on_open_album,
+                                    &mut on_track_action,
+                                );
+                            }
+                            if (trigger_search || sidebar_submit_search) && !self.search_query.trim().is_empty() {
                                 self.search_loading = true;
+                                self.search_seq = self.search_seq.wrapping_add(1);
+                                let seq = self.search_seq;
                                 let q = self.search_query.clone();
                                 let ytdlp = self.ytdlp.clone();
                                 let tx = self.playback_tx.clone();
                                 let ctx_clone = ctx.clone();
                                 std::thread::spawn(move || {
-                                    if let Ok(res) = ytdlp.search(&q, 12) {
-                                        let _ = tx.send(AsyncPlaybackMsg::SearchReady { query: q, result: res });
+                                    if let Ok(res) = ytdlp.search(&q, 30) {
+                                        let _ = tx.send(AsyncPlaybackMsg::SearchReady { seq, query: q, result: res });
                                         ctx_clone.request_repaint();
                                     }
                                 });
@@ -2489,17 +3562,53 @@ impl eframe::App for UpholdApp {
                         NavView::Explore => {
                             let mut trigger_ai = false;
                             let vis_lib = filter_tracks(&self.library_tracks, block_exp);
-                            render_explore_view(
-                                ui,
-                                &palette,
-                                &vis_lib,
-                                &self.covers,
-                                &self.ai_suggestions,
-                                self.ai_status.as_deref(),
-                                &mut trigger_ai,
-                                &mut on_play_track,
-                                &mut on_open_album,
-                            );
+                            let vis_picks = filter_tracks(&self.discovery_feed.top_picks, block_exp);
+                            let vis_trend = filter_tracks(&self.discovery_feed.trending_tracks, block_exp);
+                            if is_mobile {
+                                let res = mobile::explore::render_mobile_explore(
+                                    ui,
+                                    &mobile_theme,
+                                    &palette,
+                                    &mut self.listen_together,
+                                    self.firebase_session.is_some(),
+                                    &vis_lib,
+                                    &self.discovery_feed.featured_releases,
+                                    &vis_picks,
+                                    &self.covers,
+                                    has_active_track,
+                                );
+                                if let Some(lt_act) = res.listen_together_action {
+                                    self.handle_listen_together_action(ctx, lt_act);
+                                }
+                                if let Some(mut tracks) = res.play_queue {
+                                    if !tracks.is_empty() {
+                                        let first = tracks.remove(0);
+                                        self.audio.set_queue(tracks);
+                                        on_play_track = Some(first);
+                                        queue_already_set = true;
+                                    }
+                                } else if let Some(tr) = res.play_track {
+                                    on_play_track = Some(tr);
+                                }
+                                if let Some(alb) = res.open_album {
+                                    on_open_album = Some(alb);
+                                }
+                            } else {
+                                render_explore_view(
+                                    ui,
+                                    &palette,
+                                    &vis_lib,
+                                    &self.discovery_feed.featured_releases,
+                                    &vis_trend,
+                                    &vis_picks,
+                                    &self.covers,
+                                    &self.ai_suggestions,
+                                    self.ai_status.as_deref(),
+                                    &mut trigger_ai,
+                                    &mut on_play_track,
+                                    &mut on_open_album,
+                                );
+                            }
                             if trigger_ai {
                                 self.ai_status = Some("Generating AI suggestions...".to_string());
                                 let seed_tracks = self.library_tracks.clone();
@@ -2512,49 +3621,211 @@ impl eframe::App for UpholdApp {
                                 });
                             }
                         }
-                        NavView::Library => {
-                            let mut unused_f = false;
-                            let mut unused_p = false;
-                            let vis_lib = filter_tracks(&self.library_tracks, block_exp);
-                            render_library_view(
+                        NavView::ListenTogether => {
+                            let lt_act = feature_widgets::render_listen_together_view(
                                 ui,
-                                "Songs",
+                                &mut self.listen_together,
+                                self.firebase_session.is_some(),
                                 &palette,
-                                &vis_lib,
-                                &self.playlists,
-                                &self.covers,
-                                cur_id,
-                                is_playing,
-                                &mut on_play_track,
-                                &mut on_toggle_like,
-                                &mut on_rescan_local,
-                                &mut on_track_action,
-                                None,
-                                &mut unused_f,
-                                &mut unused_p,
                             );
+                            self.handle_listen_together_action(ctx, lt_act);
+                        }
+                        NavView::Library => {
+                            let vis_lib = filter_tracks(&self.library_tracks, block_exp);
+                            if is_mobile {
+                                let artists = collect_library_artists(
+                                    &self.library_tracks,
+                                    &self.recently_played,
+                                    &self.search_results_artists,
+                                );
+                                if self.mobile_lib_section == mobile::LibrarySection::Artists {
+                                    for art in &artists {
+                                        self.covers.ensure_artist_cover(ctx, art);
+                                    }
+                                }
+                                let liked_count = vis_lib.iter().filter(|t| t.liked).count();
+                                let local_count = vis_lib.iter().filter(|t| t.is_local).count();
+                                let res = mobile::library::render_mobile_library_hub(
+                                    ui,
+                                    &mobile_theme,
+                                    &mut self.mobile_lib_section,
+                                    &vis_lib,
+                                    self.recently_played.len(),
+                                    liked_count,
+                                    local_count,
+                                    &self.playlists,
+                                    &artists,
+                                    &self.covers,
+                                    cur_id,
+                                    is_playing,
+                                    has_active_track,
+                                );
+                                if let Some(tr) = res.play_track {
+                                    on_play_track = Some(tr);
+                                }
+                                if let Some(sh) = res.shuffle_tracks {
+                                    shuffle_tracks_req = Some(sh);
+                                }
+                                if let Some(art) = res.open_artist {
+                                    on_open_artist = Some(art);
+                                }
+                                if let Some(alb) = res.open_album {
+                                    on_open_album = Some(alb);
+                                }
+                                if res.open_liked {
+                                    self.mobile_back_view = NavView::Library;
+                                    self.current_view = NavView::LikedSongs;
+                                }
+                                if res.open_recent {
+                                    self.mobile_back_view = NavView::Library;
+                                    self.current_view = NavView::RecentlyPlayed;
+                                }
+                                if res.open_local {
+                                    self.mobile_back_view = NavView::Library;
+                                    self.current_view = NavView::LocalMusic;
+                                }
+                                if res.open_transfer {
+                                    self.mobile_back_view = NavView::Library;
+                                    self.current_view = NavView::PlaylistTransfer;
+                                }
+                                if res.open_encore {
+                                    self.mobile_back_view = NavView::Library;
+                                    self.current_view = NavView::Encore;
+                                }
+                                if res.open_settings {
+                                    self.mobile_back_view = NavView::Library;
+                                    self.mobile_settings_page = mobile::MobileSettingsPage::Root;
+                                    self.current_view = NavView::Settings;
+                                }
+                                if res.open_credits {
+                                    self.mobile_back_view = NavView::Library;
+                                    self.current_view = NavView::Credits;
+                                }
+                                if let Some(pa) = res.playlist_action {
+                                    pending_pl_action = pa;
+                                }
+                            } else {
+                                let mut unused_f = false;
+                                let mut unused_p = false;
+                                render_library_view(
+                                    ui,
+                                    "Songs",
+                                    &palette,
+                                    &vis_lib,
+                                    &self.playlists,
+                                    &self.covers,
+                                    cur_id,
+                                    is_playing,
+                                    &mut on_play_track,
+                                    &mut on_toggle_like,
+                                    &mut on_rescan_local,
+                                    &mut on_track_action,
+                                    None,
+                                    &mut unused_f,
+                                    &mut unused_p,
+                                );
+                            }
+                        }
+                        NavView::Encore => {
+                            if self.cached_stats.total_plays == 0 || self.last_stats_refresh.elapsed().as_secs() >= 4 {
+                                if let Ok(st) = self.db.get_listening_stats() {
+                                    self.cached_stats = st;
+                                }
+                                self.last_stats_refresh = std::time::Instant::now();
+                            }
+                            for tr in &self.cached_stats.top_tracks {
+                                self.covers.ensure_track_cover(ctx, tr);
+                            }
+                            for (artist_name, _, _) in &self.cached_stats.top_artists {
+                                let primary = artist_name.split(',').next().unwrap_or(artist_name).trim();
+                                let stub = Artist {
+                                    id: format!("art-{}", primary.to_lowercase().replace(' ', "-")),
+                                    name: primary.to_string(),
+                                    image_url: None,
+                                    bio: None,
+                                    top_tracks: Vec::new(),
+                                    albums: Vec::new(),
+                                    is_followed: false,
+                                    monthly_listeners: None,
+                                };
+                                self.covers.ensure_artist_cover(ctx, &stub);
+                            }
+                            if is_mobile {
+                                let (back, _) = mobile::tokens::page_header_back(ui, "Back", None, &mobile_theme);
+                                if back {
+                                    self.current_view = self.mobile_back_view;
+                                }
+                            }
+                            let bottom_clearance = if is_mobile {
+                                mobile::tokens::bottom_content_clearance(has_active_track)
+                            } else {
+                                0.0
+                            };
+                            let exporting = self.encore_export_rect.is_some();
+                            if let Some(card_r) = views::stats::render_encore_view(
+                                ui,
+                                &palette,
+                                &self.cached_stats,
+                                &self.library_tracks,
+                                &self.covers,
+                                exporting,
+                                bottom_clearance,
+                                &mut on_play_track,
+                                &mut on_open_artist,
+                            ) {
+                                self.encore_export_rect = Some(card_r);
+                                self.encore_export_awaiting_shot = false;
+                                ctx.request_repaint();
+                            }
                         }
                         NavView::RecentlyPlayed => {
-                            let mut unused_f = false;
-                            let mut unused_p = false;
                             let vis_rec = filter_tracks(&self.recently_played, block_exp);
-                            render_library_view(
-                                ui,
-                                "Recently Played",
-                                &palette,
-                                &vis_rec,
-                                &self.playlists,
-                                &self.covers,
-                                cur_id,
-                                is_playing,
-                                &mut on_play_track,
-                                &mut on_toggle_like,
-                                &mut on_rescan_local,
-                                &mut on_track_action,
-                                None,
-                                &mut unused_f,
-                                &mut unused_p,
-                            );
+                            if is_mobile {
+                                let mut go_back = false;
+                                let mut pa_opt = None;
+                                mobile::library::render_mobile_collection_view(
+                                    ui,
+                                    &mobile_theme,
+                                    "Recently Played",
+                                    &vis_rec,
+                                    &self.playlists,
+                                    &self.covers,
+                                    cur_id,
+                                    is_playing,
+                                    None,
+                                    false,
+                                    has_active_track,
+                                    &mut go_back,
+                                    &mut on_play_track,
+                                    &mut shuffle_tracks_req,
+                                    &mut on_rescan_local,
+                                    &mut on_track_action,
+                                    &mut pa_opt,
+                                );
+                                if go_back {
+                                    self.current_view = self.mobile_back_view;
+                                }
+                            } else {
+                                let mut unused_f = false;
+                                let mut unused_p = false;
+                                render_library_view(
+                                    ui,
+                                    "Recently Played",
+                                    &palette,
+                                    &vis_rec,
+                                    &self.playlists,
+                                    &self.covers,
+                                    cur_id,
+                                    is_playing,
+                                    &mut on_play_track,
+                                    &mut on_toggle_like,
+                                    &mut on_rescan_local,
+                                    &mut on_track_action,
+                                    None,
+                                    &mut unused_f,
+                                    &mut unused_p,
+                                );
+                            }
                         }
                         NavView::LikedSongs => {
                             let liked: Vec<Track> = self
@@ -2567,25 +3838,52 @@ impl eframe::App for UpholdApp {
                                 })
                                 .cloned()
                                 .collect();
-                            let mut unused_f = false;
-                            let mut unused_p = false;
-                            render_library_view(
-                                ui,
-                                "Liked Songs",
-                                &palette,
-                                &liked,
-                                &self.playlists,
-                                &self.covers,
-                                cur_id,
-                                is_playing,
-                                &mut on_play_track,
-                                &mut on_toggle_like,
-                                &mut on_rescan_local,
-                                &mut on_track_action,
-                                None,
-                                &mut unused_f,
-                                &mut unused_p,
-                            );
+                            if is_mobile {
+                                let mut go_back = false;
+                                let mut pa_opt = None;
+                                mobile::library::render_mobile_collection_view(
+                                    ui,
+                                    &mobile_theme,
+                                    "Liked Songs",
+                                    &liked,
+                                    &self.playlists,
+                                    &self.covers,
+                                    cur_id,
+                                    is_playing,
+                                    None,
+                                    false,
+                                    has_active_track,
+                                    &mut go_back,
+                                    &mut on_play_track,
+                                    &mut shuffle_tracks_req,
+                                    &mut on_rescan_local,
+                                    &mut on_track_action,
+                                    &mut pa_opt,
+                                );
+                                if go_back {
+                                    self.current_view = self.mobile_back_view;
+                                }
+                            } else {
+                                let mut unused_f = false;
+                                let mut unused_p = false;
+                                render_library_view(
+                                    ui,
+                                    "Liked Songs",
+                                    &palette,
+                                    &liked,
+                                    &self.playlists,
+                                    &self.covers,
+                                    cur_id,
+                                    is_playing,
+                                    &mut on_play_track,
+                                    &mut on_toggle_like,
+                                    &mut on_rescan_local,
+                                    &mut on_track_action,
+                                    None,
+                                    &mut unused_f,
+                                    &mut unused_p,
+                                );
+                            }
                         }
                         NavView::Playlists => {
                             let vis_playlists: std::borrow::Cow<'_, [Playlist]> = if !block_exp {
@@ -2604,200 +3902,124 @@ impl eframe::App for UpholdApp {
                                         .collect(),
                                 )
                             };
-                            match views::playlists::render_playlists_view(
-                                ui,
-                                &palette,
-                                &vis_playlists,
-                                self.selected_playlist_id.as_deref(),
-                                &self.covers,
-                                cur_id,
-                                is_playing,
-                                &mut on_play_track,
-                                &mut on_toggle_like,
-                                &mut on_rescan_local,
-                                &mut on_track_action,
-                            ) {
-                                views::playlists::PlaylistViewAction::None => {}
-                                views::playlists::PlaylistViewAction::Open(pid) => {
-                                    self.selected_playlist_id = Some(pid);
-                                }
-                                views::playlists::PlaylistViewAction::ImportPlaylist => {
-                                    self.selected_playlist_id = None;
-                                    self.current_view = NavView::PlaylistTransfer;
-                                }
-                                views::playlists::PlaylistViewAction::Back => {
-                                    self.selected_playlist_id = None;
-                                }
-                                views::playlists::PlaylistViewAction::Create(title) => {
-                                    if let Ok(created) = self.db.create_playlist(&title, None) {
-                                        let new_id = created.id.clone();
-                                        self.selected_playlist_id = Some(new_id.clone());
-                                        self.refresh_data();
-                                        self.sync_playlist_to_cloud(&new_id);
-                                    }
-                                }
-                                views::playlists::PlaylistViewAction::Rename(pid, new_title) => {
-                                    if self.db.rename_playlist(&pid, &new_title).is_ok() {
-                                        self.refresh_data();
-                                        self.sync_playlist_to_cloud(&pid);
-                                    }
-                                }
-                                views::playlists::PlaylistViewAction::TogglePin(pid) => {
-                                    if self.db.toggle_playlist_pinned(&pid).is_ok() {
-                                        self.refresh_data();
-                                        self.sync_playlist_to_cloud(&pid);
-                                    }
-                                }
-                                views::playlists::PlaylistViewAction::ToggleFavorite(pid) => {
-                                    if self.db.toggle_playlist_favorited(&pid).is_ok() {
-                                        self.refresh_data();
-                                        self.sync_playlist_to_cloud(&pid);
-                                    }
-                                }
-                                views::playlists::PlaylistViewAction::Delete(pid) => {
-                                    let allow_del = if self.config.general.confirm_playlist_delete {
-                                        let confirm_key = egui::Id::new("confirm_pl_delete_gate");
-                                        let now = std::time::Instant::now();
-                                        let armed = ctx.data_mut(|d| {
-                                            d.get_temp::<(String, std::time::Instant)>(confirm_key)
-                                                .map(|(id, t0)| id == pid && t0.elapsed().as_secs() < 6)
-                                                .unwrap_or(false)
-                                        });
-                                        if armed {
-                                            ctx.data_mut(|d| {
-                                                d.remove::<(String, std::time::Instant)>(confirm_key);
-                                            });
-                                            true
-                                        } else {
-                                            ctx.data_mut(|d| d.insert_temp(confirm_key, (pid.clone(), now)));
-                                            self.preload_toast = Some((
-                                                "Tap Delete again within 6s to confirm".to_string(),
-                                                1,
-                                                1,
-                                                now,
-                                            ));
-                                            false
+                            if is_mobile {
+                                if let Some(sel_id) = self.selected_playlist_id.clone() {
+                                    if let Some(pl) = vis_playlists.iter().find(|p| p.id == sel_id) {
+                                        let mut go_back = false;
+                                        let mut pa_opt = None;
+                                        mobile::library::render_mobile_collection_view(
+                                            ui,
+                                            &mobile_theme,
+                                            &pl.title,
+                                            &pl.tracks,
+                                            &vis_playlists,
+                                            &self.covers,
+                                            cur_id,
+                                            is_playing,
+                                            Some(pl),
+                                            false,
+                                            has_active_track,
+                                            &mut go_back,
+                                            &mut on_play_track,
+                                            &mut shuffle_tracks_req,
+                                            &mut on_rescan_local,
+                                            &mut on_track_action,
+                                            &mut pa_opt,
+                                        );
+                                        if go_back {
+                                            self.selected_playlist_id = None;
+                                            self.current_view = NavView::Library;
+                                        }
+                                        if let Some(pa) = pa_opt {
+                                            pending_pl_action = pa;
                                         }
                                     } else {
-                                        true
-                                    };
-                                    if allow_del && self.db.delete_playlist(&pid).is_ok() {
-                                        if self.selected_playlist_id.as_deref() == Some(pid.as_str()) {
-                                            self.selected_playlist_id = None;
-                                        }
-                                        self.refresh_data();
-                                        self.delete_playlist_from_cloud(&pid);
+                                        self.selected_playlist_id = None;
+                                        self.mobile_lib_section = mobile::LibrarySection::Playlists;
+                                        self.current_view = NavView::Library;
                                     }
+                                } else {
+                                    self.mobile_lib_section = mobile::LibrarySection::Playlists;
+                                    self.current_view = NavView::Library;
                                 }
-                                views::playlists::PlaylistViewAction::PlayPlaylist(pid) => {
-                                    if let Some(pl) = self.playlists.iter().find(|p| p.id == pid) {
-                                        let mut tracks = pl.tracks.clone();
-                                        if !tracks.is_empty() {
-                                            self.selected_playlist_id = Some(pid);
-                                            if self.audio.is_shuffle() && tracks.len() > 1 {
-                                                self.audio.set_queue(tracks);
-                                                on_play_track = self.audio.pop_next();
-                                            } else {
-                                                let first = tracks.remove(0);
-                                                self.audio.set_queue(tracks);
-                                                on_play_track = Some(first);
-                                            }
-                                            queue_already_set = true;
-                                        }
-                                    }
-                                }
-                                views::playlists::PlaylistViewAction::Preload(pid) => {
-                                    if let Some(pl) = self.playlists.iter().find(|p| p.id == pid) {
-                                        let total = pl.tracks.len();
-                                        let pl_title = pl.title.clone();
-                                        let to_preload: Vec<Track> = pl
-                                            .tracks
-                                            .iter()
-                                            .filter(|t| {
-                                                let already_local = t.local_path.as_ref().map(|p| PathBuf::from(p).exists()).unwrap_or(false);
-                                                !already_local
-                                                    && self.ytdlp.get_cached_path(&t.id).is_none()
-                                                    && !self.preloading_ids.contains(&t.id)
-                                            })
-                                            .cloned()
-                                            .collect();
-                                        let already_done = total.saturating_sub(to_preload.len());
-                                        self.preload_toast = Some((pl_title.clone(), already_done, total, std::time::Instant::now()));
-                                        for t in &to_preload {
-                                            self.preloading_ids.insert(t.id.clone());
-                                        }
-                                        if !to_preload.is_empty() {
-                                            let ytdlp_bin = self.config.advanced.yt_dlp_path.clone();
-                                            let cache_dir = self.config.storage.cache_dir.clone();
-                                            let quality = self.config.playback.audio_quality;
-                                            let lossless_api_url = self.config.advanced.lossless_api_url.clone();
-                                            let tx = self.playback_tx.clone();
-                                            let ctx_c = ctx.clone();
-                                            std::thread::spawn(move || {
-                                                let service = YtDlpService::new(&ytdlp_bin, &cache_dir);
-                                                let lossless_url = lossless_api_url.trim();
-                                                let lossless_opt = (!lossless_url.is_empty()).then_some(lossless_url);
-                                                let mut done = already_done;
-                                                for t in to_preload {
-                                                    let _ = service.download_and_cache_with_source(&t, quality, lossless_opt);
-                                                    done += 1;
-                                                    let _ = tx.send(AsyncPlaybackMsg::PreloadProgress {
-                                                        playlist_title: pl_title.clone(),
-                                                        done,
-                                                        total,
-                                                    });
-                                                    ctx_c.request_repaint();
-                                                }
-                                            });
-                                        }
-                                    }
-                                }
-                                views::playlists::PlaylistViewAction::Export(pid) => {
-                                    if let Some(pl) = self.playlists.iter().find(|p| p.id == pid).cloned() {
-                                        export_playlist_to_file(&pl);
-                                    }
-                                }
+                            } else {
+                                pending_pl_action = views::playlists::render_playlists_view(
+                                    ui,
+                                    &palette,
+                                    &vis_playlists,
+                                    self.selected_playlist_id.as_deref(),
+                                    &self.covers,
+                                    cur_id,
+                                    is_playing,
+                                    &mut on_play_track,
+                                    &mut on_toggle_like,
+                                    &mut on_rescan_local,
+                                    &mut on_track_action,
+                                );
                             }
                         }
                         NavView::Artists => {
-                            let artists = collect_library_artists(
-                                &self.library_tracks,
-                                &self.recently_played,
-                                &self.search_results_artists,
-                            );
-                            for art in &artists {
-                                self.covers.ensure_artist_cover(ctx, art);
+                            if is_mobile {
+                                self.mobile_lib_section = mobile::LibrarySection::Artists;
+                                self.current_view = NavView::Library;
+                            } else {
+                                let artists = collect_library_artists(
+                                    &self.library_tracks,
+                                    &self.recently_played,
+                                    &self.search_results_artists,
+                                );
+                                for art in &artists {
+                                    self.covers.ensure_artist_cover(ctx, art);
+                                }
+                                render_artists_directory_view(
+                                    ui,
+                                    &palette,
+                                    &self.covers,
+                                    &artists,
+                                    &mut on_open_artist,
+                                );
                             }
-                            render_artists_directory_view(
-                                ui,
-                                &palette,
-                                &self.covers,
-                                &artists,
-                                &mut on_open_artist,
-                            );
                         }
                         NavView::ArtistDetail => {
                             let mut go_back = false;
                             let mut play_all: Option<Vec<Track>> = None;
                             let mut shuffle_all: Option<Vec<Track>> = None;
                             if let Some(ref artist) = self.active_artist {
-                                render_artist_detail_view(
-                                    ui,
-                                    artist,
-                                    self.artist_loading,
-                                    &palette,
-                                    &self.covers,
-                                    &self.playlists,
-                                    cur_id,
-                                    is_playing,
-                                    &mut go_back,
-                                    &mut on_play_track,
-                                    &mut play_all,
-                                    &mut shuffle_all,
-                                    &mut on_toggle_like,
-                                    &mut on_track_action,
-                                    &mut on_open_album,
-                                );
+                                if is_mobile {
+                                    mobile::detail::render_mobile_artist_detail(
+                                        ui,
+                                        &mobile_theme,
+                                        artist,
+                                        self.artist_loading,
+                                        &self.covers,
+                                        cur_id,
+                                        is_playing,
+                                        has_active_track,
+                                        &mut go_back,
+                                        &mut on_play_track,
+                                        &mut play_all,
+                                        &mut shuffle_all,
+                                        &mut on_open_album,
+                                    );
+                                } else {
+                                    render_artist_detail_view(
+                                        ui,
+                                        artist,
+                                        self.artist_loading,
+                                        &palette,
+                                        &self.covers,
+                                        &self.playlists,
+                                        cur_id,
+                                        is_playing,
+                                        &mut go_back,
+                                        &mut on_play_track,
+                                        &mut play_all,
+                                        &mut shuffle_all,
+                                        &mut on_toggle_like,
+                                        &mut on_track_action,
+                                        &mut on_open_album,
+                                    );
+                                }
                             } else {
                                 self.current_view = self.artist_back_view;
                             }
@@ -2812,67 +4034,73 @@ impl eframe::App for UpholdApp {
                                     queue_already_set = true;
                                 }
                             }
-                            if let Some(mut tracks) = shuffle_all {
-                                if tracks.len() > 1 {
-                                    let mut seed = std::time::SystemTime::now()
-                                        .duration_since(std::time::UNIX_EPOCH)
-                                        .map(|d| d.as_nanos() as u64)
-                                        .unwrap_or(1);
-                                    for i in (1..tracks.len()).rev() {
-                                        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-                                        let j = (seed as usize) % (i + 1);
-                                        tracks.swap(i, j);
-                                    }
-                                }
-                                if !tracks.is_empty() {
-                                    let first = tracks.remove(0);
-                                    self.audio.set_queue(tracks);
-                                    on_play_track = Some(first);
-                                    queue_already_set = true;
-                                }
+                            if let Some(tracks) = shuffle_all {
+                                shuffle_tracks_req = Some(tracks);
                             }
                         }
                         NavView::Albums => {
-                            let mut unused_f = false;
-                            let mut unused_p = false;
-                            render_library_view(
-                                ui,
-                                "Albums",
-                                &palette,
-                                &self.library_tracks,
-                                &self.playlists,
-                                &self.covers,
-                                cur_id,
-                                is_playing,
-                                &mut on_play_track,
-                                &mut on_toggle_like,
-                                &mut on_rescan_local,
-                                &mut on_track_action,
-                                None,
-                                &mut unused_f,
-                                &mut unused_p,
-                            );
+                            if is_mobile {
+                                self.mobile_lib_section = mobile::LibrarySection::Albums;
+                                self.current_view = NavView::Library;
+                            } else {
+                                let mut unused_f = false;
+                                let mut unused_p = false;
+                                render_library_view(
+                                    ui,
+                                    "Albums",
+                                    &palette,
+                                    &self.library_tracks,
+                                    &self.playlists,
+                                    &self.covers,
+                                    cur_id,
+                                    is_playing,
+                                    &mut on_play_track,
+                                    &mut on_toggle_like,
+                                    &mut on_rescan_local,
+                                    &mut on_track_action,
+                                    None,
+                                    &mut unused_f,
+                                    &mut unused_p,
+                                );
+                            }
                         }
                         NavView::AlbumDetail => {
                             let mut go_back = false;
                             let mut play_all: Option<(Vec<Track>, bool)> = None;
                             if let Some(ref album) = self.active_album {
-                                render_album_view(
-                                    ui,
-                                    &palette,
-                                    album,
-                                    self.album_loading,
-                                    &self.playlists,
-                                    &self.covers,
-                                    cur_id,
-                                    is_playing,
-                                    &mut go_back,
-                                    &mut on_play_track,
-                                    &mut play_all,
-                                    &mut on_toggle_like,
-                                    &mut on_track_action,
-                                    &mut on_open_artist,
-                                );
+                                if is_mobile {
+                                    mobile::detail::render_mobile_album_detail(
+                                        ui,
+                                        &mobile_theme,
+                                        album,
+                                        self.album_loading,
+                                        &self.covers,
+                                        cur_id,
+                                        is_playing,
+                                        has_active_track,
+                                        &mut go_back,
+                                        &mut on_play_track,
+                                        &mut play_all,
+                                        &mut on_open_artist,
+                                    );
+                                } else {
+                                    render_album_view(
+                                        ui,
+                                        &palette,
+                                        album,
+                                        self.album_loading,
+                                        &self.playlists,
+                                        &self.covers,
+                                        cur_id,
+                                        is_playing,
+                                        &mut go_back,
+                                        &mut on_play_track,
+                                        &mut play_all,
+                                        &mut on_toggle_like,
+                                        &mut on_track_action,
+                                        &mut on_open_artist,
+                                    );
+                                }
                             } else {
                                 self.current_view = self.album_back_view;
                             }
@@ -2880,18 +4108,9 @@ impl eframe::App for UpholdApp {
                                 self.current_view = self.album_back_view;
                             }
                             if let Some((mut tracks, shuffle)) = play_all {
-                                if shuffle && tracks.len() > 1 {
-                                    let mut seed = std::time::SystemTime::now()
-                                        .duration_since(std::time::UNIX_EPOCH)
-                                        .map(|d| d.as_nanos() as u64)
-                                        .unwrap_or(1);
-                                    for i in (1..tracks.len()).rev() {
-                                        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
-                                        let j = (seed as usize) % (i + 1);
-                                        tracks.swap(i, j);
-                                    }
-                                }
-                                if !tracks.is_empty() {
+                                if shuffle {
+                                    shuffle_tracks_req = Some(tracks);
+                                } else if !tracks.is_empty() {
                                     let first = tracks.remove(0);
                                     self.audio.set_queue(tracks);
                                     on_play_track = Some(first);
@@ -2900,37 +4119,110 @@ impl eframe::App for UpholdApp {
                             }
                         }
                         NavView::LocalMusic => {
-                            let local_tracks: Vec<Track> = self.library_tracks.iter().filter(|t| t.is_local).cloned().collect();
-                            let mut unused_p = false;
-                            render_library_view(
-                                ui,
-                                "Local Music",
-                                &palette,
-                                &local_tracks,
-                                &self.playlists,
-                                &self.covers,
-                                cur_id,
-                                is_playing,
-                                &mut on_play_track,
-                                &mut on_toggle_like,
-                                &mut on_rescan_local,
-                                &mut on_track_action,
-                                None,
-                                &mut on_select_folder,
-                                &mut unused_p,
-                            );
+                            if self.cached_local_tracks.is_empty() && self.cached_local_count > 0 {
+                                self.cached_local_tracks = self
+                                    .library_tracks
+                                    .iter()
+                                    .filter(|t| t.is_local)
+                                    .cloned()
+                                    .collect();
+                            }
+                            let local_tracks = &self.cached_local_tracks;
+                            if is_mobile {
+                                let mut go_back = false;
+                                let mut pa_opt = None;
+                                mobile::library::render_mobile_collection_view(
+                                    ui,
+                                    &mobile_theme,
+                                    "Local Files",
+                                    &local_tracks,
+                                    &self.playlists,
+                                    &self.covers,
+                                    cur_id,
+                                    is_playing,
+                                    None,
+                                    true,
+                                    has_active_track,
+                                    &mut go_back,
+                                    &mut on_play_track,
+                                    &mut shuffle_tracks_req,
+                                    &mut on_rescan_local,
+                                    &mut on_track_action,
+                                    &mut pa_opt,
+                                );
+                                if go_back {
+                                    self.current_view = self.mobile_back_view;
+                                }
+                            } else {
+                                let mut unused_p = false;
+                                render_library_view(
+                                    ui,
+                                    "Local Music",
+                                    &palette,
+                                    &local_tracks,
+                                    &self.playlists,
+                                    &self.covers,
+                                    cur_id,
+                                    is_playing,
+                                    &mut on_play_track,
+                                    &mut on_toggle_like,
+                                    &mut on_rescan_local,
+                                    &mut on_track_action,
+                                    None,
+                                    &mut on_select_folder,
+                                    &mut unused_p,
+                                );
+                            }
                         }
                         NavView::PlaylistTransfer => {
-                            render_transfer_view(
-                                ui,
-                                &palette,
-                                &mut self.transfer_url,
-                                &mut self.transfer_session,
-                                &mut self.is_transfer_fetching,
-                                &mut self.transfer_status_message,
-                                &self.library_tracks,
-                                &mut on_commit_transfer,
-                            );
+                            if is_mobile {
+                                let mut go_back = false;
+                                mobile::detail::render_mobile_transfer(
+                                    ui,
+                                    &mobile_theme,
+                                    &self.covers,
+                                    &mut self.transfer_url,
+                                    &mut self.transfer_session,
+                                    &mut self.is_transfer_fetching,
+                                    &mut self.transfer_status_message,
+                                    &self.library_tracks,
+                                    has_active_track,
+                                    &mut go_back,
+                                    &mut on_commit_transfer,
+                                );
+                                if go_back {
+                                    self.current_view = NavView::Library;
+                                }
+                            } else {
+                                render_transfer_view(
+                                    ui,
+                                    &palette,
+                                    &self.covers,
+                                    &mut self.transfer_url,
+                                    &mut self.transfer_session,
+                                    &mut self.is_transfer_fetching,
+                                    &mut self.transfer_status_message,
+                                    &self.library_tracks,
+                                    &mut on_commit_transfer,
+                                );
+                            }
+                        }
+                        NavView::Credits => {
+                            if is_mobile {
+                                let mut go_back = false;
+                                mobile::detail::render_mobile_credits(
+                                    ui,
+                                    &mobile_theme,
+                                    &self.covers,
+                                    has_active_track,
+                                    &mut go_back,
+                                );
+                                if go_back {
+                                    self.current_view = self.mobile_back_view;
+                                }
+                            } else {
+                                views::credits::render_credits_view(ui, &palette, &self.covers);
+                            }
                         }
                         NavView::Settings => {
                             let mut auth_action = views::settings::AuthAction::None;
@@ -2947,30 +4239,87 @@ impl eframe::App for UpholdApp {
                                 .lock()
                                 .map(|g| g.clone())
                                 .unwrap_or_default();
-                            render_settings_view(
-                                ui,
-                                &mut self.config,
-                                &palette,
-                                &mut on_save_config,
-                                self.firebase_session.as_ref(),
-                                &mut self.auth_username,
-                                &mut self.auth_email,
-                                &mut self.auth_password,
-                                self.auth_status.as_deref(),
-                                &mut auth_action,
-                                self.pending_guest_sync,
-                                self.playlists.len(),
-                                &mut on_rescan_local,
-                                &mut settings_action,
-                                self.cache_stats,
-                                self.cache_status.as_deref(),
-                                &update_snapshot,
-                                &log_dir,
-                                self.diagnostics_status.as_deref(),
-                            );
+                            if is_mobile {
+                                let mut exit_settings = false;
+                                let mut open_credits = false;
+                                mobile::settings::render_mobile_settings(
+                                    ui,
+                                    &mobile_theme,
+                                    &mut self.mobile_settings_page,
+                                    &mut self.config,
+                                    &mut on_save_config,
+                                    self.firebase_session.as_ref(),
+                                    &mut self.auth_username,
+                                    &mut self.auth_email,
+                                    &mut self.auth_password,
+                                    self.auth_status.as_deref(),
+                                    &mut auth_action,
+                                    self.pending_guest_sync,
+                                    self.playlists.len(),
+                                    &mut on_rescan_local,
+                                    &mut settings_action,
+                                    self.cache_stats,
+                                    self.cache_status.as_deref(),
+                                    &update_snapshot,
+                                    &log_dir,
+                                    self.diagnostics_status.as_deref(),
+                                    has_active_track,
+                                    &mut exit_settings,
+                                    &mut open_credits,
+                                );
+                                if exit_settings {
+                                    self.current_view = self.mobile_back_view;
+                                }
+                                if open_credits {
+                                    self.mobile_back_view = NavView::Settings;
+                                    self.current_view = NavView::Credits;
+                                }
+                            } else {
+                                render_settings_view(
+                                    ui,
+                                    &mut self.config,
+                                    &palette,
+                                    &mut on_save_config,
+                                    self.firebase_session.as_ref(),
+                                    &mut self.auth_username,
+                                    &mut self.auth_email,
+                                    &mut self.auth_password,
+                                    self.auth_status.as_deref(),
+                                    &mut auth_action,
+                                    self.pending_guest_sync,
+                                    self.playlists.len(),
+                                    &mut on_rescan_local,
+                                    &mut settings_action,
+                                    self.cache_stats,
+                                    self.cache_status.as_deref(),
+                                    &update_snapshot,
+                                    &log_dir,
+                                    self.diagnostics_status.as_deref(),
+                                );
+                            }
                             match settings_action {
                                 views::settings::SettingsAction::ClearAudioCache => {
+                                    self.audio.stop();
                                     let freed = clear_dir_contents(&self.config.storage.cache_dir);
+                                    for t in &mut self.library_tracks {
+                                        if !t.is_local {
+                                            t.local_path = None;
+                                        }
+                                    }
+                                    for pl in &mut self.playlists {
+                                        for t in &mut pl.tracks {
+                                            if !t.is_local {
+                                                t.local_path = None;
+                                            }
+                                        }
+                                    }
+                                    self.cached_track_ids = std::sync::Arc::new(std::collections::HashSet::new());
+                                    ctx.data_mut(|d| {
+                                        d.insert_temp(
+                                            egui::Id::new("uphold_cached_track_ids"),
+                                            std::sync::Arc::clone(&self.cached_track_ids),
+                                        );
+                                    });
                                     self.cache_stats = (
                                         dir_size_bytes(&self.config.storage.cache_dir),
                                         dir_size_bytes(&self.config.storage.artwork_dir),
@@ -2986,8 +4335,28 @@ impl eframe::App for UpholdApp {
                                     self.cache_status = Some(format!("Cleared artwork cache ({:.1} MB freed).", freed as f64 / (1024.0 * 1024.0)));
                                 }
                                 views::settings::SettingsAction::ClearAllCaches => {
+                                    self.audio.stop();
                                     let freed = clear_dir_contents(&self.config.storage.cache_dir)
                                         + clear_dir_contents(&self.config.storage.artwork_dir);
+                                    for t in &mut self.library_tracks {
+                                        if !t.is_local {
+                                            t.local_path = None;
+                                        }
+                                    }
+                                    for pl in &mut self.playlists {
+                                        for t in &mut pl.tracks {
+                                            if !t.is_local {
+                                                t.local_path = None;
+                                            }
+                                        }
+                                    }
+                                    self.cached_track_ids = std::sync::Arc::new(std::collections::HashSet::new());
+                                    ctx.data_mut(|d| {
+                                        d.insert_temp(
+                                            egui::Id::new("uphold_cached_track_ids"),
+                                            std::sync::Arc::clone(&self.cached_track_ids),
+                                        );
+                                    });
                                     self.cache_stats = (
                                         dir_size_bytes(&self.config.storage.cache_dir),
                                         dir_size_bytes(&self.config.storage.artwork_dir),
@@ -3098,14 +4467,17 @@ impl eframe::App for UpholdApp {
                                     self.auth_status = Some("Signed out".to_string());
                                 }
                                 views::settings::AuthAction::ConfirmGuestSync | views::settings::AuthAction::SyncCloud => {
+                                    firebase::reset_quota_backoff();
                                     self.pending_guest_sync = false;
                                     if let Some(sess) = self.firebase_session.clone() {
                                         self.auth_status = Some("Syncing with Firestore...".to_string());
                                         let pls = self.playlists.clone();
+                                        let sync_stats = self.config.general.collect_listening_stats
+                                            && self.config.general.sync_listening_stats;
                                         let liked: Vec<Track> = self
                                             .library_tracks
                                             .iter()
-                                            .filter(|t| t.liked)
+                                            .filter(|t| t.liked || (sync_stats && t.play_count > 0))
                                             .cloned()
                                             .collect();
                                         let cfg = self.config.clone();
@@ -3116,7 +4488,7 @@ impl eframe::App for UpholdApp {
                                                 let _ = firebase::sync_playlist(&sess, pl, &pl.tracks);
                                             }
                                             for t in &liked {
-                                                let _ = firebase::sync_song(&sess, t);
+                                                let _ = firebase::sync_song_with_stats(&sess, t, sync_stats);
                                             }
                                             let _ = firebase::sync_user_settings(&sess, &cfg);
                                             let snapshot = firebase::fetch_full_cloud_snapshot(&sess).ok();
@@ -3141,16 +4513,478 @@ impl eframe::App for UpholdApp {
                                         self.auth_status = Some("Kept cloud library without uploading guest playlists.".to_string());
                                     }
                                 }
+                                views::settings::AuthAction::ChangePassword => {
+                                    let new_pw = ctx.data_mut(|d| {
+                                        let id = egui::Id::new("settings_pending_new_password");
+                                        let val = d.get_temp::<String>(id).unwrap_or_default();
+                                        d.remove::<String>(id);
+                                        val
+                                    });
+                                    if new_pw.is_empty() {
+                                        self.auth_status = Some("Enter a new password first.".to_string());
+                                    } else if let Some(sess) = self.firebase_session.clone() {
+                                        self.auth_status = Some("Updating password...".to_string());
+                                        let tx = self.playback_tx.clone();
+                                        let ctx_c = ctx.clone();
+                                        std::thread::spawn(move || {
+                                            let result = firebase::update_password(&sess, &new_pw);
+                                            let _ = tx.send(AsyncPlaybackMsg::PasswordChanged {
+                                                result,
+                                                session_path,
+                                            });
+                                            ctx_c.request_repaint();
+                                        });
+                                    }
+                                }
                                 views::settings::AuthAction::None => {}
                             }
                         }
                     }
                     });
                 });
+
+            if is_mobile && !matches!(self.current_view, NavView::Settings | NavView::Credits) {
+                let shell = mobile::shell::render_bottom_chrome(
+                    ctx,
+                    self.current_view,
+                    &mut self.audio,
+                    &self.covers,
+                    &mobile_theme,
+                );
+                if let Some(tab) = shell.select_tab {
+                    match tab {
+                        mobile::MobileTab::Listen => self.current_view = NavView::Home,
+                        mobile::MobileTab::Explore => self.current_view = NavView::Explore,
+                        mobile::MobileTab::Search => self.current_view = NavView::Search,
+                        mobile::MobileTab::Library => {
+                            self.selected_playlist_id = None;
+                            self.current_view = NavView::Library;
+                        }
+                    }
+                }
+                if shell.open_now_playing {
+                    self.is_fullscreen = true;
+                }
+                if shell.open_queue {
+                    self.show_queue_drawer = true;
+                }
+                if let Some(dir) = shell.prev_next {
+                    on_prev_next = Some(dir);
+                }
+            }
         }
 
+        if let Some(mut tracks) = shuffle_tracks_req {
+            if tracks.len() > 1 {
+                let mut seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(1);
+                for i in (1..tracks.len()).rev() {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    let j = (seed as usize) % (i + 1);
+                    tracks.swap(i, j);
+                }
+            }
+            if !tracks.is_empty() {
+                let first = tracks.remove(0);
+                self.audio.set_queue(tracks);
+                on_play_track = Some(first);
+                queue_already_set = true;
+            }
+        }
+
+        match pending_pl_action {
+            views::playlists::PlaylistViewAction::None => {}
+            views::playlists::PlaylistViewAction::Open(pid) => {
+                self.selected_playlist_id = Some(pid);
+                self.current_view = NavView::Playlists;
+            }
+            views::playlists::PlaylistViewAction::NewPlaylistModal => {
+                on_create_playlist = true;
+            }
+            views::playlists::PlaylistViewAction::ImportPlaylist => {
+                self.selected_playlist_id = None;
+                self.current_view = NavView::PlaylistTransfer;
+            }
+            views::playlists::PlaylistViewAction::Back => {
+                self.selected_playlist_id = None;
+            }
+            views::playlists::PlaylistViewAction::Create(title) => {
+                if let Ok(created) = self.db.create_playlist(&title, None) {
+                    let new_id = created.id.clone();
+                    self.selected_playlist_id = Some(new_id.clone());
+                    self.current_view = NavView::Playlists;
+                    self.refresh_data();
+                    self.sync_playlist_to_cloud(&new_id);
+                }
+            }
+            views::playlists::PlaylistViewAction::Rename(pid, new_title) => {
+                if self.db.rename_playlist(&pid, &new_title).is_ok() {
+                    self.refresh_data();
+                    self.sync_playlist_to_cloud(&pid);
+                }
+            }
+            #[allow(unused_variables)]
+            views::playlists::PlaylistViewAction::ChangeCover(pid) => {
+                #[cfg(not(target_os = "android"))]
+                {
+                    if let Some(src_path) = rfd::FileDialog::new()
+                        .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                        .pick_file()
+                    {
+                        let ext = src_path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("png");
+                        let _ = std::fs::create_dir_all(&self.config.storage.artwork_dir);
+                        let safe_id: String = pid
+                            .chars()
+                            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                            .collect();
+                        let dest = self
+                            .config
+                            .storage
+                            .artwork_dir
+                            .join(format!("playlist_cover_{}.{}", safe_id, ext));
+                        if std::fs::copy(&src_path, &dest).is_ok() {
+                            let dest_str = dest.to_string_lossy().to_string();
+                            if self.db.update_playlist_artwork(&pid, &dest_str).is_ok() {
+                                self.covers.invalidate_key(&format!("playlist:{}", pid));
+                                self.refresh_data();
+                                if let Some(pl) = self.playlists.iter().find(|p| p.id == pid).cloned() {
+                                    self.covers.ensure_playlist_cover(ctx, &pl);
+                                }
+                                self.sync_playlist_to_cloud(&pid);
+                            }
+                        }
+                    }
+                }
+            }
+            views::playlists::PlaylistViewAction::TogglePin(pid) => {
+                if self.db.toggle_playlist_pinned(&pid).is_ok() {
+                    self.refresh_data();
+                    self.sync_playlist_to_cloud(&pid);
+                }
+            }
+            views::playlists::PlaylistViewAction::ToggleFavorite(pid) => {
+                if self.db.toggle_playlist_favorited(&pid).is_ok() {
+                    self.refresh_data();
+                    self.sync_playlist_to_cloud(&pid);
+                }
+            }
+            views::playlists::PlaylistViewAction::Delete(pid) => {
+                let allow_del = if self.config.general.confirm_playlist_delete {
+                    let confirm_key = egui::Id::new("confirm_pl_delete_gate");
+                    let now = std::time::Instant::now();
+                    let armed = ctx.data_mut(|d| {
+                        d.get_temp::<(String, std::time::Instant)>(confirm_key)
+                            .map(|(id, t0)| id == pid && t0.elapsed().as_secs() < 6)
+                            .unwrap_or(false)
+                    });
+                    if armed {
+                        ctx.data_mut(|d| {
+                            d.remove::<(String, std::time::Instant)>(confirm_key);
+                        });
+                        true
+                    } else {
+                        ctx.data_mut(|d| d.insert_temp(confirm_key, (pid.clone(), now)));
+                        self.preload_toast = Some((
+                            "Tap Delete again within 6s to confirm".to_string(),
+                            1,
+                            1,
+                            now,
+                        ));
+                        false
+                    }
+                } else {
+                    true
+                };
+                if allow_del && self.db.delete_playlist(&pid).is_ok() {
+                    if self.selected_playlist_id.as_deref() == Some(pid.as_str()) {
+                        self.selected_playlist_id = None;
+                    }
+                    self.refresh_data();
+                    self.delete_playlist_from_cloud(&pid);
+                }
+            }
+            views::playlists::PlaylistViewAction::PlayPlaylist(pid) => {
+                if let Some(pl) = self.playlists.iter().find(|p| p.id == pid) {
+                    let tracks = pl.tracks.clone();
+                    if !tracks.is_empty() {
+                        self.selected_playlist_id = Some(pid);
+                        self.audio.set_playlist_queue(tracks);
+                        on_play_track = self.audio.pop_next();
+                        queue_already_set = true;
+                    }
+                }
+            }
+            views::playlists::PlaylistViewAction::Preload(pid) => {
+                if let Some(pl) = self.playlists.iter().find(|p| p.id == pid) {
+                    let total = pl.tracks.len();
+                    let pl_title = pl.title.clone();
+                    let to_preload: Vec<Track> = pl
+                        .tracks
+                        .iter()
+                        .filter(|t| {
+                            let already_local = t.local_path.as_ref().map(|p| PathBuf::from(p).exists()).unwrap_or(false);
+                            !already_local
+                                && self.ytdlp.get_cached_path(&t.id).is_none()
+                                && !self.preloading_ids.contains(&t.id)
+                        })
+                        .cloned()
+                        .collect();
+                    let already_done = total.saturating_sub(to_preload.len());
+                    self.preload_toast = Some((pl_title.clone(), already_done, total, std::time::Instant::now()));
+                    for t in &to_preload {
+                        self.preloading_ids.insert(t.id.clone());
+                    }
+                    if !to_preload.is_empty() {
+                        let ytdlp_bin = resolve_bin_tool(&self.config.advanced.yt_dlp_path, "yt-dlp");
+                        let cache_dir = self.config.storage.cache_dir.clone();
+                        let quality = self.config.playback.audio_quality;
+                        let lossless_api_url = self.config.advanced.lossless_api_url.clone();
+                        let tx = self.playback_tx.clone();
+                        let ctx_c = ctx.clone();
+                        std::thread::spawn(move || {
+                            let service = YtDlpService::new(&ytdlp_bin, &cache_dir);
+                            let lossless_url = lossless_api_url.trim();
+                            let lossless_opt = (!lossless_url.is_empty()).then_some(lossless_url);
+                            let mut done = already_done;
+                            for t in to_preload {
+                                let _ = service.download_and_cache_with_source(&t, quality, lossless_opt);
+                                done += 1;
+                                let _ = tx.send(AsyncPlaybackMsg::PreloadProgress {
+                                    playlist_title: pl_title.clone(),
+                                    done,
+                                    total,
+                                });
+                                ctx_c.request_repaint();
+                            }
+                        });
+                    }
+                }
+            }
+            views::playlists::PlaylistViewAction::Export(pid) => {
+                if let Some(pl) = self.playlists.iter().find(|p| p.id == pid).cloned() {
+                    export_playlist_to_file(&pl);
+                }
+            }
+            views::playlists::PlaylistViewAction::Duplicate(pid) => {
+                if let Some(pl) = self.playlists.iter().find(|p| p.id == pid).cloned() {
+                    let copy_title = format!("{} (Copy)", pl.title);
+                    if let Ok(new_pl) = self.db.create_playlist(&copy_title, pl.description.as_deref()) {
+                        for t in &pl.tracks {
+                            let _ = self.db.upsert_track(t);
+                            let _ = self.db.add_track_to_playlist(&new_pl.id, &t.id);
+                        }
+                        self.refresh_data();
+                        self.sync_playlist_to_cloud(&new_pl.id);
+                        self.action_toast = Some((
+                            format!("Duplicated as \"{}\"", copy_title),
+                            false,
+                            std::time::Instant::now(),
+                        ));
+                    }
+                }
+            }
+            views::playlists::PlaylistViewAction::RemoveDuplicates(pid) => {
+                if let Some(pl) = self.playlists.iter().find(|p| p.id == pid).cloned() {
+                    let mut seen_ids = std::collections::HashSet::new();
+                    let mut seen_ta = std::collections::HashSet::new();
+                    let mut kept: Vec<String> = Vec::with_capacity(pl.tracks.len());
+                    for t in &pl.tracks {
+                        let ta = format!("{}|{}", t.title.trim().to_lowercase(), t.artist.trim().to_lowercase());
+                        if seen_ids.insert(t.id.clone()) && seen_ta.insert(ta) {
+                            kept.push(t.id.clone());
+                        }
+                    }
+                    let removed = pl.tracks.len().saturating_sub(kept.len());
+                    if removed > 0 {
+                        if self.db.replace_playlist_tracks(&pid, &kept).is_ok() {
+                            self.refresh_data();
+                            self.sync_playlist_to_cloud(&pid);
+                            self.action_toast = Some((
+                                format!("Removed {} duplicate song(s)", removed),
+                                false,
+                                std::time::Instant::now(),
+                            ));
+                        }
+                    } else {
+                        self.action_toast = Some((
+                            "No duplicate songs found".to_string(),
+                            false,
+                            std::time::Instant::now(),
+                        ));
+                    }
+                }
+            }
+            views::playlists::PlaylistViewAction::Clear(pid) => {
+                let pl_name = self
+                    .playlists
+                    .iter()
+                    .find(|p| p.id == pid)
+                    .map(|p| p.title.clone())
+                    .unwrap_or_else(|| "playlist".to_string());
+                if self.db.replace_playlist_tracks(&pid, &[]).is_ok() {
+                    self.refresh_data();
+                    self.sync_playlist_to_cloud(&pid);
+                    self.action_toast = Some((
+                        format!("Cleared all songs from \"{}\"", pl_name),
+                        false,
+                        std::time::Instant::now(),
+                    ));
+                }
+            }
+        }
+
+        if on_save_queue_as_playlist {
+            let mut tracks_to_save: Vec<Track> = Vec::new();
+            if let Some(cur) = audio_status.current_track.clone() {
+                tracks_to_save.push(cur);
+            }
+            tracks_to_save.extend(self.audio.queue());
+            if !tracks_to_save.is_empty() {
+                let name = format!("Queue ({})", chrono::Local::now().format("%b %d %H:%M"));
+                if let Ok(new_pl) = self.db.create_playlist(&name, Some("Saved from Up Next queue")) {
+                    for t in &tracks_to_save {
+                        let _ = self.db.upsert_track(t);
+                        let _ = self.db.add_track_to_playlist(&new_pl.id, &t.id);
+                    }
+                    self.refresh_data();
+                    self.sync_playlist_to_cloud(&new_pl.id);
+                    self.action_toast = Some((
+                        format!("Saved {} songs as \"{}\"", tracks_to_save.len(), name),
+                        false,
+                        std::time::Instant::now(),
+                    ));
+                }
+            }
+        }
+
+        let mut open_lyric_picker = false;
+        let mut trigger_import_lyrics = false;
+        let mut open_audio_picker = false;
+        let showing_mobile_home = is_mobile
+            && !self.is_mini_player
+            && !self.is_fullscreen
+            && fs_t <= 0.01
+            && self.current_view == NavView::Home;
+        if showing_mobile_home {
+            let block_exp = self.config.playback.block_explicit_content;
+            let hero_tr = self
+                .recently_played
+                .iter()
+                .find(|t| !block_exp || !uphold_core::content_filter::is_explicit_track(t))
+                .or_else(|| {
+                    self.library_tracks
+                        .iter()
+                        .find(|t| !block_exp || !uphold_core::content_filter::is_explicit_track(t))
+                })
+                .cloned();
+            if let Some(ref tr) = hero_tr {
+                self.covers.ensure_hd_track_cover(ctx, tr, simple_mode);
+            } else {
+                self.covers.release_hd_cover();
+            }
+        } else if self.is_mini_player || (!self.is_fullscreen && fs_t <= 0.01) {
+            self.covers.release_hd_cover();
+        }
         if !self.is_mini_player && (self.is_fullscreen || fs_t > 0.01) {
-            if fs_fully_open {
+            if let Some(ref tr) = audio_status.current_track {
+                self.covers.ensure_hd_track_cover(ctx, tr, simple_mode);
+            }
+            if let Some(next_tr) = self.audio.queue().first().cloned() {
+                self.covers.prewarm_hd_track_cover(ctx, &next_tr);
+            }
+            let lyric_tint = audio_status.current_track.as_ref().and_then(|tr| {
+                views::fullscreen::lyric_tint_for_mode(
+                    self.config.appearance.lyric_color_mode,
+                    self.covers.palette_for_track(tr),
+                    false,
+                )
+            });
+            views::fullscreen::set_active_lyric_tint(lyric_tint);
+            let lyric_anim = if self.config.appearance.player_appearance != uphold_core::models::PlayerAppearance::Custom {
+                uphold_core::models::LyricAnimPreset::Smooth
+            } else {
+                self.config.appearance.custom_player.lyric_anim
+            };
+            views::fullscreen::set_active_lyric_anim(lyric_anim);
+            views::fullscreen::set_active_romanize(self.config.playback.romanize_lyrics);
+            let display_lyrics = compute_display_lyrics(&self.lyrics, &self.config.playback);
+            if is_mobile {
+                let mut render_mob_np = |ui: &mut egui::Ui| {
+                    let np_out = mobile::now_playing::render_mobile_now_playing(
+                        ui,
+                        &palette,
+                        &mobile_theme,
+                        &mut self.audio,
+                        &display_lyrics,
+                        &self.covers,
+                        &mut self.is_fullscreen,
+                        &mut self.fullscreen_mode,
+                        &mut self.config.appearance.player_appearance,
+                        &self.config.appearance.custom_player,
+                        self.config.appearance.lyric_distance_blur,
+                        self.config.playback.show_remaining_time,
+                        self.config.appearance.show_visualizer && !simple_mode,
+                        mobile_fx_active,
+                        &mut self.lyric_offset_sec,
+                    );
+                    if np_out.save_appearance {
+                        on_save_config = true;
+                    }
+                    if let Some(id) = np_out.toggle_like {
+                        on_toggle_like = Some(id);
+                    }
+                    if let Some(dir) = np_out.prev_next {
+                        on_prev_next = Some(dir);
+                    }
+                    if let Some(art) = np_out.open_artist {
+                        on_open_artist = Some(art);
+                    }
+                    if np_out.open_lyric_picker {
+                        open_lyric_picker = true;
+                    }
+                    if np_out.import_lyrics {
+                        trigger_import_lyrics = true;
+                    }
+                    if np_out.open_audio_picker {
+                        open_audio_picker = true;
+                    }
+                    if np_out.open_queue {
+                        self.show_queue_drawer = true;
+                    }
+                    if np_out.open_audio_fx {
+                        self.show_audio_fx = true;
+                    }
+                    if let Some(tr) = np_out.open_more_track {
+                        mobile::sheets::open_track_sheet(ui.ctx(), tr);
+                    }
+                    if np_out.toggle_remaining_time {
+                        self.config.playback.show_remaining_time = !self.config.playback.show_remaining_time;
+                        on_save_config = true;
+                    }
+                };
+                if fs_fully_open {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::none().fill(mobile_theme.canvas))
+                        .show(ctx, |ui| render_mob_np(ui));
+                } else {
+                    let screen = ctx.screen_rect();
+                    let ease = 1.0 - (1.0 - fs_t).powi(3);
+                    let slide_y = (1.0 - ease) * screen.height();
+                    egui::Area::new(egui::Id::new("fullscreen_transition_overlay"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(egui::pos2(screen.min.x, screen.min.y + slide_y))
+                        .show(ctx, |ui| {
+                            ui.set_min_size(screen.size());
+                            ui.set_max_size(screen.size());
+                            render_mob_np(ui);
+                        });
+                }
+            } else if fs_fully_open {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::none().fill(palette.bg_base))
                     .show(ctx, |ui| {
@@ -3162,9 +4996,17 @@ impl eframe::App for UpholdApp {
                             &self.covers,
                             &mut self.is_fullscreen,
                             &mut self.fullscreen_mode,
+                            &mut self.config.appearance.player_appearance,
+                            &self.config.appearance.custom_player,
+                            self.config.appearance.lyric_distance_blur,
+                            &mut on_save_config,
                             &mut on_toggle_like,
                             &mut on_prev_next,
                             &mut on_swap_monitor,
+                            &mut self.lyric_offset_sec,
+                            &mut open_lyric_picker,
+                            &mut trigger_import_lyrics,
+                            &mut open_audio_picker,
                         );
                     });
             } else {
@@ -3187,21 +5029,332 @@ impl eframe::App for UpholdApp {
                             &self.covers,
                             &mut self.is_fullscreen,
                             &mut self.fullscreen_mode,
+                            &mut self.config.appearance.player_appearance,
+                            &self.config.appearance.custom_player,
+                            self.config.appearance.lyric_distance_blur,
+                            &mut on_save_config,
                             &mut on_toggle_like,
                             &mut on_prev_next,
                             &mut on_swap_monitor,
+                            &mut self.lyric_offset_sec,
+                            &mut open_lyric_picker,
+                            &mut trigger_import_lyrics,
+                            &mut open_audio_picker,
                         );
                     });
             }
         }
+        if (self.lyric_offset_sec - self.last_saved_lyric_offset).abs() > 0.001 {
+            self.last_saved_lyric_offset = self.lyric_offset_sec;
+            if let Some(cur) = self.audio.status().current_track {
+                let _ = self.db.save_track_lyric_offset(&cur.id, self.lyric_offset_sec);
+                let ta_key = format!("ta:{}|{}", cur.title.trim().to_lowercase(), cur.artist.trim().to_lowercase());
+                let _ = self.db.save_track_lyric_offset(&ta_key, self.lyric_offset_sec);
+            }
+        }
+        if open_lyric_picker {
+            if let Some(cur) = self.audio.status().current_track {
+                self.lyric_picker_open = true;
+                self.lyric_picker_loading = true;
+                self.lyric_candidates.clear();
+                let tx = self.playback_tx.clone();
+                let ctx_c = ctx.clone();
+                let tid = cur.id.clone();
+                let title = cur.title.clone();
+                let artist = cur.artist.clone();
+                std::thread::spawn(move || {
+                    let candidates = MetadataScanner::search_lrclib_candidates(&title, &artist);
+                    let _ = tx.send(AsyncPlaybackMsg::LyricCandidatesReady { track_id: tid, candidates });
+                    ctx_c.request_repaint();
+                });
+            }
+        }
+        if open_audio_picker {
+            if let Some(cur) = self.audio.status().current_track {
+                on_track_action = Some(widgets::TrackAction::RepickAudio(cur));
+            }
+        }
 
-        render_audio_fx_window(
-            ctx,
-            &mut self.audio,
-            &palette,
-            &mut self.show_audio_fx,
-            &mut self.sleep_timer,
-        );
+        if is_mobile {
+            mobile::sheets::render_track_action_sheet(
+                ctx,
+                &self.playlists,
+                &self.covers,
+                &mobile_theme,
+                &mut on_track_action,
+            );
+            mobile::sheets::render_queue_sheet(
+                ctx,
+                &mut self.audio,
+                &self.covers,
+                &mut self.show_queue_drawer,
+                &mobile_theme,
+                &mut on_play_queue_idx,
+            );
+            mobile::sheets::render_audio_studio_sheet(
+                ctx,
+                &mut self.audio,
+                &mut self.show_audio_fx,
+                &mut self.sleep_timer,
+                &mobile_theme,
+            );
+        } else {
+            render_audio_fx_window(
+                ctx,
+                &mut self.audio,
+                &palette,
+                &mut self.show_audio_fx,
+                &mut self.sleep_timer,
+            );
+        }
+
+        if self.lyric_picker_open {
+            let mut open = self.lyric_picker_open;
+            let mut picked_lyrics: Option<LyricsData> = None;
+            if is_mobile {
+                let (pl, imp) = mobile::sheets::render_lyric_picker_sheet(
+                    ctx,
+                    &mut open,
+                    self.lyric_picker_loading,
+                    &self.lyric_candidates,
+                    &mobile_theme,
+                );
+                picked_lyrics = pl;
+                if imp {
+                    trigger_import_lyrics = true;
+                }
+            } else {
+                let screen = ctx.screen_rect();
+                let win_w = (screen.width() - 32.0).clamp(280.0, 460.0);
+                egui::Window::new("Pick Lyrics Match")
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .fixed_size(egui::vec2(win_w, 380.0))
+                    .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.button("Import Lyrics (.lrc)").clicked() {
+                                trigger_import_lyrics = true;
+                            }
+                            ui.label(egui::RichText::new("Load your own synced .lrc file").size(11.5).weak());
+                        });
+                        ui.separator();
+                        if self.lyric_picker_loading {
+                            ui.label("Searching LRCLIB matches...");
+                        } else if self.lyric_candidates.is_empty() {
+                            ui.label("No alternate LRCLIB matches found.");
+                        } else {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                for cand in &self.lyric_candidates {
+                                    let dur_m = (cand.duration_sec / 60.0).floor() as u32;
+                                    let dur_s = (cand.duration_sec % 60.0).round() as u32;
+                                    let tag = if cand.synced { "Synced" } else { "Plain" };
+                                    let label = format!(
+                                        "{} — {}\n{} · {}:{:02} · {} ({} lines)",
+                                        cand.track_name, cand.artist_name, cand.album_name, dur_m, dur_s, tag, cand.line_count
+                                    );
+                                    if ui.selectable_label(false, label).clicked() {
+                                        picked_lyrics = Some(cand.lyrics.clone());
+                                    }
+                                    ui.add_space(4.0);
+                                }
+                            });
+                        }
+                    });
+            }
+            if let Some(new_lyr) = picked_lyrics {
+                if let Some(cur) = self.audio.status().current_track {
+                    let _ = self.db.save_track_lyrics(&cur.id, &new_lyr);
+                    let _ = self.db.save_track_lyric_offset(&cur.id, 0.0);
+                    update_shared_lyrics(&cur.id, new_lyr.clone());
+                }
+                self.lyrics = new_lyr;
+                self.lyric_offset_sec = 0.0;
+                self.last_saved_lyric_offset = 0.0;
+                open = false;
+            }
+            self.lyric_picker_open = open;
+        }
+        if trigger_import_lyrics {
+            #[cfg(not(target_os = "android"))]
+            {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Lyrics Files", &["lrc", "txt"])
+                    .pick_file()
+                {
+                    if let Ok(bytes) = std::fs::read(&path) {
+                        let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("lyrics.lrc");
+                        self.import_lrc_bytes(&bytes, fname);
+                    }
+                }
+            }
+            #[cfg(target_os = "android")]
+            {
+                self.pending_lrc_android_pick = true;
+                uphold_core::media_bridge::request_android_file_pick();
+            }
+        }
+        #[cfg(target_os = "android")]
+        if self.pending_lrc_android_pick {
+            if let Some(path_str) = uphold_core::media_bridge::pop_picked_playlist_file() {
+                self.pending_lrc_android_pick = false;
+                if let Ok(bytes) = std::fs::read(&path_str) {
+                    let fname = std::path::Path::new(&path_str)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("lyrics.lrc");
+                    self.import_lrc_bytes(&bytes, fname);
+                }
+            }
+        }
+
+        if let Some(ref pick_track) = self.audio_picker_track.clone() {
+            let mut open = true;
+            let mut chosen_vid: Option<String> = None;
+            if is_mobile {
+                chosen_vid = mobile::sheets::render_audio_picker_sheet(
+                    ctx,
+                    pick_track,
+                    &mut open,
+                    self.audio_picker_loading,
+                    &self.audio_candidates,
+                    &mobile_theme,
+                );
+            } else {
+                let screen = ctx.screen_rect();
+                let win_w = (screen.width() - 32.0).clamp(280.0, 480.0);
+                egui::Window::new("Re-pick Audio Source")
+                    .open(&mut open)
+                    .collapsible(false)
+                    .resizable(false)
+                    .fixed_size(egui::vec2(win_w, 360.0))
+                    .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                    .show(ctx, |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{} — {}", pick_track.artist, pick_track.title))
+                                .family(widgets::semibold())
+                                .size(13.0),
+                        );
+                        ui.add_space(6.0);
+                        if self.audio_picker_loading {
+                            ui.label("Searching YouTube Music sources...");
+                        } else if self.audio_candidates.is_empty() {
+                            ui.label("No sources found.");
+                        } else {
+                            egui::ScrollArea::vertical().show(ui, |ui| {
+                                for cand in &self.audio_candidates {
+                                    let dur_m = cand.duration_sec / 60;
+                                    let dur_s = cand.duration_sec % 60;
+                                    let label = format!(
+                                        "{}\n{} · {}:{:02}",
+                                        cand.title, cand.channel, dur_m, dur_s
+                                    );
+                                    if ui.selectable_label(false, label).clicked() {
+                                        chosen_vid = Some(cand.video_id.clone());
+                                    }
+                                    ui.add_space(4.0);
+                                }
+                            });
+                        }
+                    });
+            }
+            if let Some(vid) = chosen_vid {
+                let is_playing_this = self
+                    .audio
+                    .status()
+                    .current_track
+                    .as_ref()
+                    .map(|t| t.id == pick_track.id)
+                    .unwrap_or(false);
+                if is_playing_this {
+                    self.audio.stop();
+                }
+                if let Some(cached) = self.ytdlp.get_cached_path(&pick_track.id) {
+                    let _ = std::fs::remove_file(cached);
+                }
+                let mut updated = pick_track.clone();
+                updated.local_path = None;
+                updated.stream_url = Some(format!("https://music.youtube.com/watch?v={}", vid));
+                let _ = self.db.upsert_track(&updated);
+                for pl in &mut self.playlists {
+                    for t in &mut pl.tracks {
+                        if t.id == updated.id {
+                            t.local_path = None;
+                            t.stream_url = updated.stream_url.clone();
+                        }
+                    }
+                }
+                if let Some(sess) = self.firebase_session.clone() {
+                    let c_tr = updated.clone();
+                    std::thread::spawn(move || {
+                        let _ = firebase::sync_song(&sess, &c_tr);
+                    });
+                }
+                self.refresh_data();
+                on_play_track = Some(updated);
+                open = false;
+            }
+            if !open {
+                self.audio_picker_track = None;
+            }
+        }
+
+        if let Some((msg, is_err, ts)) = self.action_toast.clone() {
+            let elapsed = ts.elapsed().as_secs_f32();
+            if elapsed >= 2.6 {
+                self.action_toast = None;
+            } else {
+                let fade = if simple_mode {
+                    1.0
+                } else if elapsed < 0.14 {
+                    (elapsed / 0.14).clamp(0.0, 1.0)
+                } else if elapsed > 2.25 {
+                    ((2.6 - elapsed) / 0.35).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let slide_y = if simple_mode { 0.0 } else { (1.0 - fade) * 8.0 };
+                let (anchor, offset) = if is_mobile {
+                    (egui::Align2::CENTER_TOP, Vec2::new(0.0, mobile::tokens::top_safe_inset() + 10.0 + slide_y))
+                } else {
+                    (egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -96.0 + slide_y))
+                };
+                egui::Area::new(egui::Id::new("uphold_action_toast"))
+                    .order(egui::Order::Foreground)
+                    .interactable(false)
+                    .anchor(anchor, offset)
+                    .show(ctx, |ui| {
+                        ui.multiply_opacity(fade);
+                        let dot_col = if is_err {
+                            Color32::from_rgb(245, 92, 92)
+                        } else {
+                            palette.accent
+                        };
+                        egui::Frame::none()
+                            .fill(Color32::from_rgba_unmultiplied(18, 20, 28, 238))
+                            .stroke(egui::Stroke::new(1.0_f32, widgets::with_alpha(dot_col, 110)))
+                            .rounding(egui::Rounding::same(18.0))
+                            .inner_margin(egui::Margin::symmetric(14.0, 8.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let (dr, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                                    ui.painter().circle_filled(dr.center(), 3.6, dot_col);
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        egui::RichText::new(&msg)
+                                            .family(widgets::semibold())
+                                            .size(12.5)
+                                            .color(Color32::WHITE),
+                                    );
+                                });
+                            });
+                    });
+                if !simple_mode && (elapsed < 0.16 || elapsed > 2.2) {
+                    ctx.request_repaint();
+                }
+            }
+        }
 
         if let Some((pl_title, done, total, updated_at)) = self.preload_toast.clone() {
             let finished = done >= total;
@@ -3213,9 +5366,14 @@ impl eframe::App for UpholdApp {
                 } else {
                     format!("Preloading \"{}\"... ({}/{})", pl_title, done, total)
                 };
+                let (toast_anchor, toast_offset) = if is_mobile {
+                    (egui::Align2::CENTER_TOP, Vec2::new(0.0, mobile::tokens::top_safe_inset() + 8.0))
+                } else {
+                    (egui::Align2::RIGHT_TOP, Vec2::new(-18.0, 18.0))
+                };
                 egui::Area::new(egui::Id::new("preload_toast_area"))
                     .order(egui::Order::Foreground)
-                    .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-18.0, 18.0))
+                    .anchor(toast_anchor, toast_offset)
                     .show(ctx, |ui| {
                         egui::Frame::none()
                             .fill(palette.bg_surface)
@@ -3244,6 +5402,114 @@ impl eframe::App for UpholdApp {
                 if !finished {
                     ctx.request_repaint_after(std::time::Duration::from_millis(250));
                 }
+            }
+        }
+
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("uphold_req_open_cast"))).unwrap_or(false) {
+            self.cast_modal_open = true;
+            if self.cast.devices_snapshot().is_empty() {
+                self.cast.start_scan();
+            }
+        }
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("uphold_req_open_listen_together"))).unwrap_or(false) {
+            self.is_fullscreen = false;
+            self.current_view = if cfg!(target_os = "android") || ctx.screen_rect().width() < 760.0 {
+                NavView::Explore
+            } else {
+                NavView::ListenTogether
+            };
+        }
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("uphold_req_toggle_romanize"))).unwrap_or(false) {
+            self.config.playback.romanize_lyrics = !self.config.playback.romanize_lyrics;
+            views::fullscreen::set_active_romanize(self.config.playback.romanize_lyrics);
+            on_save_config = true;
+        }
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("uphold_req_toggle_mv"))).unwrap_or(false) {
+            self.config.appearance.video_snippet = !self.config.appearance.video_snippet;
+            on_save_config = true;
+        }
+
+        let want_snippet_stage = self.config.appearance.video_snippet
+            && (self.is_fullscreen || (is_mobile && audio_status.current_track.is_some()));
+        if want_snippet_stage {
+            self.music_video.enabled = true;
+            if let Some(ref tr) = audio_status.current_track {
+                if self.music_video.track_id != tr.id {
+                    let ytdlp_bin = resolve_bin_tool(&self.config.advanced.yt_dlp_path, "yt-dlp");
+                    let svc = YtDlpService::new(&ytdlp_bin, &self.config.storage.cache_dir);
+                    self.music_video.request_for_track(&tr.id, &tr.title, &tr.artist, svc);
+                }
+                let ff = resolve_bin_tool(&self.config.advanced.ffmpeg_path, "ffmpeg");
+                self.music_video.poll(
+                    ctx,
+                    &ff,
+                    audio_status.position_sec,
+                    audio_status.state == uphold_audio::PlaybackState::Playing,
+                );
+                let tex_info = if self.music_video.error.is_none() {
+                    self.music_video
+                        .texture
+                        .as_ref()
+                        .map(|t| (t.id(), t.size_vec2()))
+                } else {
+                    None
+                };
+                views::fullscreen::set_active_video_snippet_texture(tex_info);
+            } else {
+                views::fullscreen::set_active_video_snippet_texture(None);
+            }
+        } else {
+            if self.music_video.enabled {
+                self.music_video.disable();
+            }
+            views::fullscreen::set_active_video_snippet_texture(None);
+        }
+
+        feature_widgets::render_cast_speakers_modal(
+            ctx,
+            &mut self.cast_modal_open,
+            &mut self.cast,
+            &self.audio,
+            &palette,
+        );
+
+        if self.listen_together.is_host && self.listen_together.active_room.is_some() {
+            let st = self.audio.status();
+            let cur_tid = st.current_track.as_ref().map(|t| t.id.clone()).unwrap_or_default();
+            let cur_playing = st.state == uphold_audio::PlaybackState::Playing;
+            let track_changed = cur_tid != self.listen_together.last_sent_track_id;
+            let play_changed = cur_playing != self.listen_together.last_sent_playing;
+            if track_changed || play_changed {
+                let ev_name = if track_changed { "track_change" } else { "play_state" };
+                self.listen_together.last_sent_track_id = cur_tid.clone();
+                self.listen_together.last_sent_playing = cur_playing;
+                    let next_q: Vec<firebase::ListenQueueItem> = self
+                        .audio
+                        .queue()
+                        .into_iter()
+                        .take(8)
+                        .map(|t| firebase::ListenQueueItem {
+                            id: t.id,
+                            title: t.title,
+                            artist: t.artist,
+                            artwork_url: t.artwork_url,
+                            duration_sec: t.duration,
+                        })
+                        .collect();
+                    if let Some(ref mut room) = self.listen_together.active_room {
+                        room.track_id = cur_tid;
+                        room.track_title = st.current_track.as_ref().map(|t| t.title.clone()).unwrap_or_default();
+                        room.track_artist = st.current_track.as_ref().map(|t| t.artist.clone()).unwrap_or_default();
+                        room.artwork_url = st.current_track.as_ref().and_then(|t| t.artwork_url.clone());
+                        room.duration_sec = st.duration_sec;
+                        room.position_sec = st.position_sec;
+                        room.is_playing = cur_playing;
+                        room.updated_epoch_ms = now_epoch_ms();
+                        room.queue = next_q;
+                        if let Some(ref sock) = self.listen_together.socket {
+                            sock.send_event(ev_name, room.clone());
+                        }
+                    }
             }
         }
 
@@ -3317,18 +5583,129 @@ impl eframe::App for UpholdApp {
         }
         }
 
+        if self.show_create_playlist_modal {
+            render_create_playlist_modal(
+                ctx,
+                &palette,
+                &self.library_tracks,
+                &self.covers,
+                self.playlists.len(),
+                &mut self.show_create_playlist_modal,
+                &mut on_commit_transfer,
+            );
+        }
+
         if let Some(action) = on_track_action {
             match action {
                 widgets::TrackAction::PlayNow(tr) => on_play_track = Some(tr),
-                widgets::TrackAction::PlayNext(tr) => self.audio.queue_next(tr),
-                widgets::TrackAction::AddToQueue(tr) => self.audio.queue_track(tr),
+                widgets::TrackAction::PlayNext(tr) => {
+                    let tname = tr.title.clone();
+                    self.audio.queue_next(tr);
+                    self.action_toast = Some((format!("Playing \"{}\" next", tname), false, std::time::Instant::now()));
+                }
+                widgets::TrackAction::AddToQueue(tr) => {
+                    let tname = tr.title.clone();
+                    self.audio.queue_track(tr);
+                    self.action_toast = Some((format!("Added \"{}\" to Queue", tname), false, std::time::Instant::now()));
+                }
                 widgets::TrackAction::ToggleLike(id) => on_toggle_like = Some(id),
                 widgets::TrackAction::ViewArtist(artist) => on_open_artist = Some(artist),
+                widgets::TrackAction::RepickAudio(tr) => {
+                    self.audio_picker_track = Some(tr.clone());
+                    self.audio_picker_loading = true;
+                    self.audio_candidates.clear();
+                    let tx = self.playback_tx.clone();
+                    let ctx_c = ctx.clone();
+                    std::thread::spawn(move || {
+                        let candidates = uphold_ytdlp::search_audio_source_candidates(
+                            &tr.title,
+                            &tr.artist,
+                            tr.duration.max(0.0) as u32,
+                        );
+                        let _ = tx.send(AsyncPlaybackMsg::AudioCandidatesReady {
+                            track_id: tr.id,
+                            candidates,
+                        });
+                        ctx_c.request_repaint();
+                    });
+                }
+                widgets::TrackAction::ReorderInPlaylist(pl_id, from_idx, to_idx) => {
+                    if let Some(pl) = self.playlists.iter().find(|p| p.id == pl_id).cloned() {
+                        if from_idx < pl.tracks.len() && to_idx < pl.tracks.len() && from_idx != to_idx {
+                            let mut tids: Vec<String> = pl.tracks.iter().map(|t| t.id.clone()).collect();
+                            let moved = tids.remove(from_idx);
+                            tids.insert(to_idx, moved);
+                            if self.db.replace_playlist_tracks(&pl_id, &tids).is_ok() {
+                                self.refresh_data();
+                                self.sync_playlist_to_cloud(&pl_id);
+                            }
+                        }
+                    }
+                }
+                widgets::TrackAction::DownloadOffline(track) => {
+                    if self.cached_track_ids.contains(&track.id) || track.is_local {
+                        self.action_toast = Some((
+                            format!("\"{}\" is already playable offline", track.title),
+                            false,
+                            std::time::Instant::now(),
+                        ));
+                    } else {
+                        self.action_toast = Some((
+                            format!("Downloading \"{}\" for offline...", track.title),
+                            false,
+                            std::time::Instant::now(),
+                        ));
+                        let ytdlp_bin = resolve_bin_tool(&self.config.advanced.yt_dlp_path, "yt-dlp");
+                        let cache_dir = self.config.storage.cache_dir.clone();
+                        let quality = self.config.playback.audio_quality;
+                        let lossless_api_url = self.config.advanced.lossless_api_url.clone();
+                        let tx = self.playback_tx.clone();
+                        let ctx_c = ctx.clone();
+                        std::thread::spawn(move || {
+                            let service = YtDlpService::new(&ytdlp_bin, &cache_dir);
+                            let lossless_url = lossless_api_url.trim();
+                            let lossless_opt = (!lossless_url.is_empty()).then_some(lossless_url);
+                            if service.download_and_cache_with_source(&track, quality, lossless_opt).is_ok() {
+                                let _ = tx.send(AsyncPlaybackMsg::OfflineDownloadReady {
+                                    track_id: track.id,
+                                    title: track.title,
+                                    silent: false,
+                                });
+                                ctx_c.request_repaint();
+                            }
+                        });
+                    }
+                }
+                widgets::TrackAction::RemoveFromPlaylist { playlist_id, track_id } => {
+                    let pl_name = self
+                        .playlists
+                        .iter()
+                        .find(|p| p.id == playlist_id)
+                        .map(|p| p.title.clone())
+                        .unwrap_or_else(|| "playlist".to_string());
+                    if self.db.remove_track_from_playlist(&playlist_id, &track_id).is_ok() {
+                        self.refresh_data();
+                        self.sync_playlist_to_cloud(&playlist_id);
+                        self.action_toast = Some((format!("Removed from \"{}\"", pl_name), false, std::time::Instant::now()));
+                    } else {
+                        self.action_toast = Some(("Failed to remove from playlist".to_string(), true, std::time::Instant::now()));
+                    }
+                }
                 widgets::TrackAction::AddToPlaylist { track, playlist_id } => {
+                    let pl_name = self
+                        .playlists
+                        .iter()
+                        .find(|p| p.id == playlist_id)
+                        .map(|p| p.title.clone())
+                        .unwrap_or_else(|| "playlist".to_string());
                     let _ = self.db.upsert_track(&track);
-                    let _ = self.db.add_track_to_playlist(&playlist_id, &track.id);
-                    self.refresh_data();
-                    self.sync_playlist_to_cloud(&playlist_id);
+                    if self.db.add_track_to_playlist(&playlist_id, &track.id).is_ok() {
+                        self.refresh_data();
+                        self.sync_playlist_to_cloud(&playlist_id);
+                        self.action_toast = Some((format!("Added to \"{}\"", pl_name), false, std::time::Instant::now()));
+                    } else {
+                        self.action_toast = Some(("Failed to add to playlist".to_string(), true, std::time::Instant::now()));
+                    }
                 }
             }
         }
@@ -3361,6 +5738,7 @@ impl eframe::App for UpholdApp {
                     top_tracks: local_matches,
                     albums: Vec::new(),
                     is_followed: false,
+                    monthly_listeners: None,
                 });
                 self.artist_loading = true;
                 let tx = self.playback_tx.clone();
@@ -3432,13 +5810,77 @@ impl eframe::App for UpholdApp {
             if self.is_mini_player {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(320.0, 440.0)));
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(360.0, 520.0)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(320.0, 460.0)));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(360.0, 566.0)));
                 ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+                self.mini_topmost_frames = 8;
             } else {
+                self.mini_topmost_frames = 0;
                 ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(Vec2::new(680.0, 480.0)));
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1240.0, 820.0)));
+            }
+        } else if self.is_mini_player && self.mini_topmost_frames > 0 {
+            self.mini_topmost_frames -= 1;
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            ctx.request_repaint();
+        }
+
+        if let Some(crop_rect) = self.encore_export_rect {
+            if !self.encore_export_awaiting_shot {
+                self.encore_export_awaiting_shot = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+            } else {
+                let shot_img = ctx.input(|i| {
+                    i.events.iter().find_map(|e| match e {
+                        egui::Event::Screenshot { image, .. } => Some(std::sync::Arc::clone(image)),
+                        _ => None,
+                    })
+                });
+                if let Some(img) = shot_img {
+                    let ppp = ctx.pixels_per_point();
+                    let iw = img.width() as u32;
+                    let ih = img.height() as u32;
+                    let x0 = ((crop_rect.min.x * ppp).round().max(0.0) as u32).min(iw.saturating_sub(1));
+                    let y0 = ((crop_rect.min.y * ppp).round().max(0.0) as u32).min(ih.saturating_sub(1));
+                    let x1 = ((crop_rect.max.x * ppp).round().max(0.0) as u32).min(iw);
+                    let y1 = ((crop_rect.max.y * ppp).round().max(0.0) as u32).min(ih);
+                    let cw = x1.saturating_sub(x0);
+                    let ch = y1.saturating_sub(y0);
+                    if cw > 16 && ch > 16 {
+                        let mut rgba = Vec::with_capacity((cw * ch * 4) as usize);
+                        for py in y0..y1 {
+                            let row = (py as usize) * (iw as usize);
+                            for px in x0..x1 {
+                                let c = img.pixels[row + px as usize];
+                                rgba.extend_from_slice(&[c.r(), c.g(), c.b(), 255]);
+                            }
+                        }
+                        if let Some(buf) = image::RgbaImage::from_raw(cw, ch, rgba) {
+                            #[cfg(not(target_os = "android"))]
+                            {
+                                std::thread::spawn(move || {
+                                    if let Some(dest) = rfd::FileDialog::new()
+                                        .set_file_name("uphold-encore.png")
+                                        .add_filter("PNG Image", &["png"])
+                                        .save_file()
+                                    {
+                                        let _ = buf.save(dest);
+                                    }
+                                });
+                            }
+                            #[cfg(target_os = "android")]
+                            {
+                                let dest = self.config.storage.artwork_dir.join("uphold-encore.png");
+                                let _ = buf.save(&dest);
+                            }
+                        }
+                    }
+                    self.encore_export_rect = None;
+                    self.encore_export_awaiting_shot = false;
+                }
             }
         }
 
@@ -3453,7 +5895,7 @@ impl eframe::App for UpholdApp {
             let mut q = self.audio.queue().to_vec();
             if q_idx < q.len() {
                 let picked = q.remove(q_idx);
-                self.audio.set_queue(q);
+                self.audio.replace_queue_preserving_pool(q);
                 on_play_track = Some(picked);
                 is_auto_next = true;
                 queue_already_set = true;
@@ -3540,19 +5982,29 @@ impl eframe::App for UpholdApp {
                 self.covers.ensure_track_cover(ctx, &next_t);
                 let already_local = next_t.local_path.as_ref().map(|p| PathBuf::from(p).exists()).unwrap_or(false);
                 if !already_local
+                    && (self.config.storage.keep_downloaded_cache || self.config.playback.gapless_playback)
                     && self.ytdlp.get_cached_path(&next_t.id).is_none()
                     && !self.preloading_ids.contains(&next_t.id)
                 {
                     self.preloading_ids.insert(next_t.id.clone());
-                    let ytdlp_bin = self.config.advanced.yt_dlp_path.clone();
+                    let ytdlp_bin = resolve_bin_tool(&self.config.advanced.yt_dlp_path, "yt-dlp");
                     let cache_dir = self.config.storage.cache_dir.clone();
                     let quality = self.config.playback.audio_quality;
                     let lossless_api_url = self.config.advanced.lossless_api_url.clone();
+                    let tx = self.playback_tx.clone();
+                    let ctx_c = ctx.clone();
                     std::thread::spawn(move || {
                         let service = YtDlpService::new(&ytdlp_bin, &cache_dir);
                         let lossless_url = lossless_api_url.trim();
                         let lossless_opt = (!lossless_url.is_empty()).then_some(lossless_url);
-                        let _ = service.download_and_cache_with_source(&next_t, quality, lossless_opt);
+                        if service.download_and_cache_with_source(&next_t, quality, lossless_opt).is_ok() {
+                            let _ = tx.send(AsyncPlaybackMsg::OfflineDownloadReady {
+                                track_id: next_t.id,
+                                title: next_t.title,
+                                silent: true,
+                            });
+                            ctx_c.request_repaint();
+                        }
                     });
                 }
             }
@@ -3629,21 +6081,35 @@ impl eframe::App for UpholdApp {
                 self.audio.set_current_track_liked(&track_id, new_liked);
                 if let Some(sess) = self.firebase_session.clone() {
                     let t_clone = tr.clone();
+                    let sync_stats = self.config.general.collect_listening_stats
+                        && self.config.general.sync_listening_stats;
                     std::thread::spawn(move || {
-                        let _ = firebase::sync_song(&sess, &t_clone);
+                        let _ = firebase::sync_song_with_stats(&sess, &t_clone, sync_stats);
                     });
                 }
                 self.refresh_data();
+                self.action_toast = Some((
+                    if new_liked {
+                        "Added to Liked Songs".to_string()
+                    } else {
+                        "Removed from Liked Songs".to_string()
+                    },
+                    false,
+                    std::time::Instant::now(),
+                ));
             }
         }
 
         if on_create_playlist {
-            let count = self.playlists.len() + 1;
-            if let Ok(created) = self.db.create_playlist(&format!("Custom Studio Playlist #{}", count), None) {
-                let new_id = created.id.clone();
-                self.refresh_data();
-                self.sync_playlist_to_cloud(&new_id);
-            }
+            self.show_create_playlist_modal = true;
+            ctx.data_mut(|d| {
+                d.remove::<String>(egui::Id::new("cpm_name"));
+                d.remove::<usize>(egui::Id::new("cpm_mode"));
+                d.remove::<std::collections::HashSet<String>>(egui::Id::new("cpm_selected"));
+                d.remove::<String>(egui::Id::new("cpm_url"));
+                d.remove::<Option<String>>(egui::Id::new("cpm_status"));
+                d.remove::<Option<uphold_transfer::TransferSession>>(egui::Id::new("cpm_session"));
+            });
         }
 
         if on_select_folder {
@@ -3711,6 +6177,26 @@ impl eframe::App for UpholdApp {
                 self.audio.set_speed(self.config.playback.default_speed);
             }
             let _ = self.config.save(&self.config_path);
+            let cur_policy = (
+                self.config.storage.keep_downloaded_cache,
+                self.config.storage.max_cache_gb,
+            );
+            if cur_policy != self.last_cache_policy {
+                self.last_cache_policy = cur_policy;
+                let cdir = self.config.storage.cache_dir.clone();
+                let adir = self.config.storage.artwork_dir.clone();
+                let tx_s = self.playback_tx.clone();
+                let ctx_s = ctx.clone();
+                let pinned = self.audio.status().current_track.map(|t| t.id);
+                std::thread::spawn(move || {
+                    enforce_audio_cache_policy(&cdir, cur_policy.0, cur_policy.1, pinned.as_deref());
+                    let a = dir_size_bytes(&cdir);
+                    let b = dir_size_bytes(&adir);
+                    let ids = scan_cached_track_ids(&cdir);
+                    let _ = tx_s.send(AsyncPlaybackMsg::CacheStatsReady(a, b, ids));
+                    ctx_s.request_repaint();
+                });
+            }
             self.sync_settings_to_cloud();
         }
 
@@ -3721,17 +6207,461 @@ impl eframe::App for UpholdApp {
         let plat_album = cur
             .and_then(|t| t.album.as_deref())
             .map(uphold_core::content_filter::maybe_censor);
+        let rpc_cov = cur.and_then(|t| self.covers.resolved_url_for_track(t));
+        let smtc_cov = cur
+            .and_then(|t| self.covers.windows_cover_for_track(t))
+            .or_else(|| rpc_cov.clone());
         self.platform.sync_playback(
             plat_title.as_deref(),
             plat_artist.as_deref(),
             plat_album.as_deref(),
-            cur.and_then(|t| t.artwork_url.as_deref()),
+            smtc_cov.as_deref(),
+            rpc_cov.as_deref(),
             st.position_sec,
             st.duration_sec,
             st.state == uphold_audio::PlaybackState::Playing,
             st.state == uphold_audio::PlaybackState::Paused,
             self.config.general.discord_rpc_enabled,
         );
+        self.render_dynamic_island(ctx);
+        self.persist_volume_if_dirty();
+
+        let now = std::time::Instant::now();
+        if let Some(prev) = self.last_frame_instant {
+            let dt = now.duration_since(prev).as_secs_f32();
+            if dt > 0.0005 && dt < 0.5 {
+                let ms = dt * 1000.0;
+                let fps = 1.0 / dt;
+                self.ms_ema = self.ms_ema * 0.88 + ms * 0.12;
+                self.fps_ema = self.fps_ema * 0.88 + fps * 0.12;
+            }
+        }
+        self.last_frame_instant = Some(now);
+
+        if self.config.advanced.show_fps_overlay {
+            let hud_p = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::new("uphold_fps_hud"),
+            ));
+            let sr = ctx.screen_rect();
+            let top_off = if cfg!(target_os = "android") { 46.0 } else { 10.0 };
+            let right_off = if self.is_fullscreen && !cfg!(target_os = "android") { 270.0 } else { 134.0 };
+            let txt = format!("{:.0} FPS · {:.1} ms", self.fps_ema, self.ms_ema);
+            let perf_col = if self.fps_ema >= 45.0 {
+                egui::Color32::from_rgb(52, 211, 153)
+            } else if self.fps_ema >= 24.0 {
+                egui::Color32::from_rgb(251, 191, 36)
+            } else {
+                egui::Color32::from_rgb(248, 113, 113)
+            };
+            let pill = egui::Rect::from_min_size(
+                egui::pos2(sr.max.x - right_off, sr.min.y + top_off),
+                egui::vec2(132.0, 24.0),
+            );
+            hud_p.rect_filled(pill, 12.0, egui::Color32::from_rgba_unmultiplied(10, 12, 18, 196));
+            hud_p.circle_filled(egui::pos2(pill.min.x + 11.0, pill.center().y), 3.5, perf_col);
+            hud_p.text(
+                egui::pos2(pill.center().x + 5.0, pill.center().y),
+                egui::Align2::CENTER_CENTER,
+                txt,
+                egui::FontId::new(11.0, egui::FontFamily::Monospace),
+                perf_col,
+            );
+        }
+    }
+}
+
+impl UpholdApp {
+    fn persist_volume_if_dirty(&mut self) {
+        let vol = self.audio.status().volume.clamp(0.0, 1.0);
+        if (vol - self.config.playback.default_volume).abs() > 0.005 {
+            self.config.playback.default_volume = vol;
+            self.volume_save_dirty_since = Some(std::time::Instant::now());
+        }
+        if let Some(t) = self.volume_save_dirty_since {
+            if t.elapsed() >= std::time::Duration::from_millis(350) {
+                self.volume_save_dirty_since = None;
+                let _ = self.config.save(&self.config_path);
+            }
+        }
+    }
+
+    fn flush_volume_save_now(&mut self) {
+        let vol = self.audio.status().volume.clamp(0.0, 1.0);
+        if (vol - self.config.playback.default_volume).abs() > 0.005 || self.volume_save_dirty_since.is_some() {
+            self.config.playback.default_volume = vol;
+            self.volume_save_dirty_since = None;
+            let _ = self.config.save(&self.config_path);
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn render_dynamic_island(&mut self, _ctx: &egui::Context) {}
+
+    #[cfg(not(target_os = "android"))]
+    fn render_dynamic_island(&mut self, ctx: &egui::Context) {
+        use components::dynamic_island::{
+            island_dims_for_phase, render_island_ui, DynamicIslandAction, IslandPhase,
+            ISLAND_TOP_MARGIN, ISLAND_WINDOW_TITLE,
+        };
+
+        let island_id = egui::ViewportId::from_hash_of("uphold_dynamic_island");
+        let should_show = self.config.general.dynamic_island_enabled && !self.is_fullscreen;
+        if !should_show {
+            let mut sh = self.dynamic_island.lock();
+            if sh.state.was_open {
+                ctx.send_viewport_cmd_to(island_id, egui::ViewportCommand::Close);
+                sh.state.was_open = false;
+                sh.state.phase = IslandPhase::Minimal;
+                sh.state.last_win_size = (0, 0);
+                sh.state.last_win_pos = (0, 0);
+                sh.state.last_rgn_key = (0, 0, 0);
+                sh.pending_action = DynamicIslandAction::None;
+            }
+            return;
+        }
+
+        let status = self.audio.status();
+        let is_playing = status.state == uphold_audio::PlaybackState::Playing;
+        let now = ctx.input(|i| i.time);
+
+        if let Some(ref cur) = status.current_track {
+            self.covers.ensure_track_cover(ctx, cur);
+        }
+
+        let cur_track_id = status.current_track.as_ref().map(|t| t.id.clone());
+        let cover = status
+            .current_track
+            .as_ref()
+            .and_then(|t| self.covers.get_for_track(t))
+            .cloned();
+        let art_palette = status
+            .current_track
+            .as_ref()
+            .map(|tr| self.covers.palette_for_track(tr));
+        let cur_liked = status
+            .current_track
+            .as_ref()
+            .map(|cur| self.liked_track_ids.contains(&cur.id) || cur.liked)
+            .unwrap_or(false);
+        let is_repeat = self.audio.is_repeat();
+        let is_shuffle = self.audio.is_shuffle();
+        let palette = ThemePalette::from_config(&self.config.appearance);
+        let simple_mode = self.config.appearance.simple_mode;
+        let ppp = ctx.pixels_per_point().max(0.5);
+
+        let (action, init_w, init_h, init_x) = {
+            let mut sh = self.dynamic_island.lock();
+            if !sh.state.was_open {
+                sh.state.was_open = true;
+                sh.state.topmost_frames = 14;
+            }
+            let track_changed = cur_track_id.is_some() && cur_track_id != sh.state.last_track_id;
+            let started_playing = is_playing && !sh.state.was_playing && cur_track_id.is_some();
+            sh.state.last_track_id = cur_track_id.clone();
+            sh.state.was_playing = is_playing;
+
+            if cur_track_id != sh.state.last_lyric_track_id {
+                sh.state.last_lyric_track_id = cur_track_id;
+                sh.state.lyric_scroll_y = 0.0;
+                sh.state.accent_bar_h = 0.0;
+            }
+            if track_changed || started_playing {
+                sh.state.peek_until = now + 4.2;
+                if sh.state.phase == IslandPhase::Minimal {
+                    sh.state.phase = IslandPhase::Peek;
+                }
+            }
+            if sh.state.cached_monitor_w_px <= 100.0 || (now - sh.state.cached_monitor_w_at) > 5.0 {
+                sh.state.cached_monitor_w_px = platform::primary_monitor_width_px();
+                sh.state.cached_monitor_w_at = now;
+            }
+            let monitor_w = if sh.state.cached_monitor_w_px > 100.0 {
+                sh.state.cached_monitor_w_px / ppp
+            } else {
+                ctx.input(|i| i.viewport().monitor_size.map(|s| s.x)).unwrap_or(1920.0)
+            };
+            sh.monitor_w = monitor_w;
+            sh.status = Some(status.clone());
+            sh.cover = cover;
+            sh.art_palette = art_palette;
+            if track_changed || sh.lyrics.lines.len() != self.lyrics.lines.len() {
+                sh.lyrics = self.lyrics.clone();
+            }
+            sh.lyric_offset = self.lyric_offset_sec;
+            sh.palette = Some(palette.clone());
+            sh.cur_liked = cur_liked;
+            sh.is_repeat = is_repeat;
+            sh.is_shuffle = is_shuffle;
+            sh.simple_mode = simple_mode;
+            sh.hidden_to_tray = self.hidden_to_tray;
+
+            let (w, h, _) = island_dims_for_phase(match sh.state.phase {
+                IslandPhase::Minimal => 0.0,
+                IslandPhase::Peek => 1.0,
+                IslandPhase::Expanded => 2.0,
+            });
+            let x = ((monitor_w - w) * 0.5).max(0.0).round();
+            let act = std::mem::replace(&mut sh.pending_action, DynamicIslandAction::None);
+            (act, w, h, x)
+        };
+
+        let builder = egui::ViewportBuilder::default()
+            .with_title(ISLAND_WINDOW_TITLE)
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_always_on_top()
+            .with_taskbar(false)
+            .with_resizable(false)
+            .with_position(egui::pos2(init_x, ISLAND_TOP_MARGIN))
+            .with_inner_size(egui::vec2(init_w, init_h));
+
+        let shared_arc = std::sync::Arc::clone(&self.dynamic_island);
+        let main_ctx = ctx.clone();
+
+        ctx.show_viewport_deferred(island_id, builder, move |ictx, _class| {
+            let mut sh = shared_arc.lock();
+            let Some(st_snapshot) = sh.status.clone() else {
+                return;
+            };
+            let Some(pal_snapshot) = sh.palette.clone() else {
+                return;
+            };
+            let now_i = ictx.input(|i| i.time);
+            let is_playing_i = st_snapshot.state == uphold_audio::PlaybackState::Playing;
+            let effective_phase = if sh.state.pinned_expanded {
+                IslandPhase::Expanded
+            } else if sh.state.phase == IslandPhase::Expanded {
+                IslandPhase::Expanded
+            } else if sh.state.phase == IslandPhase::Peek || now_i < sh.state.peek_until {
+                IslandPhase::Peek
+            } else {
+                IslandPhase::Minimal
+            };
+
+            let target_phase_f = match effective_phase {
+                IslandPhase::Minimal => 0.0_f32,
+                IslandPhase::Peek => 1.0_f32,
+                IslandPhase::Expanded => 2.0_f32,
+            };
+
+            let phase_f = ictx.animate_value_with_time(
+                egui::Id::new("uphold_island_phase_f"),
+                target_phase_f,
+                0.16,
+            );
+            let (cur_w, cur_h, cur_r) = island_dims_for_phase(phase_f);
+            let ppp_i = ictx.pixels_per_point().max(0.5);
+            let pos_x = ((sh.monitor_w - cur_w) * 0.5).max(0.0).round();
+            let pos_y = ISLAND_TOP_MARGIN;
+            let radius_px = (cur_r * ppp_i).round() as i32;
+            let phys_cur_w = (cur_w * ppp_i).round() as i32;
+            let phys_cur_h = (cur_h * ppp_i).round() as i32;
+
+            let win_size = (cur_w as i32, cur_h as i32);
+            let win_pos = (pos_x as i32, pos_y as i32);
+            let rgn_key = (phys_cur_w, phys_cur_h, radius_px);
+            if sh.state.last_win_size != win_size {
+                sh.state.last_win_size = win_size;
+                ictx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(cur_w, cur_h)));
+            }
+            if sh.state.last_win_pos != win_pos {
+                sh.state.last_win_pos = win_pos;
+                ictx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(pos_x, pos_y)));
+            }
+            if sh.state.topmost_frames > 0 || sh.state.last_rgn_key != rgn_key {
+                if sh.state.topmost_frames > 0 {
+                    sh.state.topmost_frames -= 1;
+                    ictx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+                }
+                sh.state.last_rgn_key = rgn_key;
+                platform::configure_island_window(ISLAND_WINDOW_TITLE, phys_cur_w, phys_cur_h, radius_px);
+                sh.state.last_topmost_pulse = now_i;
+            } else if now_i - sh.state.last_topmost_pulse >= 4.0 {
+                sh.state.last_topmost_pulse = now_i;
+                platform::keep_island_topmost(ISLAND_WINDOW_TITLE);
+            }
+
+            let outline_logo = sh.state.ensure_outline_logo(ictx).cloned();
+            let cover_ref = sh.cover.clone();
+            let art_palette = sh.art_palette;
+            let simple_mode_i = sh.simple_mode;
+            let cur_liked_i = sh.cur_liked;
+            let is_repeat_i = sh.is_repeat;
+            let is_shuffle_i = sh.is_shuffle;
+            let pinned_big = sh.state.pinned_expanded;
+            let lyric_offset = sh.lyric_offset;
+            let lyrics_snap = sh.lyrics.clone();
+
+            let mut act_out = DynamicIslandAction::None;
+            let mut hov_out = false;
+            let frame = egui::Frame::none().fill(egui::Color32::TRANSPARENT);
+            let ist = &mut sh.state;
+            egui::CentralPanel::default().frame(frame).show(ictx, |ui| {
+                let (act, hov) = render_island_ui(
+                    ui,
+                    &st_snapshot,
+                    cover_ref.as_ref(),
+                    outline_logo.as_ref(),
+                    art_palette,
+                    simple_mode_i,
+                    &mut ist.grad_rgb,
+                    &mut ist.grad_inited,
+                    &lyrics_snap,
+                    lyric_offset,
+                    &mut ist.lyric_scroll_y,
+                    &mut ist.accent_bar_y,
+                    &mut ist.accent_bar_h,
+                    &mut ist.eq_levels,
+                    cur_liked_i,
+                    is_repeat_i,
+                    is_shuffle_i,
+                    pinned_big,
+                    &pal_snapshot,
+                    phase_f,
+                );
+                act_out = act;
+                hov_out = hov;
+            });
+
+            if hov_out {
+                sh.state.last_hover_time = now_i;
+                if sh.state.phase == IslandPhase::Minimal {
+                    sh.state.phase = IslandPhase::Peek;
+                }
+            } else if !sh.state.pinned_expanded
+                && sh.state.phase != IslandPhase::Minimal
+                && now_i >= sh.state.peek_until
+            {
+                let grace = if sh.state.phase == IslandPhase::Expanded { 0.38 } else { 0.24 };
+                if (now_i - sh.state.last_hover_time) > grace {
+                    sh.state.phase = IslandPhase::Minimal;
+                }
+            }
+
+            if act_out != DynamicIslandAction::None {
+                if act_out == DynamicIslandAction::ExpandFull {
+                    sh.state.phase = IslandPhase::Expanded;
+                    sh.state.last_hover_time = now_i;
+                } else {
+                    sh.pending_action = act_out;
+                    main_ctx.request_repaint();
+                }
+            }
+
+            if (phase_f - target_phase_f).abs() > 0.01
+                || hov_out
+                || effective_phase == IslandPhase::Expanded
+                || now_i < sh.state.peek_until
+            {
+                ictx.request_repaint_after(std::time::Duration::from_millis(33));
+            } else if is_playing_i {
+                ictx.request_repaint_after(std::time::Duration::from_millis(if simple_mode_i { 140 } else { 80 }));
+            } else if sh.hidden_to_tray {
+                ictx.request_repaint_after(std::time::Duration::from_millis(500));
+            } else {
+                ictx.request_repaint_after(std::time::Duration::from_millis(400));
+            }
+        });
+
+        match action {
+            DynamicIslandAction::None | DynamicIslandAction::ExpandFull => {}
+            DynamicIslandAction::TogglePlay => {
+                if status.current_track.is_some() {
+                    self.audio.toggle_play();
+                } else {
+                    self.hidden_to_tray = false;
+                    self.bg_hidden_flag.store(false, std::sync::atomic::Ordering::Relaxed);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    platform::restore_and_focus_window();
+                }
+            }
+            DynamicIslandAction::Prev => {
+                if let Some(prev) = self.advance_prev_next(false) {
+                    self.start_or_resolve_track(ctx, prev);
+                }
+            }
+            DynamicIslandAction::Next => {
+                if let Some(next) = self.advance_prev_next(true) {
+                    self.start_or_resolve_track(ctx, next);
+                }
+            }
+            DynamicIslandAction::Seek(sec) => {
+                self.audio.seek(sec);
+            }
+            DynamicIslandAction::SetVolume(v) => {
+                self.audio.set_volume(v);
+                self.config.playback.default_volume = v;
+                self.volume_save_dirty_since = Some(std::time::Instant::now());
+            }
+            DynamicIslandAction::ToggleMute => {
+                self.audio.toggle_mute();
+            }
+            DynamicIslandAction::ToggleRepeat => {
+                self.audio.toggle_repeat();
+            }
+            DynamicIslandAction::ToggleShuffle => {
+                self.audio.toggle_shuffle();
+            }
+            DynamicIslandAction::ToggleLike => {
+                if let Some(mut cur) = status.current_track.clone() {
+                    let new_liked = !cur_liked;
+                    cur.liked = new_liked;
+                    let tid = cur.id.clone();
+                    let _ = self.db.upsert_track(&cur);
+                    let _ = self.db.set_track_liked(&tid, new_liked);
+                    if new_liked {
+                        self.liked_track_ids.insert(tid.clone());
+                    } else {
+                        self.liked_track_ids.remove(&tid);
+                    }
+                    self.cached_liked_count = self.liked_track_ids.len();
+                    for t in &mut self.library_tracks {
+                        if t.id == tid {
+                            t.liked = new_liked;
+                        }
+                    }
+                    for t in &mut self.recently_played {
+                        if t.id == tid {
+                            t.liked = new_liked;
+                        }
+                    }
+                    if let Some(sess) = self.firebase_session.clone() {
+                        let c_track = cur.clone();
+                        std::thread::spawn(move || {
+                            let _ = firebase::sync_song(&sess, &c_track);
+                        });
+                    }
+                }
+            }
+            DynamicIslandAction::TogglePinBig => {
+                let mut sh = self.dynamic_island.lock();
+                sh.state.pinned_expanded = !sh.state.pinned_expanded;
+                if sh.state.pinned_expanded {
+                    sh.state.phase = IslandPhase::Expanded;
+                }
+                ctx.request_repaint();
+            }
+            DynamicIslandAction::OpenMainWindow => {
+                self.hidden_to_tray = false;
+                self.bg_hidden_flag.store(false, std::sync::atomic::Ordering::Relaxed);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                platform::restore_and_focus_window();
+            }
+            DynamicIslandAction::CloseIsland => {
+                self.config.general.dynamic_island_enabled = false;
+                let _ = self.config.save(&self.config_path);
+                ctx.send_viewport_cmd_to(island_id, egui::ViewportCommand::Close);
+                let mut sh = self.dynamic_island.lock();
+                sh.state.was_open = false;
+                sh.state.phase = IslandPhase::Minimal;
+                sh.state.pinned_expanded = false;
+            }
+        }
     }
 }
 
@@ -3763,7 +6693,8 @@ fn render_mini_player_view(
     let t = time * speed;
 
     let base_bg = widgets::mix(cover_pal[0], palette.bg_base, 0.72);
-    painter.rect_filled(screen_rect, 0.0, base_bg);
+    let card_painter = painter.with_clip_rect(screen_rect);
+    card_painter.rect_filled(screen_rect, 20.0, base_bg);
 
     let orb_scale = screen_rect.width().max(screen_rect.height()) * 0.65;
     let orb_specs = [
@@ -3777,20 +6708,21 @@ fn render_mini_player_view(
             screen_rect.min.x + screen_rect.width() * fx as f32,
             screen_rect.min.y + screen_rect.height() * fy as f32,
         );
-        widgets::radial_glow(&painter, c, rad, widgets::with_alpha(col, alpha));
+        widgets::radial_glow(&card_painter, c, rad, widgets::with_alpha(col, alpha));
     }
 
-    painter.rect_filled(screen_rect, 0.0, Color32::from_black_alpha(if palette.is_liquid { 60 } else { 96 }));
+    card_painter.rect_filled(screen_rect, 20.0, Color32::from_black_alpha(if palette.is_liquid { 58 } else { 92 }));
     if palette.is_liquid {
-        let glass_shell = screen_rect.shrink2(Vec2::new(6.0, 6.0));
         liquid_glass::paint_liquid_group(
             &painter,
-            glass_shell,
-            &[liquid_glass::GlassPrim::rounded(glass_shell, 20.0)],
+            screen_rect,
+            &[liquid_glass::GlassPrim::rounded(screen_rect, 20.0)],
             0.0,
             false,
             0.0,
         );
+    } else {
+        painter.rect_stroke(screen_rect.shrink(0.5), 20.0, egui::Stroke::new(1.0_f32, Color32::from_white_alpha(32)));
     }
     let is_light_bg = false;
     let fg_primary = if is_light_bg { Color32::from_rgb(16, 18, 24) } else { Color32::WHITE };
@@ -3800,6 +6732,15 @@ fn render_mini_player_view(
     let play_icon_col = if is_light_bg { Color32::WHITE } else { Color32::from_rgb(14, 15, 20) };
 
     let has_lyrics = !lyrics.lines.is_empty();
+
+    let drag_hdr = egui::Rect::from_min_max(
+        screen_rect.min,
+        egui::pos2((screen_rect.max.x - 104.0).max(screen_rect.min.x + 80.0), screen_rect.min.y + 42.0),
+    );
+    let drag_resp = ui.interact(drag_hdr, ui.id().with("mini_drag_hdr"), egui::Sense::click_and_drag());
+    if drag_resp.drag_started() {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
 
     ui.vertical_centered(|ui| {
         ui.add_space(10.0);
@@ -3846,9 +6787,9 @@ fn render_mini_player_view(
             });
         });
 
-        ui.add_space(if has_lyrics { 8.0 } else { 18.0 });
+        ui.add_space(if has_lyrics { 6.0 } else { 14.0 });
 
-        let cover_size = if has_lyrics { 118.0_f32 } else { 196.0_f32 };
+        let cover_size = if has_lyrics { 108.0_f32 } else { 184.0_f32 };
         let (rect, _) = ui.allocate_exact_size(Vec2::new(cover_size, cover_size), egui::Sense::hover());
         for (exp, alpha) in [(10.0_f32, 14u8), (5.0, 22)] {
             ui.painter().rect_filled(rect.expand(exp), 14.0 + exp * 0.5, Color32::from_black_alpha(alpha));
@@ -3892,8 +6833,8 @@ fn render_mini_player_view(
         }
 
         if has_lyrics {
-            ui.add_space(6.0);
-            let lyrics_h = (screen_rect.height() - 340.0).clamp(110.0, 175.0);
+            ui.add_space(4.0);
+            let lyrics_h = (screen_rect.height() - 388.0).clamp(96.0, 160.0);
             let (lyr_rect, _) = ui.allocate_exact_size(Vec2::new(screen_rect.width() - 32.0, lyrics_h), egui::Sense::hover());
 
             let mut active_idx = 0;
@@ -4001,12 +6942,12 @@ fn render_mini_player_view(
                 } else {
                     let wrapped = views::fullscreen::wrap_lyric_for_max_size(&sp, trimmed, 15.2, widgets::bold(), wrap_w);
                     let f_id = egui::FontId::new(font_size, family);
-                    let g = if idx == active_idx && current_pos >= line.time_sec {
+                    if idx == active_idx && current_pos >= line.time_sec {
                         if is_playing {
                             ui.ctx().request_repaint();
                         }
                         let next_t = lyrics.lines.get(idx + 1).map(|l| l.time_sec);
-                        views::fullscreen::layout_word_synced_lyric(
+                        let g = views::fullscreen::layout_word_synced_lyric(
                             &sp,
                             line,
                             next_t,
@@ -4016,12 +6957,14 @@ fn render_mini_player_view(
                             alpha,
                             current_pos,
                             egui::Align::LEFT,
-                        )
+                        );
+                        let g_pos = egui::pos2(lyr_rect.center().x - g.size().x * 0.5, y + ((line_h - g.size().y) * 0.5).max(0.0));
+                        sp.galley(g_pos, g, col);
                     } else {
-                        sp.layout(wrapped, f_id, col, f32::INFINITY)
-                    };
-                    let g_pos = egui::pos2(lyr_rect.center().x - g.size().x * 0.5, y + ((line_h - g.size().y) * 0.5).max(0.0));
-                    sp.galley(g_pos, g, col);
+                        let meas = sp.layout(wrapped.clone(), f_id.clone(), col, f32::INFINITY);
+                        let g_pos = egui::pos2(lyr_rect.center().x - meas.size().x * 0.5, y + ((line_h - meas.size().y) * 0.5).max(0.0));
+                        views::fullscreen::paint_blurred_lyric_text(&sp, g_pos, &wrapped, f_id, col, egui::Align::LEFT, 0.0);
+                    }
                 }
 
                 let click_r = egui::Rect::from_min_size(egui::pos2(lyr_rect.min.x, y), Vec2::new(lyr_rect.width(), line_h.max(20.0)));
@@ -4042,44 +6985,68 @@ fn render_mini_player_view(
             audio.seek(new_frac as f64 * dur_sec);
         }
 
-        ui.add_space(10.0);
+        ui.add_space(6.0);
 
         ui.horizontal(|ui| {
-            let total_w = 32.0 + 18.0 + 42.0 + 18.0 + 32.0;
-            let lead = ((ui.available_width() - total_w) * 0.5).max(12.0);
+            let total_w = 28.0 + 12.0 + 32.0 + 14.0 + 42.0 + 14.0 + 32.0 + 12.0 + 28.0;
+            let lead = ((ui.available_width() - total_w) * 0.5).max(8.0);
             ui.add_space(lead);
 
             let y_top = ui.cursor().min.y;
             let row_left = ui.cursor().min.x;
-            let prev_r = egui::Rect::from_min_size(egui::pos2(row_left, y_top + 5.0), Vec2::new(32.0, 32.0));
-            let play_r = egui::Rect::from_min_size(egui::pos2(prev_r.max.x + 18.0, y_top), Vec2::new(42.0, 42.0));
-            let next_r = egui::Rect::from_min_size(egui::pos2(play_r.max.x + 18.0, y_top + 5.0), Vec2::new(32.0, 32.0));
+            let shuf_r = egui::Rect::from_min_size(egui::pos2(row_left, y_top + 7.0), Vec2::new(28.0, 28.0));
+            let prev_r = egui::Rect::from_min_size(egui::pos2(shuf_r.max.x + 12.0, y_top + 5.0), Vec2::new(32.0, 32.0));
+            let play_r = egui::Rect::from_min_size(egui::pos2(prev_r.max.x + 14.0, y_top), Vec2::new(42.0, 42.0));
+            let next_r = egui::Rect::from_min_size(egui::pos2(play_r.max.x + 14.0, y_top + 5.0), Vec2::new(32.0, 32.0));
+            let rep_r = egui::Rect::from_min_size(egui::pos2(next_r.max.x + 12.0, y_top + 7.0), Vec2::new(28.0, 28.0));
 
+            let shuf_resp = ui.interact(shuf_r, ui.id().with("mini_shuf"), egui::Sense::click());
             let prev_resp = ui.interact(prev_r, ui.id().with("mini_prev"), egui::Sense::click());
             let play_resp = ui.interact(play_r, ui.id().with("mini_play"), egui::Sense::click());
             let next_resp = ui.interact(next_r, ui.id().with("mini_next"), egui::Sense::click());
+            let rep_resp = ui.interact(rep_r, ui.id().with("mini_rep"), egui::Sense::click());
 
+            let shuf_sq = liquid_glass::spring_squash(ui, shuf_resp.id.with("sq"), shuf_resp.is_pointer_button_down_on(), shuf_resp.hovered());
             let prev_sq = liquid_glass::spring_squash(ui, prev_resp.id.with("sq"), prev_resp.is_pointer_button_down_on(), prev_resp.hovered());
             let play_sq = liquid_glass::spring_squash(ui, play_resp.id.with("sq"), play_resp.is_pointer_button_down_on(), play_resp.hovered());
             let next_sq = liquid_glass::spring_squash(ui, next_resp.id.with("sq"), next_resp.is_pointer_button_down_on(), next_resp.hovered());
+            let rep_sq = liquid_glass::spring_squash(ui, rep_resp.id.with("sq"), rep_resp.is_pointer_button_down_on(), rep_resp.hovered());
 
             if palette.is_liquid {
+                let c_shuf = liquid_glass::squash_rect(shuf_r, shuf_sq);
                 let c_prev = liquid_glass::squash_rect(prev_r, prev_sq);
                 let c_play = liquid_glass::squash_rect(play_r, play_sq);
                 let c_next = liquid_glass::squash_rect(next_r, next_sq);
-                let grp_bounds = c_prev.union(c_play).union(c_next);
+                let c_rep = liquid_glass::squash_rect(rep_r, rep_sq);
+                let grp_bounds = c_shuf.union(c_prev).union(c_play).union(c_next).union(c_rep);
                 liquid_glass::paint_liquid_group(
                     ui.painter(),
                     grp_bounds,
                     &[
+                        liquid_glass::GlassPrim::circle(c_shuf.center(), c_shuf.width() * 0.5),
                         liquid_glass::GlassPrim::circle(c_prev.center(), c_prev.width() * 0.5),
                         liquid_glass::GlassPrim::circle(c_play.center(), c_play.width() * 0.5 + 2.0),
                         liquid_glass::GlassPrim::circle(c_next.center(), c_next.width() * 0.5),
+                        liquid_glass::GlassPrim::circle(c_rep.center(), c_rep.width() * 0.5),
                     ],
                     14.0,
-                    prev_resp.hovered() || play_resp.hovered() || next_resp.hovered(),
-                    prev_sq.max(play_sq).max(next_sq).max(0.0),
+                    shuf_resp.hovered() || prev_resp.hovered() || play_resp.hovered() || next_resp.hovered() || rep_resp.hovered(),
+                    shuf_sq.max(prev_sq).max(play_sq).max(next_sq).max(rep_sq).max(0.0),
                 );
+            }
+
+            let shuf_on = audio.is_shuffle();
+            let shuf_hov = ui.ctx().animate_bool_with_time(shuf_resp.id.with("hov"), shuf_resp.hovered(), 0.14);
+            let shuf_s = 1.0 + 0.08 * shuf_hov - 0.14 * shuf_sq.max(0.0);
+            if !palette.is_liquid && shuf_hov > 0.01 {
+                ui.painter().circle_filled(shuf_r.center(), 14.0 * shuf_s, Color32::from_white_alpha((22.0 * shuf_hov) as u8));
+            }
+            widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(shuf_r.center(), Vec2::new(13.5 * shuf_s, 13.5 * shuf_s)), widgets::Icon::Shuffle, if shuf_on { tint } else { fg_dim });
+            if shuf_on {
+                ui.painter().rect_filled(egui::Rect::from_center_size(egui::pos2(shuf_r.center().x, shuf_r.max.y + 3.0), Vec2::new(12.0, 2.2)), 1.1, tint);
+            }
+            if shuf_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Shuffle").clicked() {
+                audio.toggle_shuffle();
             }
 
             let prev_hov = ui.ctx().animate_bool_with_time(prev_resp.id.with("hov"), prev_resp.hovered(), 0.14);
@@ -4114,14 +7081,57 @@ fn render_mini_player_view(
             if next_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 *on_prev_next = Some(true);
             }
-            let bounds_min_y = prev_r.min.y.min(play_r.min.y).min(next_r.min.y);
-            let bounds_max_y = prev_r.max.y.max(play_r.max.y).max(next_r.max.y);
-            ui.advance_cursor_after_rect(egui::Rect::from_min_max(egui::pos2(prev_r.min.x, bounds_min_y), egui::pos2(next_r.max.x, bounds_max_y)));
+
+            let rep_on = audio.is_repeat();
+            let rep_hov = ui.ctx().animate_bool_with_time(rep_resp.id.with("hov"), rep_resp.hovered(), 0.14);
+            let rep_s = 1.0 + 0.08 * rep_hov - 0.14 * rep_sq.max(0.0);
+            if !palette.is_liquid && rep_hov > 0.01 {
+                ui.painter().circle_filled(rep_r.center(), 14.0 * rep_s, Color32::from_white_alpha((22.0 * rep_hov) as u8));
+            }
+            widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(rep_r.center(), Vec2::new(13.5 * rep_s, 13.5 * rep_s)), widgets::Icon::Repeat, if rep_on { tint } else { fg_dim });
+            if rep_on {
+                ui.painter().rect_filled(egui::Rect::from_center_size(egui::pos2(rep_r.center().x, rep_r.max.y + 3.0), Vec2::new(12.0, 2.2)), 1.1, tint);
+            }
+            if rep_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Repeat").clicked() {
+                audio.toggle_repeat();
+            }
+
+            let bounds_min_y = shuf_r.min.y.min(play_r.min.y);
+            let bounds_max_y = shuf_r.max.y.max(play_r.max.y) + 4.0;
+            ui.advance_cursor_after_rect(egui::Rect::from_min_max(egui::pos2(shuf_r.min.x, bounds_min_y), egui::pos2(rep_r.max.x, bounds_max_y)));
+        });
+
+        ui.add_space(6.0);
+        let vol_row_w = (screen_rect.width() - 68.0).clamp(180.0, 270.0);
+        let vol_slider_w = (vol_row_w - 68.0).max(110.0);
+        ui.horizontal(|ui| {
+            let lead = ((ui.available_width() - vol_row_w) * 0.5).max(12.0);
+            ui.add_space(lead);
+            let (mute_r, mute_resp) = ui.allocate_exact_size(Vec2::new(28.0, 28.0), egui::Sense::click());
+            let vol_icon = if status.is_muted || status.volume <= 0.01 {
+                widgets::Icon::Mute
+            } else {
+                widgets::Icon::Volume
+            };
+            widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(mute_r.center(), Vec2::new(14.0, 14.0)), vol_icon, fg_secondary);
+            if mute_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Mute / Unmute").clicked() {
+                audio.toggle_mute();
+            }
+            let cur_vol = if status.is_muted { 0.0 } else { status.volume };
+            if let Some(new_v) = widgets::seek_bar(ui, vol_slider_w, cur_vol, fg_primary, track_rail) {
+                audio.set_volume(new_v);
+            }
+            ui.label(
+                egui::RichText::new(format!("{}%", (cur_vol * 100.0).round() as i32))
+                    .size(10.5)
+                    .color(fg_dim),
+            );
         });
     });
 }
 
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
 fn trim_process_working_set() {
     extern "system" {
         fn GetCurrentProcess() -> isize;
@@ -4133,6 +7143,7 @@ fn trim_process_working_set() {
 }
 
 #[cfg(not(target_os = "windows"))]
+#[allow(dead_code)]
 fn trim_process_working_set() {}
 
 fn render_inline_lyrics_drawer(
@@ -4286,7 +7297,7 @@ fn render_loading_screen(
 
                 ui.add_space(6.0);
                 ui.label(
-                    egui::RichText::new("Your music. Your space.")
+                    egui::RichText::new(crate::i18n::t("Your music. Your space."))
                         .size(13.5)
                         .color(Color32::from_rgb(139, 92, 246)),
                 );
@@ -4302,7 +7313,6 @@ fn render_loading_screen(
                     time,
                     1.0,
                 );
-                ctx.request_repaint();
 
                 ui.add_space(18.0);
                 ui.label(
@@ -4570,6 +7580,7 @@ fn render_update_modal(
         });
 }
 
+
 #[cfg(not(target_os = "android"))]
 fn open_folder_in_os(path: &std::path::Path) {
     let _ = std::fs::create_dir_all(path);
@@ -4619,6 +7630,90 @@ fn clear_dir_contents(path: &std::path::Path) -> u64 {
         }
     }
     freed
+}
+
+fn scan_cached_track_ids(cache_dir: &std::path::Path) -> std::collections::HashSet<String> {
+    let mut cached_ids = std::collections::HashSet::new();
+    if let Ok(entries) = std::fs::read_dir(cache_dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if !p.is_file() {
+                continue;
+            }
+            let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+            if matches!(ext.as_str(), "flac" | "mp3" | "m4a" | "ogg" | "opus" | "wav" | "webm" | "aac") {
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    if !stem.ends_with(".part") {
+                        cached_ids.insert(stem.to_string());
+                    }
+                }
+            }
+        }
+    }
+    cached_ids
+}
+
+fn enforce_audio_cache_policy(
+    cache_dir: &std::path::Path,
+    keep_downloaded_cache: bool,
+    max_cache_gb: u32,
+    pinned_track_id: Option<&str>,
+) {
+    let safe_pin: Option<String> = pinned_track_id.map(|id| {
+        id.chars()
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect()
+    });
+    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut files: Vec<(std::path::PathBuf, u64, std::time::SystemTime, bool)> = Vec::new();
+    let mut total: u64 = 0;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if stem.ends_with(".part") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let len = meta.len();
+        total = total.saturating_add(len);
+        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        let is_pinned = safe_pin.as_deref() == Some(stem) || pinned_track_id == Some(stem);
+        files.push((p, len, mtime, is_pinned));
+    }
+    if !keep_downloaded_cache {
+        for (p, _, _, is_pinned) in files {
+            if !is_pinned {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+        return;
+    }
+    if max_cache_gb == 0 {
+        return;
+    }
+    let limit_bytes = (max_cache_gb as u64).saturating_mul(1024 * 1024 * 1024);
+    if total <= limit_bytes {
+        return;
+    }
+    files.sort_by_key(|(_, _, mtime, _)| *mtime);
+    for (p, len, _, is_pinned) in files {
+        if total <= limit_bytes {
+            break;
+        }
+        if is_pinned {
+            continue;
+        }
+        if std::fs::remove_file(&p).is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
 }
 
 fn render_updated_modal(
@@ -4741,6 +7836,7 @@ fn render_updated_modal(
                 });
         });
 }
+
 
 fn render_crash_modal(
     ctx: &egui::Context,
@@ -4867,4 +7963,465 @@ fn render_crash_modal(
                     });
                 });
         });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_create_playlist_modal(
+    ctx: &egui::Context,
+    palette: &ThemePalette,
+    library: &[Track],
+    covers: &CoverManager,
+    existing_count: usize,
+    is_open: &mut bool,
+    on_commit_transfer: &mut Option<(String, Option<String>, Vec<Track>)>,
+) {
+    use uphold_transfer::{TransferEngine, TransferSession};
+    use crate::widgets::{Icon, PlatformBadge};
+
+    let screen = ctx.screen_rect();
+    let open_t = ctx.animate_bool_with_time(egui::Id::new("cpm_open_anim"), *is_open, 0.22);
+    if open_t < 0.999 {
+        ctx.request_repaint();
+    }
+    let ease = 1.0 - (1.0 - open_t).powi(3);
+
+    egui::Area::new(egui::Id::new("create_playlist_modal_bg"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (bg_r, bg_resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter().rect_filled(bg_r, 0.0, egui::Color32::from_black_alpha((150.0 * ease) as u8));
+            if bg_resp.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                *is_open = false;
+            }
+        });
+
+    let name_id = egui::Id::new("cpm_name");
+    let mode_id = egui::Id::new("cpm_mode");
+    let sel_id = egui::Id::new("cpm_selected");
+    let seed_id = egui::Id::new("cpm_seed");
+    let url_id = egui::Id::new("cpm_url");
+    let status_id = egui::Id::new("cpm_status");
+    let sess_id = egui::Id::new("cpm_session");
+
+    let mut name: String = ctx.data_mut(|d| d.get_temp(name_id).unwrap_or_default());
+    let mut mode: usize = ctx.data_mut(|d| d.get_temp(mode_id).unwrap_or(0));
+    let mut selected: std::collections::HashSet<String> = ctx.data_mut(|d| d.get_temp(sel_id).unwrap_or_default());
+    let mut seed: usize = ctx.data_mut(|d| d.get_temp(seed_id).unwrap_or(0));
+    let mut url: String = ctx.data_mut(|d| d.get_temp(url_id).unwrap_or_default());
+    let mut status: Option<String> = ctx.data_mut(|d| d.get_temp(status_id).unwrap_or(None));
+    let mut session: Option<TransferSession> = ctx.data_mut(|d| d.get_temp(sess_id).unwrap_or(None));
+
+    if let Some(picked_str) = uphold_core::media_bridge::pop_picked_playlist_file() {
+        let p = std::path::PathBuf::from(picked_str);
+        let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("playlist.uphold");
+        match std::fs::read_to_string(&p) {
+            Ok(txt) => match TransferEngine::parse_playlist_file(fname, &txt, library) {
+                Ok(s) => {
+                    status = Some(format!("Loaded {} tracks from {}!", s.total_count(), fname));
+                    session = Some(s);
+                    mode = 1;
+                }
+                Err(e) => status = Some(format!("Import error: {}", e)),
+            },
+            Err(e) => status = Some(format!("Could not read file: {}", e)),
+        }
+    }
+
+    let target_h = if mode == 0 { 560.0 } else { 588.0 };
+    let anim_h = ctx.animate_value_with_time(egui::Id::new("cpm_modal_h"), target_h, 0.18);
+    let scale = 0.92 + 0.08 * ease;
+    let slide_y = (1.0 - ease) * 20.0;
+    let modal_w = (screen.width() - 36.0).min(568.0) * scale;
+    let modal_h = (screen.height() - 48.0).min(anim_h) * scale;
+    let modal_rect = egui::Rect::from_center_size(screen.center() + egui::vec2(0.0, slide_y), egui::vec2(modal_w, modal_h));
+
+    egui::Area::new(egui::Id::new("create_playlist_modal_card"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(modal_rect.min)
+        .show(ctx, |ui| {
+            if palette.is_liquid {
+                crate::liquid_glass::paint_liquid_group(
+                    ui.painter(),
+                    modal_rect,
+                    &[crate::liquid_glass::GlassPrim::rounded(modal_rect, 22.0)],
+                    0.0,
+                    true,
+                    0.0,
+                );
+                ui.painter().rect_filled(modal_rect, 22.0, egui::Color32::from_rgba_unmultiplied(12, 16, 30, (205.0 * ease) as u8));
+                ui.painter().rect_stroke(modal_rect, 22.0, egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha((32.0 * ease) as u8)));
+            } else {
+                ui.painter().rect_filled(
+                    modal_rect.translate(egui::vec2(0.0, 10.0)),
+                    18.0,
+                    egui::Color32::from_black_alpha((150.0 * ease) as u8),
+                );
+                ui.painter().rect_filled(modal_rect, 18.0, palette.bg_card);
+                ui.painter().rect_stroke(modal_rect, 18.0, egui::Stroke::new(1.0_f32, palette.border_light));
+            }
+
+            let inner = modal_rect.shrink2(egui::vec2(24.0, 22.0));
+            let iw = inner.width();
+            ui.allocate_new_ui(egui::UiBuilder::new().max_rect(inner), |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(iw);
+                    // Header
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("New Playlist")
+                                .family(widgets::bold())
+                                .size(21.0)
+                                .color(palette.text_primary),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::icon_button(ui, Icon::Close, 28.0, palette.text_dim, palette.text_primary).clicked() {
+                                *is_open = false;
+                            }
+                        });
+                    });
+                    ui.add_space(12.0);
+
+                    // Animated segmented switcher: Create New | Import Playlist
+                    let sw_h = 36.0;
+                    let (sw_r, _) = ui.allocate_exact_size(egui::vec2(iw, sw_h), egui::Sense::hover());
+                    ui.painter().rect_filled(sw_r, sw_h * 0.5, egui::Color32::from_white_alpha(12));
+                    ui.painter().rect_stroke(sw_r, sw_h * 0.5, egui::Stroke::new(1.0_f32, palette.border));
+                    let sw_in = sw_r.shrink(3.0);
+                    let seg_w = sw_in.width() * 0.5;
+                    let thumb_x = ui.ctx().animate_value_with_time(
+                        egui::Id::new("cpm_mode_thumb"),
+                        sw_in.min.x + mode as f32 * seg_w,
+                        0.16,
+                    );
+                    let thumb_r = egui::Rect::from_min_size(egui::pos2(thumb_x, sw_in.min.y), egui::vec2(seg_w, sw_in.height()));
+                    ui.painter().rect_filled(thumb_r, thumb_r.height() * 0.5, palette.accent);
+
+                    for (idx, lbl) in ["Create New", "Import Playlist"].iter().enumerate() {
+                        let sr = egui::Rect::from_min_size(egui::pos2(sw_in.min.x + idx as f32 * seg_w, sw_in.min.y), egui::vec2(seg_w, sw_in.height()));
+                        let r = ui.interact(sr, ui.id().with(("cpm_seg", idx)), egui::Sense::click());
+                        ui.painter().text(
+                            sr.center(),
+                            egui::Align2::CENTER_CENTER,
+                            *lbl,
+                            egui::FontId::new(12.5, widgets::semibold()),
+                            if mode == idx { egui::Color32::WHITE } else { palette.text_secondary },
+                        );
+                        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            mode = idx;
+                        }
+                    }
+
+                    ui.add_space(16.0);
+
+                    if mode == 0 {
+                        // CREATE NEW: Name + 5 Recommended Songs
+                        ui.label(egui::RichText::new("Playlist Name").family(widgets::semibold()).size(12.5).color(palette.text_secondary));
+                        ui.add_space(6.0);
+                        let (nr, _) = ui.allocate_exact_size(egui::vec2(iw, 40.0), egui::Sense::hover());
+                        ui.painter().rect_filled(nr, 12.0, egui::Color32::from_white_alpha(12));
+                        ui.painter().rect_stroke(nr, 12.0, egui::Stroke::new(1.0_f32, palette.border));
+                        let te = ui.put(
+                            nr.shrink2(egui::vec2(12.0, 8.0)),
+                            egui::TextEdit::singleline(&mut name)
+                                .hint_text(egui::RichText::new(format!("My Playlist #{}", existing_count + 1)).color(palette.text_dim))
+                                .text_color(palette.text_primary)
+                                .font(egui::FontId::proportional(13.5))
+                                .frame(false),
+                        );
+                        if open_t < 0.2 {
+                            te.request_focus();
+                        }
+
+                        ui.add_space(16.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("Recommended Songs ({} selected)", selected.len()))
+                                    .family(widgets::semibold())
+                                    .size(12.5)
+                                    .color(palette.text_secondary),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let shuf = widgets::pill_button(
+                                    ui,
+                                    ui.id().with("cpm_shuffle_picks"),
+                                    "Shuffle 5",
+                                    egui::vec2(86.0, 26.0),
+                                    8.0,
+                                    egui::Color32::from_white_alpha(16),
+                                    palette.text_primary,
+                                    palette.accent,
+                                    false,
+                                    !library.is_empty(),
+                                );
+                                if shuf.clicked() {
+                                    seed = seed.wrapping_add(1);
+                                }
+                            });
+                        });
+                        ui.add_space(8.0);
+
+                        // Pick 5 real (non-local) recommended songs from library first
+                        let real_pool: Vec<&Track> = library.iter().filter(|t| !t.is_local && t.source != "local").collect();
+                        let pool: Vec<&Track> = if real_pool.is_empty() {
+                            library.iter().collect()
+                        } else {
+                            real_pool
+                        };
+                        let mut picks: Vec<&Track> = Vec::with_capacity(5);
+                        if !pool.is_empty() {
+                            let step = ((pool.len() / 5).max(1)).min(17);
+                            let start = (seed.wrapping_mul(7)) % pool.len();
+                            for k in 0..pool.len().min(30) {
+                                let cand = pool[(start + k * step) % pool.len()];
+                                if !picks.iter().any(|p| p.id == cand.id) {
+                                    picks.push(cand);
+                                    if picks.len() == 5 {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+
+                        if picks.is_empty() {
+                            ui.label(egui::RichText::new("No songs in library yet — you can still create an empty playlist or import one.").size(12.0).color(palette.text_dim));
+                        } else {
+                            for (i, tr) in picks.iter().enumerate() {
+                                let is_sel = selected.contains(&tr.id);
+                                let (rr, rresp) = ui.allocate_exact_size(egui::vec2(iw, 48.0), egui::Sense::click());
+                                ui.painter().rect_filled(
+                                    rr,
+                                    11.0,
+                                    if is_sel {
+                                        widgets::with_alpha(palette.accent, 36)
+                                    } else if rresp.hovered() {
+                                        egui::Color32::from_white_alpha(14)
+                                    } else {
+                                        egui::Color32::from_white_alpha(7)
+                                    },
+                                );
+                                if is_sel {
+                                    ui.painter().rect_stroke(rr, 11.0, egui::Stroke::new(1.0_f32, widgets::with_alpha(palette.accent, 140)));
+                                }
+                                let art_r = egui::Rect::from_min_size(egui::pos2(rr.min.x + 8.0, rr.center().y - 17.0), egui::vec2(34.0, 34.0));
+                                widgets::artwork(ui, art_r, covers.get_for_track(tr), 6.0, palette.bg_surface);
+                                let tw = (iw - 100.0).max(80.0);
+                                widgets::text_fit(ui.painter(), egui::pos2(art_r.max.x + 10.0, rr.center().y - 14.0), tw, &tr.title, egui::FontId::new(13.0, widgets::semibold()), palette.text_primary);
+                                widgets::text_fit(ui.painter(), egui::pos2(art_r.max.x + 10.0, rr.center().y + 3.0), tw, &tr.artist, egui::FontId::proportional(11.5), palette.text_secondary);
+
+                                let tog_c = egui::pos2(rr.max.x - 20.0, rr.center().y);
+                                ui.painter().circle_filled(tog_c, 11.0, if is_sel { palette.accent } else { egui::Color32::from_white_alpha(18) });
+                                widgets::paint_icon(
+                                    ui.painter(),
+                                    egui::Rect::from_center_size(tog_c, egui::vec2(11.0, 11.0)),
+                                    if is_sel { Icon::Check } else { Icon::Plus },
+                                    egui::Color32::WHITE,
+                                );
+                                if rresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    if is_sel {
+                                        selected.remove(&tr.id);
+                                    } else {
+                                        selected.insert(tr.id.clone());
+                                    }
+                                }
+                                if i + 1 < picks.len() {
+                                    ui.add_space(6.0);
+                                }
+                            }
+                        }
+
+                        // Footer
+                        let rem_h = (inner.max.y - ui.cursor().min.y - 44.0).max(8.0);
+                        ui.add_space(rem_h);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if widgets::pill_button(ui, ui.id().with("cpm_create_continue"), "Continue", egui::vec2(128.0, 38.0), 12.0, palette.accent, egui::Color32::WHITE, egui::Color32::WHITE, true, true).clicked() {
+                                    let final_name = if name.trim().is_empty() {
+                                        format!("My Playlist #{}", existing_count + 1)
+                                    } else {
+                                        name.trim().to_string()
+                                    };
+                                    let chosen_tracks: Vec<Track> = library
+                                        .iter()
+                                        .filter(|t| selected.contains(&t.id))
+                                        .cloned()
+                                        .collect();
+                                    *on_commit_transfer = Some((final_name, None, chosen_tracks));
+                                    *is_open = false;
+                                }
+                                ui.add_space(8.0);
+                                if widgets::pill_button(ui, ui.id().with("cpm_cancel_0"), "Cancel", egui::vec2(92.0, 38.0), 12.0, egui::Color32::from_white_alpha(14), palette.text_secondary, palette.accent, false, true).clicked() {
+                                    *is_open = false;
+                                }
+                            });
+                        });
+                    } else {
+                        // IMPORT PLAYLIST: Supported app icons + URL/File fetch + Continue
+                        let detected = PlatformBadge::from_url(&url);
+                        ui.label(egui::RichText::new("Supported Apps & Files").family(widgets::semibold()).size(12.0).color(palette.text_secondary));
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                            for kind in [
+                                PlatformBadge::Spotify,
+                                PlatformBadge::AppleMusic,
+                                PlatformBadge::AmazonMusic,
+                                PlatformBadge::Deezer,
+                                PlatformBadge::Tidal,
+                                PlatformBadge::YouTube,
+                                PlatformBadge::SoundCloud,
+                                PlatformBadge::Bandcamp,
+                                PlatformBadge::Audiomack,
+                                PlatformBadge::Qobuz,
+                                PlatformBadge::File,
+                            ] {
+                                let hl = detected == Some(kind);
+                                let lbl = kind.label();
+                                let tw = ui.fonts(|f| f.layout_no_wrap(lbl.to_string(), egui::FontId::new(11.0, widgets::semibold()), palette.text_primary).size().x);
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(tw + 32.0, 26.0), egui::Sense::hover());
+                                ui.painter().rect_filled(
+                                    r,
+                                    13.0,
+                                    if hl { widgets::with_alpha(kind.brand_color(), 64) } else { egui::Color32::from_white_alpha(12) },
+                                );
+                                ui.painter().rect_stroke(
+                                    r,
+                                    13.0,
+                                    egui::Stroke::new(1.0_f32, if hl { kind.brand_color() } else { palette.border }),
+                                );
+                                widgets::paint_platform_logo(ui, egui::Rect::from_center_size(egui::pos2(r.min.x + 14.0, r.center().y), egui::vec2(15.0, 15.0)), kind, covers);
+                                ui.painter().text(egui::pos2(r.min.x + 26.0, r.center().y), egui::Align2::LEFT_CENTER, lbl, egui::FontId::new(11.0, widgets::semibold()), palette.text_primary);
+                            }
+                        });
+
+                        ui.add_space(12.0);
+                        let (ur, _) = ui.allocate_exact_size(egui::vec2(iw, 42.0), egui::Sense::hover());
+                        ui.painter().rect_filled(ur, 12.0, egui::Color32::from_white_alpha(12));
+                        ui.painter().rect_stroke(ur, 12.0, egui::Stroke::new(1.0_f32, palette.border));
+                        if let Some(kind) = detected {
+                            widgets::paint_platform_logo(ui, egui::Rect::from_center_size(egui::pos2(ur.min.x + 20.0, ur.center().y), egui::vec2(18.0, 18.0)), kind, covers);
+                        } else {
+                            widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(egui::pos2(ur.min.x + 20.0, ur.center().y), egui::vec2(15.0, 15.0)), Icon::Transfer, palette.accent);
+                        }
+                        let paste_r = egui::Rect::from_min_max(egui::pos2(ur.max.x - 64.0, ur.min.y + 6.0), egui::pos2(ur.max.x - 6.0, ur.max.y - 6.0));
+                        let edit_r = egui::Rect::from_min_max(egui::pos2(ur.min.x + 38.0, ur.min.y + 8.0), egui::pos2(paste_r.min.x - 6.0, ur.max.y - 8.0));
+                        let uresp = ui.put(
+                            edit_r,
+                            egui::TextEdit::singleline(&mut url)
+                                .hint_text(egui::RichText::new("Paste Spotify, Apple, Amazon, Deezer, TIDAL, YouTube... URL").color(palette.text_dim))
+                                .text_color(palette.text_primary)
+                                .font(egui::FontId::proportional(13.0))
+                                .frame(false),
+                        );
+                        let pbtn = ui.interact(paste_r, ui.id().with("cpm_paste_btn"), egui::Sense::click());
+                        ui.painter().rect_filled(paste_r, 8.0, egui::Color32::from_white_alpha(if pbtn.hovered() { 26 } else { 16 }));
+                        ui.painter().text(paste_r.center(), egui::Align2::CENTER_CENTER, "Paste", egui::FontId::new(11.5, widgets::semibold()), palette.text_primary);
+                        if pbtn.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            if let Some(clip) = uphold_core::media_bridge::read_android_clipboard() {
+                                url = clip.trim().to_string();
+                            } else {
+                                uresp.request_focus();
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                            }
+                        }
+
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            let can_fetch = !url.trim().is_empty();
+                            if widgets::pill_button(ui, ui.id().with("cpm_fetch_btn"), "Fetch Playlist", egui::vec2(138.0, 34.0), 10.0, palette.accent, egui::Color32::WHITE, egui::Color32::WHITE, true, can_fetch).clicked()
+                                || (uresp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_fetch)
+                            {
+                                match TransferEngine::parse_url_with_artwork(url.trim()) {
+                                    Ok((title, art, platform, tracks)) => {
+                                        let mut s = TransferEngine::match_tracks(&title, url.trim(), platform, &tracks, library);
+                                        s.playlist_artwork_url = art;
+                                        status = Some(format!("Fetched {} tracks from {}!", s.total_count(), platform.label()));
+                                        session = Some(s);
+                                    }
+                                    Err(e) => {
+                                        status = Some(format!("Fetch failed: {}", e));
+                                        session = None;
+                                    }
+                                }
+                            }
+                            ui.add_space(8.0);
+                            if widgets::pill_button(ui, ui.id().with("cpm_file_btn"), "Choose File...", egui::vec2(126.0, 34.0), 10.0, egui::Color32::from_white_alpha(16), palette.text_primary, palette.accent, false, true).clicked() {
+                                #[cfg(not(target_os = "android"))]
+                                if let Some(p) = rfd::FileDialog::new().add_filter("Playlist files", &["uphold", "json", "m3u", "m3u8", "csv"]).pick_file() {
+                                    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("playlist.uphold");
+                                    match std::fs::read_to_string(&p) {
+                                        Ok(txt) => match TransferEngine::parse_playlist_file(fname, &txt, library) {
+                                            Ok(s) => {
+                                                status = Some(format!("Loaded {} tracks from {}!", s.total_count(), fname));
+                                                session = Some(s);
+                                            }
+                                            Err(e) => {
+                                                status = Some(format!("Import error: {}", e));
+                                                session = None;
+                                            }
+                                        },
+                                        Err(e) => status = Some(format!("Could not read file: {}", e)),
+                                    }
+                                }
+                                #[cfg(target_os = "android")]
+                                uphold_core::media_bridge::request_android_file_pick();
+                            }
+                        });
+
+                        if let Some(ref msg) = status {
+                            ui.add_space(10.0);
+                            ui.label(egui::RichText::new(msg).size(12.0).color(if session.is_some() { palette.accent } else { egui::Color32::from_rgb(248, 113, 113) }));
+                        }
+
+                        if let Some(ref sess) = session {
+                            ui.add_space(10.0);
+                            let (pr, _) = ui.allocate_exact_size(egui::vec2(iw, 128.0), egui::Sense::hover());
+                            ui.painter().rect_filled(pr, 12.0, egui::Color32::from_white_alpha(10));
+                            ui.painter().rect_stroke(pr, 12.0, egui::Stroke::new(1.0_f32, widgets::with_alpha(palette.accent, 110)));
+                            widgets::text_fit(ui.painter(), egui::pos2(pr.min.x + 14.0, pr.min.y + 12.0), iw - 28.0, &sess.playlist_title, egui::FontId::new(15.0, widgets::bold()), palette.text_primary);
+                            widgets::text_fit(ui.painter(), egui::pos2(pr.min.x + 14.0, pr.min.y + 34.0), iw - 28.0, &format!("{} · {} tracks ready", sess.platform.label(), sess.total_count()), egui::FontId::proportional(12.0), palette.accent);
+                            for (i, item) in sess.items.iter().take(3).enumerate() {
+                                widgets::text_fit(
+                                    ui.painter(),
+                                    egui::pos2(pr.min.x + 14.0, pr.min.y + 58.0 + i as f32 * 20.0),
+                                    iw - 28.0,
+                                    &format!("• {} — {}", item.imported.title, item.imported.artist),
+                                    egui::FontId::proportional(11.5),
+                                    palette.text_secondary,
+                                );
+                            }
+                        }
+
+                        let rem_h = (inner.max.y - ui.cursor().min.y - 44.0).max(8.0);
+                        ui.add_space(rem_h);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let ready = session.is_some();
+                                if widgets::pill_button(ui, ui.id().with("cpm_imp_continue"), "Continue", egui::vec2(128.0, 38.0), 12.0, palette.accent, egui::Color32::WHITE, egui::Color32::WHITE, true, ready).clicked() {
+                                    if let Some(sess) = session.take() {
+                                        let tracks: Vec<Track> = sess.items.into_iter().filter(|i| i.is_confirmed).filter_map(|i| i.matched_track).collect();
+                                        *on_commit_transfer = Some((sess.playlist_title, sess.playlist_artwork_url, tracks));
+                                        *is_open = false;
+                                    }
+                                }
+                                ui.add_space(8.0);
+                                if widgets::pill_button(ui, ui.id().with("cpm_cancel_1"), "Cancel", egui::vec2(92.0, 38.0), 12.0, egui::Color32::from_white_alpha(14), palette.text_secondary, palette.accent, false, true).clicked() {
+                                    *is_open = false;
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+        });
+
+    ctx.data_mut(|d| {
+        d.insert_temp(name_id, name);
+        d.insert_temp(mode_id, mode);
+        d.insert_temp(sel_id, selected);
+        d.insert_temp(seed_id, seed);
+        d.insert_temp(url_id, url);
+        d.insert_temp(status_id, status);
+        d.insert_temp(sess_id, session);
+    });
 }

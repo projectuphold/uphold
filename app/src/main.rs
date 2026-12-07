@@ -53,6 +53,20 @@ fn main() -> eframe::Result<()> {
         }
     }
 
+    let mut args_iter = std::env::args().skip(1);
+    while let Some(arg) = args_iter.next() {
+        match arg.as_str() {
+            "--play-playlist" => {
+                if let Some(name) = args_iter.next() {
+                    std::env::set_var("UPHOLD_AUTO_PLAYLIST", name);
+                }
+            }
+            "--repeat" => std::env::set_var("UPHOLD_AUTO_REPEAT", "1"),
+            "--shuffle" => std::env::set_var("UPHOLD_AUTO_SHUFFLE", "1"),
+            _ => {}
+        }
+    }
+
     let config_path = resolve_config_path(&exe_dir);
     let initial_cfg = uphold_core::config::AppConfig::load_or_create(&config_path).unwrap_or_default();
     let log_dir = initial_cfg

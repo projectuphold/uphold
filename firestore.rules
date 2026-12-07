@@ -23,6 +23,7 @@ rules_version = '2';
 //   - album: string (optional, <= 300 chars)
 //   - duration: number (optional, 0..100000000)
 //   - liked: bool (required)
+//   - playCount: number (optional, 0..100000000)
 //   - artworkUrl: string (optional, <= 1024 chars)
 //   - streamUrl: string (optional, <= 2048 chars)
 //   - updatedAt: timestamp | ISO-8601 string (required)
@@ -41,6 +42,19 @@ rules_version = '2';
 //   - id: string (required, immutable, == settingId, 1..64 chars)
 //   - payloadJson: string (required, 2..16384 chars)
 //   - updatedAt: timestamp | ISO-8601 string (required)
+//
+// Collection: listen_rooms/{roomCode}
+//   - code: string (required, immutable, == roomCode, 4..12 chars, ^[A-Z0-9]{4,12}$)
+//   - hostName: string (required, 0..100 chars)
+//   - hostUid: string (required, immutable, == request.auth.uid, 1..128 chars)
+//   - trackId: string (required, 0..128 chars)
+//   - trackTitle: string (required, 0..300 chars)
+//   - trackArtist: string (required, 0..300 chars)
+//   - artworkUrl: string (required, 0..1024 chars)
+//   - durationSec: number (required, 0..86400)
+//   - positionSec: number (required, 0..86400)
+//   - isPlaying: bool (required)
+//   - updatedEpochMs: number (required, >= 0)
 //
 // ===============================================================
 
@@ -119,7 +133,7 @@ service cloud.firestore {
     function isValidSong(data) {
       return hasOnlyAllowedFields([
           'id', 'title', 'artist', 'album', 'duration',
-          'liked', 'artworkUrl', 'streamUrl', 'updatedAt'
+          'liked', 'playCount', 'artworkUrl', 'streamUrl', 'updatedAt'
         ]) &&
         hasRequiredFields(['id', 'title', 'liked', 'updatedAt']) &&
         data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
@@ -128,6 +142,7 @@ service cloud.firestore {
         isValidOptionalString(data, 'album', 0, 300) &&
         (!('duration' in data) || (data.duration is number && data.duration >= 0 && data.duration <= 100000000)) &&
         data.liked is bool &&
+        (!('playCount' in data) || (data.playCount is number && data.playCount >= 0 && data.playCount <= 100000000)) &&
         isValidOptionalString(data, 'artworkUrl', 0, 1024) &&
         isValidOptionalString(data, 'streamUrl', 0, 2048) &&
         isValidTimestampOrDate(data.updatedAt);
@@ -156,6 +171,32 @@ service cloud.firestore {
         data.id == settingId &&
         data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 16384 &&
         isValidTimestampOrDate(data.updatedAt);
+    }
+
+    function isValidListenRoom(data, roomCode) {
+      return hasOnlyAllowedFields([
+          'code', 'hostName', 'hostUid', 'trackId', 'trackTitle',
+          'trackArtist', 'artworkUrl', 'durationSec', 'positionSec',
+          'isPlaying', 'updatedEpochMs'
+        ]) &&
+        hasRequiredFields([
+          'code', 'hostName', 'hostUid', 'trackId', 'trackTitle',
+          'trackArtist', 'artworkUrl', 'durationSec', 'positionSec',
+          'isPlaying', 'updatedEpochMs'
+        ]) &&
+        data.code is string &&
+        data.code == roomCode &&
+        data.code.matches("^[A-Z0-9]{4,12}$") &&
+        data.hostName is string && data.hostName.size() <= 100 &&
+        data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+        data.trackId is string && data.trackId.size() <= 128 &&
+        data.trackTitle is string && data.trackTitle.size() <= 300 &&
+        data.trackArtist is string && data.trackArtist.size() <= 300 &&
+        data.artworkUrl is string && data.artworkUrl.size() <= 1024 &&
+        data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 86400 &&
+        data.positionSec is number && data.positionSec >= 0 && data.positionSec <= 86400 &&
+        data.isPlaying is bool &&
+        data.updatedEpochMs is number && data.updatedEpochMs >= 0;
     }
 
     match /users/{userId} {
@@ -198,6 +239,20 @@ service cloud.firestore {
       allow create: if isAuthenticated() && isValidUsernameClaim(request.resource.data, usernameLower);
       allow update: if false;
       allow delete: if isAuthenticated() && resource.data.uid == request.auth.uid;
+    }
+
+    match /listen_rooms/{roomCode} {
+      allow get: if isAuthenticated();
+      allow list: if false;
+      allow create: if isAuthenticated() &&
+        isValidListenRoom(request.resource.data, roomCode) &&
+        request.resource.data.hostUid == request.auth.uid;
+      allow update: if isAuthenticated() &&
+        resource.data.hostUid == request.auth.uid &&
+        request.resource.data.hostUid == resource.data.hostUid &&
+        request.resource.data.code == resource.data.code &&
+        isValidListenRoom(request.resource.data, roomCode);
+      allow delete: if isAuthenticated() && resource.data.hostUid == request.auth.uid;
     }
 
     match /{document=**} {

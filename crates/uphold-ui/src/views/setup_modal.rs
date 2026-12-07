@@ -18,7 +18,7 @@ pub fn render_setup_modal(
     let inner_w = modal_w - pad * 2.0;
 
     egui::Area::new(Id::new("setup_modal_backdrop"))
-        .order(Order::Foreground)
+        .order(Order::Middle)
         .fixed_pos(screen_rect.min)
         .show(ctx, |ui| {
             ui.allocate_exact_size(screen_rect.size(), Sense::click());
@@ -90,24 +90,43 @@ pub fn render_setup_modal(
                             ui.add_space(14.0);
                             ui.vertical(|ui| {
                                 ui.add_space(2.0);
+                                let lang = config.general.language.clone();
                                 ui.label(
-                                    RichText::new("Welcome to UPHOLD")
+                                    RichText::new(crate::i18n::tr(&lang, "Welcome to UPHOLD"))
                                         .family(widgets::bold())
                                         .size(if compact { 21.0 } else { 24.0 })
                                         .color(palette.text_primary),
                                 );
                                 ui.add_space(2.0);
                                 ui.label(
-                                    RichText::new("Lossless playback, synced lyrics, and cloud playlists.")
+                                    RichText::new(crate::i18n::tr(&config.general.language, "Lossless playback, synced lyrics, and cloud playlists."))
                                         .size(12.5)
                                         .color(palette.text_secondary),
                                 );
                             });
                         });
 
-                        ui.add_space(20.0);
+                        ui.add_space(16.0);
+                        let lang_label = crate::i18n::tr(&config.general.language, "LANGUAGE");
                         ui.label(
-                            RichText::new("DISPLAY NAME")
+                            RichText::new(lang_label)
+                                .family(widgets::semibold())
+                                .size(11.0)
+                                .color(palette.text_dim),
+                        );
+                        ui.add_space(6.0);
+                        let opts = crate::i18n::language_dropdown_options();
+                        let mut lang_idx = crate::i18n::language_index(&config.general.language);
+                        if widgets::animated_dropdown(ui, "setup_language_dd", &mut lang_idx, &opts, inner_w, palette) {
+                            if let Some(info) = crate::i18n::LANGUAGES.get(lang_idx) {
+                                config.general.language = info.code.to_string();
+                                crate::i18n::set_active_language(info.code);
+                            }
+                        }
+
+                        ui.add_space(16.0);
+                        ui.label(
+                            RichText::new(crate::i18n::tr(&config.general.language, "DISPLAY NAME"))
                                 .family(widgets::semibold())
                                 .size(11.0)
                                 .color(palette.text_dim),
@@ -137,11 +156,12 @@ pub fn render_setup_modal(
                             Stroke::new(if has_focus { 1.5_f32 } else { 1.0_f32 }, border_col),
                         );
                         let edit_rect = input_rect.shrink2(vec2(14.0, 10.0));
+                        let hint_txt = crate::i18n::tr(&config.general.language, "Enter your name (e.g. Audiophile)");
                         let edit_resp = ui.put(
                             edit_rect,
                             egui::TextEdit::singleline(&mut config.general.user_name)
                                 .id(edit_id)
-                                .hint_text(RichText::new("Enter your name (e.g. Audiophile)").color(palette.text_dim))
+                                .hint_text(RichText::new(hint_txt).color(palette.text_dim))
                                 .text_color(palette.text_primary)
                                 .font(FontId::proportional(14.0))
                                 .frame(false),
@@ -245,7 +265,7 @@ pub fn render_setup_modal(
                         ui.painter().text(
                             dbtn.center(),
                             Align2::CENTER_CENTER,
-                            "Get Started",
+                            crate::i18n::tr(&config.general.language, "Start Listening"),
                             FontId::new(15.0 * b_fb, widgets::semibold()),
                             btn_text_col,
                         );

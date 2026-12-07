@@ -1,10 +1,152 @@
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use uphold_core::config::AppConfig;
 use uphold_core::models::{AudioQuality, Playlist, ThemeMode, Track};
 
 const SETTINGS_FALLBACK_PLAYLIST_ID: &str = "_uphold_settings_v1";
+const QUOTA_ERR_MSG: &str = "Firebase daily quota reached (resets at midnight PT) — local data is safe.";
+
+static QUOTA_BACKOFF_UNTIL: AtomicU64 = AtomicU64::new(0);
+static QUOTA_STRIKES: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+struct RateLimiter {
+    last_pull: u64,
+    pull_timestamps: VecDeque<u64>,
+    write_timestamps: VecDeque<u64>,
+    track_write_cooldown: HashMap<String, u64>,
+}
+
+static RATE_LIMITER: OnceLock<Mutex<RateLimiter>> = OnceLock::new();
+
+fn rate_limiter() -> &'static Mutex<RateLimiter> {
+    RATE_LIMITER.get_or_init(|| Mutex::new(RateLimiter::default()))
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn check_quota_backoff() -> Result<(), String> {
+    let until = QUOTA_BACKOFF_UNTIL.load(Ordering::Relaxed);
+    let now = now_unix_secs();
+    if until > now {
+        let mins = ((until - now) + 59) / 60;
+        return Err(format!("{} (retrying in ~{}m)", QUOTA_ERR_MSG, mins));
+    }
+    Ok(())
+}
+
+fn acquire_pull_slot() -> Result<(), String> {
+    check_quota_backoff()?;
+    let now = now_unix_secs();
+    let mut rl = rate_limiter().lock();
+    if rl.last_pull > 0 && now.saturating_sub(rl.last_pull) < 60 {
+        let wait = 60 - now.saturating_sub(rl.last_pull);
+        return Err(format!("Rate limit active — synced recently, try again in {}s.", wait));
+    }
+    while let Some(&ts) = rl.pull_timestamps.front() {
+        if now.saturating_sub(ts) >= 3600 {
+            rl.pull_timestamps.pop_front();
+        } else {
+            break;
+        }
+    }
+    if rl.pull_timestamps.len() >= 12 {
+        return Err("Rate limit active — hourly cloud sync cap (12/hr) reached to protect quota.".to_string());
+    }
+    rl.last_pull = now;
+    rl.pull_timestamps.push_back(now);
+    Ok(())
+}
+
+fn acquire_write_slot(track_id: Option<&str>) -> Result<(), String> {
+    check_quota_backoff()?;
+    let now = now_unix_secs();
+    let mut rl = rate_limiter().lock();
+    if let Some(tid) = track_id {
+        if let Some(&prev) = rl.track_write_cooldown.get(tid) {
+            if now.saturating_sub(prev) < 30 {
+                return Err("Track sync throttled (30s cooldown)".to_string());
+            }
+        }
+    }
+    while let Some(&ts) = rl.write_timestamps.front() {
+        if now.saturating_sub(ts) >= 3600 {
+            rl.write_timestamps.pop_front();
+        } else {
+            break;
+        }
+    }
+    let last_min = rl
+        .write_timestamps
+        .iter()
+        .rev()
+        .take_while(|&&ts| now.saturating_sub(ts) < 60)
+        .count();
+    if last_min >= 15 {
+        return Err("Write rate limit (15/min) reached — pausing briefly to protect quota.".to_string());
+    }
+    if rl.write_timestamps.len() >= 150 {
+        return Err("Write rate limit (150/hr) reached — local changes kept safe.".to_string());
+    }
+    rl.write_timestamps.push_back(now);
+    if let Some(tid) = track_id {
+        if rl.track_write_cooldown.len() > 256 {
+            rl.track_write_cooldown.retain(|_, v| now.saturating_sub(*v) < 60);
+        }
+        rl.track_write_cooldown.insert(tid.to_string(), now);
+    }
+    Ok(())
+}
+
+fn note_quota_exceeded() -> String {
+    let strikes = QUOTA_STRIKES.fetch_add(1, Ordering::Relaxed).min(4);
+    let backoff_secs = (600u64 << strikes).min(3600);
+    QUOTA_BACKOFF_UNTIL.store(now_unix_secs().saturating_add(backoff_secs), Ordering::Relaxed);
+    QUOTA_ERR_MSG.to_string()
+}
+
+pub fn reset_quota_backoff() {
+    QUOTA_BACKOFF_UNTIL.store(0, Ordering::Relaxed);
+    QUOTA_STRIKES.store(0, Ordering::Relaxed);
+}
+
+pub fn quota_protection_summary() -> String {
+    let now = now_unix_secs();
+    let until = QUOTA_BACKOFF_UNTIL.load(Ordering::Relaxed);
+    if until > now {
+        let mins = ((until - now) + 59) / 60;
+        return format!("Quota cooldown active (~{}m remaining)", mins);
+    }
+    let rl = rate_limiter().lock();
+    let pulls_hr = rl
+        .pull_timestamps
+        .iter()
+        .filter(|&&ts| now.saturating_sub(ts) < 3600)
+        .count();
+    let writes_hr = rl
+        .write_timestamps
+        .iter()
+        .filter(|&&ts| now.saturating_sub(ts) < 3600)
+        .count();
+    format!(
+        "Rate guard: {}/12 pulls · {}/150 writes this hour",
+        pulls_hr, writes_hr
+    )
+}
+
+fn is_auth_error(err: &str) -> bool {
+    err.contains("401") || err.contains("UNAUTHENTICATED") || err.contains("expired")
+}
 
 fn http_agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
@@ -127,6 +269,22 @@ pub struct CloudSettings {
     pub confirm_playlist_delete: bool,
     #[serde(default)]
     pub resume_on_startup: bool,
+    #[serde(default = "default_true_bool")]
+    pub collect_listening_stats: bool,
+    #[serde(default = "default_true_bool")]
+    pub sync_listening_stats: bool,
+    #[serde(default)]
+    pub simple_mode: bool,
+    #[serde(default)]
+    pub ram_limit_mb: u32,
+    #[serde(default = "default_cpu_limit_pct")]
+    pub cpu_limit_pct: u32,
+    #[serde(default)]
+    pub lyric_color_mode: uphold_core::models::LyricColorMode,
+    #[serde(default)]
+    pub player_appearance: uphold_core::models::PlayerAppearance,
+    #[serde(default)]
+    pub custom_player: uphold_core::models::CustomPlayerStyle,
 }
 
 fn default_true_bool() -> bool {
@@ -135,6 +293,10 @@ fn default_true_bool() -> bool {
 
 fn default_one_f32() -> f32 {
     1.0
+}
+
+fn default_cpu_limit_pct() -> u32 {
+    100
 }
 
 impl CloudSettings {
@@ -175,6 +337,14 @@ impl CloudSettings {
             default_speed: cfg.playback.default_speed,
             confirm_playlist_delete: cfg.general.confirm_playlist_delete,
             resume_on_startup: cfg.general.resume_on_startup,
+            collect_listening_stats: cfg.general.collect_listening_stats,
+            sync_listening_stats: cfg.general.sync_listening_stats,
+            simple_mode: cfg.appearance.simple_mode,
+            ram_limit_mb: cfg.appearance.ram_limit_mb,
+            cpu_limit_pct: cfg.appearance.cpu_limit_pct,
+            lyric_color_mode: cfg.appearance.lyric_color_mode,
+            player_appearance: cfg.appearance.player_appearance,
+            custom_player: cfg.appearance.custom_player.clone(),
         }
     }
 
@@ -184,6 +354,8 @@ impl CloudSettings {
         }
         cfg.general.confirm_playlist_delete = self.confirm_playlist_delete;
         cfg.general.resume_on_startup = self.resume_on_startup;
+        cfg.general.collect_listening_stats = self.collect_listening_stats;
+        cfg.general.sync_listening_stats = self.sync_listening_stats;
         if !self.updated_at.is_empty() {
             cfg.general.settings_updated_at = self.updated_at.clone();
         }
@@ -200,6 +372,12 @@ impl CloudSettings {
         cfg.appearance.visualizer_style = self.visualizer_style.clone();
         cfg.appearance.show_visualizer = self.show_visualizer;
         cfg.appearance.dynamic_accent_glow = self.dynamic_accent_glow;
+        cfg.appearance.simple_mode = self.simple_mode;
+        cfg.appearance.ram_limit_mb = self.ram_limit_mb;
+        cfg.appearance.cpu_limit_pct = self.cpu_limit_pct.clamp(25, 100);
+        cfg.appearance.lyric_color_mode = self.lyric_color_mode;
+        cfg.appearance.player_appearance = self.player_appearance;
+        cfg.appearance.custom_player = self.custom_player.clone();
 
         cfg.playback.default_volume = self.default_volume.clamp(0.0, 1.0);
         cfg.playback.audio_quality = self.audio_quality;
@@ -333,19 +511,90 @@ pub fn sync_user_profile(session: &FirebaseSession, username: &str) -> Result<()
 
 pub fn fetch_user_profile(session: &mut FirebaseSession) -> Result<(), String> {
     let url = doc_base(&session.uid);
-    let resp = http_agent().get(&url)
+    let resp_res = match http_agent().get(&url)
         .set("Authorization", &format!("Bearer {}", session.id_token))
         .call()
-        .map_err(|e| format!("Firestore profile fetch error: {}", e))?;
-    let v: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
-    if let Some(un) = v["fields"]["username"]["stringValue"]
-        .as_str()
-        .or_else(|| v["fields"]["displayName"]["stringValue"].as_str())
     {
-        if !un.is_empty() {
-            session.username = Some(un.to_string());
+        Ok(r) => Ok(r),
+        Err(ureq::Error::Status(401, _)) | Err(ureq::Error::Status(403, _)) => {
+            refresh_session_token(session)?;
+            http_agent().get(&url)
+                .set("Authorization", &format!("Bearer {}", session.id_token))
+                .call()
+        }
+        Err(e) => Err(e),
+    };
+    if let Ok(resp) = resp_res {
+        if let Ok(v) = resp.into_json::<serde_json::Value>() {
+            if let Some(un) = v["fields"]["username"]["stringValue"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    v["fields"]["displayName"]["stringValue"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                })
+            {
+                session.username = Some(un.trim().to_string());
+                return Ok(());
+            }
         }
     }
+
+    let query_url = format!(
+        "https://firestore.googleapis.com/v1/projects/{}/databases/(default)/documents:runQuery",
+        FIREBASE_PROJECT_ID
+    );
+    let q_body = serde_json::json!({
+        "structuredQuery": {
+            "from": [{ "collectionId": "usernames" }],
+            "where": {
+                "fieldFilter": {
+                    "field": { "fieldPath": "uid" },
+                    "op": "EQUAL",
+                    "value": { "stringValue": session.uid }
+                }
+            },
+            "limit": 1
+        }
+    });
+    if let Ok(resp) = http_agent()
+        .post(&query_url)
+        .set("Authorization", &format!("Bearer {}", session.id_token))
+        .send_json(q_body)
+    {
+        if let Ok(arr) = resp.into_json::<Vec<serde_json::Value>>() {
+            for item in arr {
+                if let Some(un) = item["document"]["fields"]["username"]["stringValue"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                {
+                    session.username = Some(un.trim().to_string());
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    let lookup_url = format!(
+        "https://identitytoolkit.googleapis.com/v1/accounts:lookup?key={}",
+        FIREBASE_API_KEY
+    );
+    if let Ok(resp) = http_agent()
+        .post(&lookup_url)
+        .send_json(serde_json::json!({ "idToken": session.id_token }))
+    {
+        if let Ok(v) = resp.into_json::<serde_json::Value>() {
+            if let Some(dn) = v["users"][0]["displayName"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+            {
+                session.username = Some(dn.trim().to_string());
+                return Ok(());
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -360,6 +609,133 @@ pub fn delete_username_claim(session: &FirebaseSession, username: &str) -> Resul
         .call()
         .map(|_| ())
         .map_err(|e| format!("Delete username claim error: {}", e))
+}
+
+pub fn censor_email(email: &str) -> String {
+    let trimmed = email.trim();
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        let ch = trimmed.chars().next().unwrap_or('*');
+        return format!("{}***", ch);
+    };
+    let l_first = local.chars().next().unwrap_or('*');
+    let masked_local = format!("{}***", l_first);
+    if let Some((dom_head, tld)) = domain.rsplit_once('.') {
+        let d_first = dom_head.chars().next().unwrap_or('*');
+        format!("{}@{}***.{}", masked_local, d_first, tld)
+    } else {
+        let d_first = domain.chars().next().unwrap_or('*');
+        format!("{}@{}***", masked_local, d_first)
+    }
+}
+
+pub fn effective_display_name(session: Option<&FirebaseSession>, config_name: &str) -> String {
+    let trimmed_cfg = config_name.trim();
+    if let Some(sess) = session {
+        if let Some(ref un) = sess.username {
+            let u = un.trim();
+            if !u.is_empty() && !u.eq_ignore_ascii_case("Listener") {
+                return u.to_string();
+            }
+        }
+    }
+    if !trimmed_cfg.is_empty() {
+        trimmed_cfg.to_string()
+    } else if let Some(sess) = session {
+        sess.username
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| sess.email.split('@').next())
+            .unwrap_or("Listener")
+            .to_string()
+    } else {
+        "Listener".to_string()
+    }
+}
+
+pub fn update_auth_display_name(session: &FirebaseSession, display_name: &str) -> Result<(), String> {
+    let name = display_name.trim();
+    if name.is_empty() {
+        return Ok(());
+    }
+    let url = format!(
+        "https://identitytoolkit.googleapis.com/v1/accounts:update?key={}",
+        FIREBASE_API_KEY
+    );
+    let _ = http_agent().post(&url).send_json(serde_json::json!({
+        "idToken": session.id_token,
+        "displayName": name,
+        "returnSecureToken": false
+    }));
+    sync_user_profile(session, name)
+}
+
+pub fn display_handle(session: &FirebaseSession, _fallback_user_name: &str) -> String {
+    let raw = session
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| session.email.split('@').next().map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or("user");
+    format!("@{}", raw.trim_start_matches('@'))
+}
+
+pub fn update_password(session: &FirebaseSession, new_password: &str) -> Result<FirebaseSession, String> {
+    if new_password.len() < 6 {
+        return Err("Password must be at least 6 characters.".to_string());
+    }
+    let mut sess = session.clone();
+    let send_once = |token: &str| -> Result<(String, String), (String, bool)> {
+        let url = format!(
+            "https://identitytoolkit.googleapis.com/v1/accounts:update?key={}",
+            FIREBASE_API_KEY
+        );
+        let body = serde_json::json!({
+            "idToken": token,
+            "password": new_password,
+            "returnSecureToken": true
+        });
+        match http_agent().post(&url).send_json(body) {
+            Ok(resp) => {
+                let v: serde_json::Value = resp.into_json().map_err(|e| (e.to_string(), false))?;
+                let id_t = v["idToken"].as_str().unwrap_or(token).to_string();
+                let ref_t = v["refreshToken"].as_str().unwrap_or_default().to_string();
+                Ok((id_t, ref_t))
+            }
+            Err(ureq::Error::Status(_, resp)) => {
+                let v: serde_json::Value = resp.into_json().unwrap_or_default();
+                let msg = v["error"]["message"].as_str().unwrap_or("Password update failed");
+                let expired = msg.contains("INVALID_ID_TOKEN") || msg.contains("TOKEN_EXPIRED");
+                let friendly = if msg.contains("CREDENTIAL_TOO_OLD_LOGIN_AGAIN") {
+                    "For security, please sign out and sign back in before changing your password.".to_string()
+                } else {
+                    msg.replace('_', " ")
+                };
+                Err((friendly, expired))
+            }
+            Err(e) => Err((format!("Network error: {}", e), false)),
+        }
+    };
+
+    match send_once(&sess.id_token) {
+        Ok((id_t, ref_t)) => {
+            sess.id_token = id_t;
+            if !ref_t.is_empty() {
+                sess.refresh_token = ref_t;
+            }
+            Ok(sess)
+        }
+        Err((_, true)) => {
+            refresh_session_token(&mut sess)?;
+            let (id_t, ref_t) = send_once(&sess.id_token).map_err(|(e, _)| e)?;
+            sess.id_token = id_t;
+            if !ref_t.is_empty() {
+                sess.refresh_token = ref_t;
+            }
+            Ok(sess)
+        }
+        Err((e, false)) => Err(e),
+    }
 }
 
 pub fn delete_auth_account(id_token: &str) -> Result<(), String> {
@@ -418,36 +794,60 @@ fn safe_doc_id(id: &str) -> String {
 }
 
 pub fn sync_song(session: &FirebaseSession, track: &Track) -> Result<(), String> {
-    let mut sess = session.clone();
-    if sync_song_once(&sess, track).is_ok() {
-        return Ok(());
-    }
-    let _ = refresh_session_token(&mut sess);
-    sync_song_once(&sess, track)
+    sync_song_with_stats(session, track, true)
 }
 
-fn sync_song_once(session: &FirebaseSession, track: &Track) -> Result<(), String> {
+pub fn sync_song_with_stats(
+    session: &FirebaseSession,
+    track: &Track,
+    include_play_count: bool,
+) -> Result<(), String> {
+    acquire_write_slot(Some(&track.id))?;
+    let mut sess = session.clone();
+    match sync_song_once(&sess, track, include_play_count) {
+        Ok(()) => Ok(()),
+        Err(e) if is_auth_error(&e) => {
+            refresh_session_token(&mut sess)?;
+            sync_song_once(&sess, track, include_play_count)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn sync_song_once(
+    session: &FirebaseSession,
+    track: &Track,
+    include_play_count: bool,
+) -> Result<(), String> {
     let url = format!("{}/songs/{}", doc_base(&session.uid), safe_doc_id(&track.id));
     let now = chrono::Utc::now().to_rfc3339();
-    let rich_body = serde_json::json!({
-        "fields": {
-            "id": { "stringValue": track.id },
-            "title": { "stringValue": track.title },
-            "artist": { "stringValue": track.artist },
-            "album": { "stringValue": track.album.as_deref().unwrap_or("") },
-            "duration": { "doubleValue": track.duration },
-            "liked": { "booleanValue": track.liked },
-            "artworkUrl": { "stringValue": track.artwork_url.as_deref().unwrap_or("") },
-            "streamUrl": { "stringValue": track.stream_url.as_deref().unwrap_or("") },
-            "updatedAt": { "stringValue": now }
-        }
+    let mut fields = serde_json::json!({
+        "id": { "stringValue": track.id },
+        "title": { "stringValue": track.title },
+        "artist": { "stringValue": track.artist },
+        "album": { "stringValue": track.album.as_deref().unwrap_or("") },
+        "duration": { "doubleValue": track.duration },
+        "liked": { "booleanValue": track.liked },
+        "artworkUrl": { "stringValue": track.artwork_url.as_deref().unwrap_or("") },
+        "streamUrl": { "stringValue": track.stream_url.as_deref().unwrap_or("") },
+        "updatedAt": { "stringValue": now }
     });
+    if include_play_count && track.play_count > 0 {
+        if let Some(obj) = fields.as_object_mut() {
+            obj.insert(
+                "playCount".to_string(),
+                serde_json::json!({ "integerValue": track.play_count.to_string() }),
+            );
+        }
+    }
+    let rich_body = serde_json::json!({ "fields": fields });
     match http_agent()
         .patch(&url)
         .set("Authorization", &format!("Bearer {}", session.id_token))
         .send_json(rich_body)
     {
         Ok(_) => return Ok(()),
+        Err(ureq::Error::Status(429, _)) => return Err(note_quota_exceeded()),
         Err(ureq::Error::Status(403, _)) => {}
         Err(e) => return Err(format!("Firestore sync error: {}", e)),
     }
@@ -516,6 +916,11 @@ pub fn fetch_user_songs(session: &FirebaseSession) -> Result<Vec<Track>, String>
                     .or_else(|| f["duration"]["integerValue"].as_str().and_then(|s| s.parse::<f64>().ok()))
                     .unwrap_or(210.0);
                 tr.liked = f["liked"]["booleanValue"].as_bool().unwrap_or(false);
+                tr.play_count = f["playCount"]["integerValue"]
+                    .as_str()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .or_else(|| f["playCount"]["doubleValue"].as_f64().map(|v| v.max(0.0) as u64))
+                    .unwrap_or(0);
                 tr.artwork_url = f["artworkUrl"]["stringValue"]
                     .as_str()
                     .filter(|s| !s.is_empty())
@@ -539,12 +944,16 @@ pub fn fetch_user_songs(session: &FirebaseSession) -> Result<Vec<Track>, String>
 }
 
 pub fn sync_playlist(session: &FirebaseSession, pl: &Playlist, tracks: &[Track]) -> Result<(), String> {
+    acquire_write_slot(None)?;
     let mut sess = session.clone();
-    if sync_playlist_once(&sess, pl, tracks).is_ok() {
-        return Ok(());
+    match sync_playlist_once(&sess, pl, tracks) {
+        Ok(()) => Ok(()),
+        Err(e) if is_auth_error(&e) => {
+            refresh_session_token(&mut sess)?;
+            sync_playlist_once(&sess, pl, tracks)
+        }
+        Err(e) => Err(e),
     }
-    let _ = refresh_session_token(&mut sess);
-    sync_playlist_once(&sess, pl, tracks)
 }
 
 fn sync_playlist_once(session: &FirebaseSession, pl: &Playlist, tracks: &[Track]) -> Result<(), String> {
@@ -587,6 +996,7 @@ fn sync_playlist_once(session: &FirebaseSession, pl: &Playlist, tracks: &[Track]
         .send_json(rich_body)
     {
         Ok(_) => return Ok(()),
+        Err(ureq::Error::Status(429, _)) => return Err(note_quota_exceeded()),
         Err(ureq::Error::Status(403, _)) => {}
         Err(e) => return Err(format!("Firestore playlist sync error: {}", e)),
     }
@@ -633,12 +1043,16 @@ pub fn delete_cloud_playlist(session: &FirebaseSession, playlist_id: &str) -> Re
 }
 
 pub fn sync_user_settings(session: &FirebaseSession, config: &AppConfig) -> Result<(), String> {
+    acquire_write_slot(None)?;
     let mut sess = session.clone();
-    if sync_user_settings_once(&sess, config).is_ok() {
-        return Ok(());
+    match sync_user_settings_once(&sess, config) {
+        Ok(()) => Ok(()),
+        Err(e) if is_auth_error(&e) => {
+            refresh_session_token(&mut sess)?;
+            sync_user_settings_once(&sess, config)
+        }
+        Err(e) => Err(e),
     }
-    let _ = refresh_session_token(&mut sess);
-    sync_user_settings_once(&sess, config)
 }
 
 fn sync_user_settings_once(session: &FirebaseSession, config: &AppConfig) -> Result<(), String> {
@@ -660,6 +1074,7 @@ fn sync_user_settings_once(session: &FirebaseSession, config: &AppConfig) -> Res
         .send_json(primary_body)
     {
         Ok(_) => return Ok(()),
+        Err(ureq::Error::Status(429, _)) => return Err(note_quota_exceeded()),
         Err(ureq::Error::Status(403, _)) => {}
         Err(e) => return Err(format!("Firestore settings sync error: {}", e)),
     }
@@ -744,6 +1159,7 @@ pub fn fetch_user_playlists(session: &FirebaseSession) -> Result<Vec<(Playlist, 
         {
             Ok(r) => r,
             Err(ureq::Error::Status(404, _)) => break,
+            Err(ureq::Error::Status(429, _)) => return Err(note_quota_exceeded()),
             Err(e) => return Err(format!("Firestore fetch error: {}", e)),
         };
         let v: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
@@ -837,13 +1253,15 @@ pub fn fetch_user_playlists(session: &FirebaseSession) -> Result<Vec<(Playlist, 
 }
 
 pub fn fetch_full_cloud_snapshot(session: &FirebaseSession) -> Result<FullCloudSnapshot, String> {
+    acquire_pull_slot()?;
     let mut sess = session.clone();
     let mut playlists = match fetch_user_playlists(&sess) {
         Ok(p) => p,
-        Err(_) => {
+        Err(e) if is_auth_error(&e) => {
             refresh_session_token(&mut sess)?;
             fetch_user_playlists(&sess)?
         }
+        Err(e) => return Err(e),
     };
     let songs = fetch_user_songs(&sess).unwrap_or_default();
     for (_, pl_tracks) in &mut playlists {
@@ -855,6 +1273,7 @@ pub fn fetch_full_cloud_snapshot(session: &FirebaseSession) -> Result<FullCloudS
             }
         }
     }
+    let _ = fetch_user_profile(&mut sess);
     let settings = fetch_user_settings(&sess).ok().flatten();
     Ok(FullCloudSnapshot {
         session: sess,
@@ -877,9 +1296,15 @@ pub fn login_and_sync_all(
             let _ = sync_playlist(sess, lpl, &lpl.tracks);
         }
     }
+    let sync_stats = local_cfg.general.collect_listening_stats && local_cfg.general.sync_listening_stats;
     for lt in local_liked {
-        if !snap.songs.iter().any(|cs| cs.id == lt.id) {
-            let _ = sync_song(sess, lt);
+        let existing = snap.songs.iter().find(|cs| cs.id == lt.id);
+        let should_push = match existing {
+            None => true,
+            Some(cs) => sync_stats && lt.play_count > cs.play_count,
+        };
+        if should_push {
+            let _ = sync_song_with_stats(sess, lt, sync_stats);
         }
     }
     if snap.settings.is_none() {
@@ -940,6 +1365,153 @@ pub fn suggest_songs_ai(seed_tracks: &[Track]) -> Result<Vec<AiSuggestion>, Stri
         }
         Err(e) => Err(format!("Network error: {}", e)),
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListenQueueItem {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    #[serde(default)]
+    pub artwork_url: Option<String>,
+    #[serde(default)]
+    pub duration_sec: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListenRoomState {
+    pub code: String,
+    pub host_name: String,
+    pub host_uid: String,
+    pub track_id: String,
+    pub track_title: String,
+    pub track_artist: String,
+    pub artwork_url: Option<String>,
+    pub duration_sec: f64,
+    pub position_sec: f64,
+    pub is_playing: bool,
+    pub updated_epoch_ms: u64,
+    #[serde(default)]
+    pub queue: Vec<ListenQueueItem>,
+}
+
+pub fn generate_room_code() -> String {
+    const CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x5EED);
+    let mut x = seed ^ 0x9E37_79B9_7F4A_7C15;
+    let mut out = String::with_capacity(6);
+    for _ in 0..6 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        out.push(CHARS[(x as usize) % CHARS.len()] as char);
+    }
+    out
+}
+
+fn listen_room_url(code: &str) -> String {
+    let clean: String = code
+        .trim()
+        .to_ascii_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(12)
+        .collect();
+    format!(
+        "https://firestore.googleapis.com/v1/projects/{}/databases/(default)/documents/listen_rooms/{}",
+        FIREBASE_PROJECT_ID, clean
+    )
+}
+
+pub fn push_listen_room(session: &FirebaseSession, room: &ListenRoomState) -> Result<(), String> {
+    let mut sess = session.clone();
+    match push_listen_room_once(&sess, room) {
+        Ok(()) => Ok(()),
+        Err(e) if is_auth_error(&e) => {
+            refresh_session_token(&mut sess)?;
+            push_listen_room_once(&sess, room)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn push_listen_room_once(session: &FirebaseSession, room: &ListenRoomState) -> Result<(), String> {
+    let url = listen_room_url(&room.code);
+    let body = serde_json::json!({
+        "fields": {
+            "code": { "stringValue": room.code },
+            "hostName": { "stringValue": room.host_name },
+            "hostUid": { "stringValue": room.host_uid },
+            "trackId": { "stringValue": room.track_id },
+            "trackTitle": { "stringValue": room.track_title },
+            "trackArtist": { "stringValue": room.track_artist },
+            "artworkUrl": { "stringValue": room.artwork_url.as_deref().unwrap_or("") },
+            "durationSec": { "doubleValue": room.duration_sec },
+            "positionSec": { "doubleValue": room.position_sec },
+            "isPlaying": { "booleanValue": room.is_playing },
+            "updatedEpochMs": { "integerValue": room.updated_epoch_ms.to_string() }
+        }
+    });
+    http_agent()
+        .patch(&url)
+        .set("Authorization", &format!("Bearer {}", session.id_token))
+        .send_json(body)
+        .map(|_| ())
+        .map_err(|e| format!("Listen Together sync error: {}", e))
+}
+
+pub fn fetch_listen_room(session: &FirebaseSession, code: &str) -> Result<ListenRoomState, String> {
+    let clean: String = code
+        .trim()
+        .to_ascii_uppercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(12)
+        .collect();
+    let url = listen_room_url(&clean);
+    let mut sess = session.clone();
+    let resp = match http_agent()
+        .get(&url)
+        .set("Authorization", &format!("Bearer {}", sess.id_token))
+        .call()
+    {
+        Ok(r) => r,
+        Err(ureq::Error::Status(401, _)) | Err(ureq::Error::Status(403, _)) => {
+            refresh_session_token(&mut sess)?;
+            http_agent()
+                .get(&url)
+                .set("Authorization", &format!("Bearer {}", sess.id_token))
+                .call()
+                .map_err(|e| match e {
+                    ureq::Error::Status(404, _) => format!("Room {} not found or ended.", clean),
+                    other => format!("Could not join room {}: {}", clean, other),
+                })?
+        }
+        Err(ureq::Error::Status(404, _)) => return Err(format!("Room {} not found or ended.", clean)),
+        Err(e) => return Err(format!("Could not join room {}: {}", clean, e)),
+    };
+    let v: serde_json::Value = resp.into_json().map_err(|e| e.to_string())?;
+    let f = &v["fields"];
+    Ok(ListenRoomState {
+        code: f["code"]["stringValue"].as_str().unwrap_or(&clean).to_string(),
+        host_name: f["hostName"]["stringValue"].as_str().unwrap_or("Host").to_string(),
+        host_uid: f["hostUid"]["stringValue"].as_str().unwrap_or_default().to_string(),
+        track_id: f["trackId"]["stringValue"].as_str().unwrap_or_default().to_string(),
+        track_title: f["trackTitle"]["stringValue"].as_str().unwrap_or_default().to_string(),
+        track_artist: f["trackArtist"]["stringValue"].as_str().unwrap_or_default().to_string(),
+        artwork_url: f["artworkUrl"]["stringValue"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
+        duration_sec: f["durationSec"]["doubleValue"].as_f64().unwrap_or(0.0),
+        position_sec: f["positionSec"]["doubleValue"].as_f64().unwrap_or(0.0),
+        is_playing: f["isPlaying"]["booleanValue"].as_bool().unwrap_or(false),
+        updated_epoch_ms: f["updatedEpochMs"]["integerValue"]
+            .as_str()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0),
+        queue: Vec::new(),
+    })
 }
 
 #[cfg(test)]

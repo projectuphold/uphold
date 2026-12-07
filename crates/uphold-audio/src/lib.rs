@@ -4,7 +4,7 @@ pub mod spectrum;
 pub mod symphonia_source;
 
 use chunked::{ChunkedAudioStream, ChunkedDownloadState};
-pub use eq::{EqPreset, EqSource, EqState, EQ_FREQS, EQ_LABELS};
+pub use eq::{AudioEffect, EqPreset, EqSource, EqState, ReverbPreset, EQ_FREQS, EQ_LABELS};
 use log::{info, warn};
 use parking_lot::{Mutex, RwLock};
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
@@ -68,6 +68,42 @@ struct AudioEngineInner {
     current_file_path: Option<PathBuf>,
     pause_on_mute: bool,
     paused_by_mute: bool,
+    gapless_queued: Option<(Track, PathBuf)>,
+    selected_output_device: Option<String>,
+}
+
+fn spawn_output_stream_handle_for_device(device_name: Option<String>) -> Option<OutputStreamHandle> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let res = if let Some(ref want) = device_name {
+            let host = rodio::cpal::default_host();
+            let dev_opt = host.output_devices().ok().and_then(|mut devs| {
+                devs.find(|d| d.name().map(|n| n == *want).unwrap_or(false))
+            });
+            if let Some(dev) = dev_opt {
+                OutputStream::try_from_device(&dev)
+            } else {
+                OutputStream::try_default()
+            }
+        } else {
+            OutputStream::try_default()
+        };
+        match res {
+            Ok((_stream, handle)) => {
+                info!("Initialized audio output device ({:?})", device_name);
+                let _ = tx.send(Some(handle));
+                loop {
+                    std::thread::park();
+                }
+            }
+            Err(e) => {
+                warn!("Failed to initialize audio output device {:?}: {}", device_name, e);
+                let _ = tx.send(None);
+            }
+        }
+    });
+    rx.recv().ok().flatten()
 }
 
 fn spawn_output_stream_handle() -> Option<OutputStreamHandle> {
@@ -121,6 +157,8 @@ impl AudioEngineInner {
             current_file_path: None,
             pause_on_mute: false,
             paused_by_mute: false,
+            gapless_queued: None,
+            selected_output_device: None,
         }
     }
 
@@ -186,8 +224,10 @@ impl AudioEngineInner {
         if let Some(old_dl) = self.active_download.take() {
             old_dl.cancel();
         }
+        self.gapless_queued = None;
         self.current_track = Some(track.clone());
         self.current_file_path = None;
+        self.gapless_queued = None;
         self.position_offset = Duration::ZERO;
         self.playback_start = None;
         self.total_duration = Duration::from_secs_f64(track.duration.max(1.0));
@@ -213,6 +253,7 @@ impl AudioEngineInner {
         if let Some(old_dl) = self.active_download.take() {
             old_dl.cancel();
         }
+        self.gapless_queued = None;
 
         let new_sink = self.create_sink_resilient()?;
         let init_vol = self.effective_initial_volume();
@@ -227,6 +268,7 @@ impl AudioEngineInner {
 
         self.sink = Some(new_sink);
         self.active_download = Some(dl_state);
+        self.gapless_queued = None;
         self.state = PlaybackState::Playing;
         self.position_offset = Duration::ZERO;
         self.playback_start = Some(Instant::now());
@@ -234,6 +276,115 @@ impl AudioEngineInner {
 
         info!("Started real-time chunked audio playback");
         Ok(())
+    }
+
+    pub fn play_chunked_m4a_stream(
+        &mut self,
+        stream: ChunkedAudioStream,
+        dl_state: Arc<ChunkedDownloadState>,
+    ) -> Result<(), String> {
+        let source = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            symphonia_source::SymphoniaSource::open_stream(Box::new(stream), Some("m4a"))
+        }))
+        .map_err(|_| "Symphonia panicked while probing M4A stream".to_string())??;
+
+        if let Some(old_sink) = self.sink.take() {
+            old_sink.stop();
+        }
+        if let Some(old_dl) = self.active_download.take() {
+            old_dl.cancel();
+        }
+
+        let new_sink = self.create_sink_resilient()?;
+        let init_vol = self.effective_initial_volume();
+        new_sink.set_volume(init_vol);
+        new_sink.set_speed(self.speed);
+        new_sink.append(EqSource::new(
+            source,
+            self.eq_state.clone(),
+            self.spectrum_analyzer.clone(),
+        ));
+        new_sink.play();
+
+        self.sink = Some(new_sink);
+        self.active_download = Some(dl_state);
+        self.gapless_queued = None;
+        self.state = PlaybackState::Playing;
+        self.position_offset = Duration::ZERO;
+        self.playback_start = Some(Instant::now());
+        self.sync_media_metadata();
+
+        info!("Started instant progressive M4A audio playback");
+        Ok(())
+    }
+
+    pub fn queue_gapless_file(&mut self, mut track: Track, path: &PathBuf) -> Result<(), String> {
+        if self.gapless_queued.is_some() || self.crossfade_seconds > 0 {
+            return Ok(());
+        }
+        let sink = self
+            .sink
+            .as_ref()
+            .ok_or_else(|| "No active sink for gapless append".to_string())?;
+        if sink.empty() || sink.len() > 1 {
+            return Ok(());
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
+        if matches!(ext.as_deref(), Some("m4a") | Some("mp4")) {
+            let source = symphonia_source::SymphoniaSource::open(path)?;
+            sink.append(EqSource::new(
+                source,
+                self.eq_state.clone(),
+                self.spectrum_analyzer.clone(),
+            ));
+        } else {
+            let file = File::open(path)
+                .map_err(|e| format!("Could not open gapless file {:?}: {}", path, e))?;
+            let reader = BufReader::new(file);
+            let decoder = match ext.as_deref() {
+                Some("mp3") => Decoder::new_mp3(reader),
+                _ => Decoder::new(reader),
+            }
+            .map_err(|e| format!("Could not decode gapless file: {}", e))?;
+            sink.append(EqSource::new(
+                decoder.convert_samples::<f32>(),
+                self.eq_state.clone(),
+                self.spectrum_analyzer.clone(),
+            ));
+        }
+        if track.local_path.is_none() {
+            track.local_path = Some(path.to_string_lossy().to_string());
+        }
+        info!("Gapless queued next track directly on sink: {} - {}", track.artist, track.title);
+        self.gapless_queued = Some((track, path.clone()));
+        Ok(())
+    }
+
+    pub fn is_gapless_queued_for(&self, track_id: &str) -> bool {
+        self.gapless_queued
+            .as_ref()
+            .map(|(t, _)| t.id == track_id)
+            .unwrap_or(false)
+    }
+
+    pub fn current_file_path(&self) -> Option<PathBuf> {
+        if let Some(ref p) = self.current_file_path {
+            if p.exists() {
+                return Some(p.clone());
+            }
+        }
+        if let Some(ref dl) = self.active_download {
+            if dl.final_path.exists() {
+                return Some(dl.final_path.clone());
+            }
+            if dl.part_path.exists() {
+                return Some(dl.part_path.clone());
+            }
+        }
+        None
     }
 
     pub fn buffering_progress(&self) -> Option<(u64, Option<u64>, bool)> {
@@ -264,6 +415,7 @@ impl AudioEngineInner {
 
         self.current_track = Some(track.clone());
         self.current_file_path = None;
+        self.gapless_queued = None;
         self.position_offset = Duration::ZERO;
         self.playback_start = None;
         self.total_duration = Duration::from_secs_f64(track.duration.max(1.0));
@@ -297,6 +449,7 @@ impl AudioEngineInner {
         if let Some(old_dl) = self.active_download.take() {
             old_dl.cancel();
         }
+        self.gapless_queued = None;
 
         let ext = path
             .extension()
@@ -422,6 +575,7 @@ impl AudioEngineInner {
         if let Some(dl) = self.active_download.take() {
             dl.cancel();
         }
+        self.gapless_queued = None;
         self.state = PlaybackState::Stopped;
         self.playback_start = None;
         self.position_offset = Duration::ZERO;
@@ -502,6 +656,14 @@ impl AudioEngineInner {
         }
     }
 
+    pub fn set_replay_gain(&self, enabled: bool) {
+        let mut s = self.eq_state.write();
+        if s.replay_gain != enabled {
+            s.replay_gain = enabled;
+            s.generation = s.generation.wrapping_add(1);
+        }
+    }
+
     fn push_history_bounded(&mut self, track: Track) {
         if self.history.last().map(|t| t.id == track.id).unwrap_or(false) {
             return;
@@ -523,8 +685,7 @@ impl AudioEngineInner {
         }
     }
 
-    fn refill_repeat_pool(&mut self) -> Option<Track> {
-        let last_id = self.current_track.as_ref().map(|t| t.id.clone());
+    fn build_refill_cycle(&self, avoid_first_id: Option<&str>) -> Vec<Track> {
         let mut pool = self.repeat_pool.clone();
         if pool.is_empty() {
             for h in &self.history {
@@ -547,6 +708,40 @@ impl AudioEngineInner {
             }
         }
 
+        if pool.len() <= 1 {
+            return pool;
+        }
+
+        if self.shuffle_mode {
+            shuffle_tracks(&mut pool);
+            if avoid_first_id == Some(pool[0].id.as_str()) {
+                pool.swap(0, 1);
+            }
+        } else if let Some(last_id) = avoid_first_id {
+            if let Some(idx) = pool.iter().position(|t| t.id == last_id) {
+                let rot = (idx + 1) % pool.len();
+                if rot > 0 {
+                    pool.rotate_left(rot);
+                }
+            }
+        }
+        pool
+    }
+
+    fn ensure_forever_queue(&mut self, avoid_first_id: Option<&str>) {
+        if !self.repeat_mode || !self.queue.is_empty() {
+            return;
+        }
+        let cycle = self.build_refill_cycle(avoid_first_id);
+        if cycle.len() > 1 {
+            self.queue = cycle;
+        }
+    }
+
+    fn refill_repeat_pool(&mut self) -> Option<Track> {
+        let last_id = self.current_track.as_ref().map(|t| t.id.clone());
+        let mut pool = self.build_refill_cycle(last_id.as_deref());
+
         if pool.is_empty() {
             return None;
         }
@@ -560,15 +755,11 @@ impl AudioEngineInner {
             self.push_history_bounded(cur);
         }
 
-        if self.shuffle_mode {
-            shuffle_tracks(&mut pool);
-            if pool.len() > 1 && last_id.as_deref() == Some(pool[0].id.as_str()) {
-                pool.swap(0, 1);
-            }
-        }
-
         let next_track = pool.remove(0);
         self.queue = pool;
+        if self.queue.is_empty() {
+            self.ensure_forever_queue(Some(&next_track.id));
+        }
         self.skip_next_history_push = true;
         Some(next_track)
     }
@@ -613,6 +804,27 @@ impl AudioEngineInner {
         self.queue = tracks;
     }
 
+    pub fn set_playlist_queue(&mut self, mut tracks: Vec<Track>) {
+        let mut pool: Vec<Track> = Vec::with_capacity(tracks.len());
+        for t in &tracks {
+            if !pool.iter().any(|p| p.id == t.id) {
+                pool.push(t.clone());
+            }
+        }
+        self.repeat_pool = pool;
+        if self.shuffle_mode {
+            shuffle_tracks(&mut tracks);
+        }
+        self.queue = tracks;
+    }
+
+    pub fn replace_queue_preserving_pool(&mut self, tracks: Vec<Track>) {
+        for t in &tracks {
+            self.register_in_repeat_pool(t);
+        }
+        self.queue = tracks;
+    }
+
     pub fn peek_next(&self) -> Option<Track> {
         self.queue.first().cloned()
     }
@@ -626,7 +838,12 @@ impl AudioEngineInner {
                 }
             }
             self.skip_next_history_push = true;
-            Some(self.queue.remove(0))
+            let next = self.queue.remove(0);
+            self.register_in_repeat_pool(&next);
+            if self.queue.is_empty() {
+                self.ensure_forever_queue(Some(&next.id));
+            }
+            Some(next)
         } else if self.repeat_mode {
             self.refill_repeat_pool()
         } else {
@@ -718,6 +935,30 @@ impl AudioEngineInner {
         }
 
         if self.state == PlaybackState::Playing {
+            if self.gapless_queued.is_some() {
+                let sink_len = self.sink.as_ref().map(|s| s.len()).unwrap_or(0);
+                if sink_len <= 1 {
+                    if let Some((next_track, next_path)) = self.gapless_queued.take() {
+                        if let Some(prev) = self.current_track.take() {
+                            if self.history.last().map(|t| t.id != prev.id).unwrap_or(true) {
+                                self.push_history_bounded(prev);
+                            }
+                        }
+                        if self.queue.first().map(|t| t.id == next_track.id).unwrap_or(false) {
+                            self.queue.remove(0);
+                        }
+                        self.register_in_repeat_pool(&next_track);
+                        self.total_duration = Duration::from_secs_f64(next_track.duration.max(1.0));
+                        self.current_file_path = Some(next_path);
+                        self.current_track = Some(next_track);
+                        self.position_offset = Duration::ZERO;
+                        self.playback_start = Some(Instant::now());
+                        self.sync_media_metadata();
+                        info!("Gapless transition completed seamlessly");
+                    }
+                }
+            }
+
             let pos = self.get_position_seconds();
             let total = self.total_duration.as_secs_f64();
 
@@ -775,12 +1016,13 @@ impl AudioEngineInner {
         let vol_scale = if self.volume <= 0.001 {
             0.0
         } else {
-            0.45 + 0.55 * self.volume
+            0.55 + 0.45 * self.volume
         };
-        let attack = (dt * 24.0).clamp(0.0, 1.0);
-        let release = (dt * 11.0).clamp(0.0, 1.0);
+        let attack = (dt * 30.0).clamp(0.0, 1.0);
+        let release = (dt * 12.0).clamp(0.0, 1.0);
         for (i, band) in self.spectrum_bands.iter_mut().enumerate() {
-            let target = (raw[i] * vol_scale).clamp(0.0, 1.0);
+            let boosted = (raw[i] * 2.35).clamp(0.0, 1.0).powf(0.58);
+            let target = (boosted * vol_scale).clamp(0.0, 1.0);
             let k = if target > *band { attack } else { release };
             *band += (target - *band) * k;
         }
@@ -874,12 +1116,110 @@ impl AudioEngineInner {
         }
     }
 
+    pub fn set_audio_effect(&mut self, effect: AudioEffect) {
+        {
+            let mut s = self.eq_state.write();
+            s.effect = effect;
+            if effect == AudioEffect::Normal {
+                s.preset = EqPreset::Flat;
+                s.bands_db = [0.0; 10];
+                s.enabled = false;
+            } else {
+                s.preset = EqPreset::Custom;
+                s.bands_db = effect.eq_gains();
+                s.enabled = true;
+            }
+            s.generation = s.generation.wrapping_add(1);
+        }
+        self.set_speed(effect.speed());
+    }
+
+    pub fn set_reverb(&self, preset: ReverbPreset, mix: f32) {
+        let mut s = self.eq_state.write();
+        s.reverb_preset = preset;
+        s.reverb_mix = if preset == ReverbPreset::Off {
+            0.0
+        } else {
+            mix.clamp(0.0, 0.85)
+        };
+        s.generation = s.generation.wrapping_add(1);
+    }
+
+    pub fn reverb(&self) -> (ReverbPreset, f32) {
+        let s = self.eq_state.read();
+        (s.reverb_preset, s.reverb_mix)
+    }
+
+    pub fn set_karaoke(&self, enabled: bool) {
+        let mut s = self.eq_state.write();
+        s.karaoke = enabled;
+        s.generation = s.generation.wrapping_add(1);
+    }
+
+    pub fn is_karaoke(&self) -> bool {
+        self.eq_state.read().karaoke
+    }
+
+    pub fn list_output_devices() -> Vec<String> {
+        use rodio::cpal::traits::{DeviceTrait, HostTrait};
+        let host = rodio::cpal::default_host();
+        let Ok(devs) = host.output_devices() else {
+            return Vec::new();
+        };
+        let mut names = Vec::new();
+        for d in devs {
+            if let Ok(name) = d.name() {
+                if !name.trim().is_empty() && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
+    }
+
+    pub fn set_output_device(&mut self, device_name: Option<String>) -> Result<(), String> {
+        let handle = spawn_output_stream_handle_for_device(device_name.clone())
+            .ok_or_else(|| "Could not open selected audio output device".to_string())?;
+        self.stream_handle = Some(handle);
+        self.selected_output_device = device_name;
+        let was_playing = self.state == PlaybackState::Playing;
+        let pos = Duration::from_secs_f64(self.get_position_seconds());
+        if let Some(path) = self.current_file_path.clone() {
+            if path.exists() {
+                let _ = self.play_file_at(&path, pos);
+                if !was_playing {
+                    self.pause();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn play_reverb_test_pulse(&mut self, preset: ReverbPreset, mix: f32) {
+        let mut s = self.eq_state.write();
+        s.reverb_preset = preset;
+        s.reverb_mix = if preset == ReverbPreset::Off { 0.0 } else { mix.clamp(0.0, 0.85) };
+        s.generation = s.generation.wrapping_add(1);
+        drop(s);
+        let Ok(sink) = self.create_sink_resilient() else { return };
+        sink.set_volume((self.volume * 0.65).clamp(0.15, 0.9));
+        let sr = 44100u32;
+        let pulse = ReverbPulseSource::new(sr);
+        sink.append(EqSource::new(pulse, self.eq_state.clone(), self.spectrum_analyzer.clone()));
+        sink.play();
+        sink.detach();
+    }
+
     pub fn is_repeat(&self) -> bool {
         self.repeat_mode
     }
 
     pub fn toggle_repeat(&mut self) {
         self.repeat_mode = !self.repeat_mode;
+        if self.repeat_mode {
+            let cur_id = self.current_track.as_ref().map(|t| t.id.clone());
+            self.ensure_forever_queue(cur_id.as_deref());
+        }
     }
 
     pub fn is_shuffle(&self) -> bool {
@@ -891,6 +1231,58 @@ impl AudioEngineInner {
         if self.shuffle_mode {
             shuffle_tracks(&mut self.queue);
         }
+    }
+}
+
+struct ReverbPulseSource {
+    sample_idx: usize,
+    sample_rate: u32,
+}
+
+impl ReverbPulseSource {
+    fn new(sample_rate: u32) -> Self {
+        Self { sample_idx: 0, sample_rate }
+    }
+}
+
+impl Iterator for ReverbPulseSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let total = (self.sample_rate as usize) * 3;
+        if self.sample_idx >= total {
+            return None;
+        }
+        let ch = self.sample_idx % 2;
+        let frame = self.sample_idx / 2;
+        let t = frame as f32 / self.sample_rate as f32;
+        self.sample_idx += 1;
+        if t < 0.22 {
+            let env = (-t * 22.0).exp() * (1.0 - (-t * 280.0).exp());
+            let f1 = (2.0 * std::f32::consts::PI * 587.33 * t).sin();
+            let f2 = (2.0 * std::f32::consts::PI * 880.0 * t + if ch == 1 { 0.25 } else { 0.0 }).sin();
+            Some((0.55 * f1 + 0.35 * f2) * env * 0.75)
+        } else {
+            Some(0.0)
+        }
+    }
+}
+
+impl rodio::Source for ReverbPulseSource {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> u16 {
+        2
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        Some(Duration::from_millis(1500))
     }
 }
 
@@ -924,6 +1316,26 @@ impl AudioEngine {
         dl_state: Arc<ChunkedDownloadState>,
     ) -> Result<(), String> {
         self.inner.lock().play_chunked_stream(stream, dl_state)
+    }
+
+    pub fn play_chunked_m4a_stream(
+        &self,
+        stream: ChunkedAudioStream,
+        dl_state: Arc<ChunkedDownloadState>,
+    ) -> Result<(), String> {
+        self.inner.lock().play_chunked_m4a_stream(stream, dl_state)
+    }
+
+    pub fn queue_gapless_file(&self, track: Track, path: &PathBuf) -> Result<(), String> {
+        self.inner.lock().queue_gapless_file(track, path)
+    }
+
+    pub fn is_gapless_queued_for(&self, track_id: &str) -> bool {
+        self.inner.lock().is_gapless_queued_for(track_id)
+    }
+
+    pub fn current_file_path(&self) -> Option<PathBuf> {
+        self.inner.lock().current_file_path()
     }
 
     pub fn buffering_progress(&self) -> Option<(u64, Option<u64>, bool)> {
@@ -978,6 +1390,21 @@ impl AudioEngine {
         self.inner.lock().set_mono_audio(mono);
     }
 
+    pub fn set_replay_gain(&self, enabled: bool) {
+        self.inner.lock().set_replay_gain(enabled);
+    }
+
+    pub fn set_repeat(&self, enabled: bool) {
+        self.inner.lock().repeat_mode = enabled;
+    }
+
+    pub fn set_shuffle(&self, enabled: bool) {
+        let mut inner = self.inner.lock();
+        if inner.shuffle_mode != enabled {
+            inner.toggle_shuffle();
+        }
+    }
+
     pub fn queue_track(&self, track: Track) {
         self.inner.lock().queue_track(track);
     }
@@ -996,6 +1423,14 @@ impl AudioEngine {
 
     pub fn set_queue(&self, tracks: Vec<Track>) {
         self.inner.lock().set_queue(tracks);
+    }
+
+    pub fn set_playlist_queue(&self, tracks: Vec<Track>) {
+        self.inner.lock().set_playlist_queue(tracks);
+    }
+
+    pub fn replace_queue_preserving_pool(&self, tracks: Vec<Track>) {
+        self.inner.lock().replace_queue_preserving_pool(tracks);
     }
 
     pub fn peek_next(&self) -> Option<Track> {
@@ -1082,6 +1517,42 @@ impl AudioEngine {
 
     pub fn set_eq_band(&self, band: usize, db: f32) {
         self.inner.lock().set_eq_band(band, db);
+    }
+
+    pub fn set_audio_effect(&self, effect: AudioEffect) {
+        self.inner.lock().set_audio_effect(effect);
+    }
+
+    pub fn set_reverb(&self, preset: ReverbPreset, mix: f32) {
+        self.inner.lock().set_reverb(preset, mix);
+    }
+
+    pub fn reverb(&self) -> (ReverbPreset, f32) {
+        self.inner.lock().reverb()
+    }
+
+    pub fn set_karaoke(&self, enabled: bool) {
+        self.inner.lock().set_karaoke(enabled);
+    }
+
+    pub fn is_karaoke(&self) -> bool {
+        self.inner.lock().is_karaoke()
+    }
+
+    pub fn list_output_devices(&self) -> Vec<String> {
+        AudioEngineInner::list_output_devices()
+    }
+
+    pub fn selected_output_device(&self) -> Option<String> {
+        self.inner.lock().selected_output_device.clone()
+    }
+
+    pub fn set_output_device(&self, device_name: Option<String>) -> Result<(), String> {
+        self.inner.lock().set_output_device(device_name)
+    }
+
+    pub fn play_reverb_test_pulse(&self, preset: ReverbPreset, mix: f32) {
+        self.inner.lock().play_reverb_test_pulse(preset, mix);
     }
 
     pub fn is_repeat(&self) -> bool {
@@ -1181,6 +1652,24 @@ mod repeat_shuffle_tests {
         }
 
         assert_eq!(seq, vec!["a", "b", "c", "a", "b", "c", "a", "b", "c"]);
+    }
+
+    #[test]
+    fn test_forever_queue_never_empties_and_preserves_pool() {
+        let mut inner = AudioEngineInner::new();
+        inner.repeat_mode = true;
+        inner.shuffle_mode = false;
+
+        let tracks: Vec<Track> = ["p1", "p2", "p3"].into_iter().map(make_track).collect();
+        inner.set_playlist_queue(tracks);
+        let first = inner.pop_next().unwrap();
+        inner.prepare_buffering(first);
+        assert!(!inner.queue.is_empty());
+
+        inner.replace_queue_preserving_pool(Vec::new());
+        let next = inner.pop_next().unwrap();
+        assert!(!inner.queue.is_empty(), "forever queue should stay populated after wrap");
+        assert_ne!(next.id, "p1", "should not loop only the single song");
     }
 
     #[test]

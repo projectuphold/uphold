@@ -1,5 +1,5 @@
 {
-  "version": "1.0.5",
+  "version": "1.0.6",
   "download_url": "https://upld.top/downloads",
-  "notes": "Added automatic cloud sync and instant login import for settings, liked songs, and playlists across PC & Android; profanity filter (enabled by default) + optional explicit content filter + new playback settings (mono audio, pause on mute, default playback speed, startup track memory); word-by-word synced lyrics; Android Auto & home-screen lyrics widget support; and fixes for Repeat + Shuffle queue cycling, minimized playback audio recovery, and mobile layouts."
+  "notes": "Introduced UPHOLD Encore (cinematic listening stats, shareable PNG card, redesigned bento Full Summary, artist avatars, and cross-platform Firestore playCount sync); Audio Studio DSP effects (Nightcore, Slowed + Reverb, Phonk, 8D Audio, Sped Up, Bass Boosted) with responsive mobile sheet & animated feedback; Wrong Lyrics picker + sync offset nudges and Wrong Audio source re-picker; Data & Privacy opt-out controls; hold-to-reorder playlists & custom playlist covers; cold-start Android Auto playback; always-on-top mini-player; verified song matching & LRCLIB accuracy fixes; and startup artwork preloading."
 }

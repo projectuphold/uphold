@@ -84,7 +84,9 @@ public class UpholdMediaService extends MediaBrowserService {
     private String currentTitle = "UPHOLD";
     private String currentArtist = "Ready to play";
     private String currentAlbum = "";
+    private String currentPrevLyric = "";
     private String currentLyric = "";
+    private String currentNextLyric = "";
     private String currentCoverPath = "";
     private Bitmap cachedCoverBitmap = null;
     private String cachedCoverKey = "";
@@ -99,6 +101,7 @@ public class UpholdMediaService extends MediaBrowserService {
         } catch (Throwable ignored) {}
     }
 
+    public static native void ensureHeadlessAudio(String dataDir);
     public static native void onMediaAction(int action);
     public static native void onSeekTo(long posMs);
     public static native void onPlayMediaId(String mediaId);
@@ -127,7 +130,7 @@ public class UpholdMediaService extends MediaBrowserService {
     };
 
     public static void updateMetadata(Context ctx, String title, String artist, boolean playing) {
-        updateSnapshot(ctx, title, artist, "", "", "", playing, false, 0L, 0L);
+        updateSnapshot(ctx, title, artist, "", "", "", "", "", playing, false, 0L, 0L);
     }
 
     public static void updateSnapshot(
@@ -142,10 +145,49 @@ public class UpholdMediaService extends MediaBrowserService {
         long posMs,
         long durMs
     ) {
+        updateSnapshot(ctx, title, artist, album, "", activeLyric, "", coverPath, playing, buffering, posMs, durMs);
+    }
+
+    private static Bitmap decodeCoverStatic(String coverPath) {
+        if (coverPath == null || coverPath.isEmpty()) return null;
+        try {
+            File f = new File(coverPath);
+            if (!f.exists() || f.length() <= 256) return null;
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(coverPath, bounds);
+            int sample = 1;
+            int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+            while (maxDim / sample > 384) sample *= 2;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            return BitmapFactory.decodeFile(coverPath, opts);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static void updateSnapshot(
+        Context ctx,
+        String title,
+        String artist,
+        String album,
+        String prevLyric,
+        String activeLyric,
+        String nextLyric,
+        String coverPath,
+        boolean playing,
+        boolean buffering,
+        long posMs,
+        long durMs
+    ) {
         String safeTitle = title != null ? title : "UPHOLD";
         String safeArtist = artist != null ? artist : "";
         String safeAlbum = album != null ? album : "";
+        String safePrevLyric = prevLyric != null ? prevLyric : "";
         String safeLyric = activeLyric != null ? activeLyric : "";
+        String safeNextLyric = nextLyric != null ? nextLyric : "";
         String safeCover = coverPath != null ? coverPath : "";
 
         UpholdMediaService active = instance;
@@ -154,7 +196,9 @@ public class UpholdMediaService extends MediaBrowserService {
                 safeTitle,
                 safeArtist,
                 safeAlbum,
+                safePrevLyric,
                 safeLyric,
+                safeNextLyric,
                 safeCover,
                 playing,
                 buffering,
@@ -165,7 +209,8 @@ public class UpholdMediaService extends MediaBrowserService {
         }
 
         if (ctx != null) {
-            UpholdWidgetProvider.pushUpdate(ctx, safeTitle, safeArtist, safeLyric, playing, null);
+            Bitmap coverBmp = decodeCoverStatic(safeCover);
+            UpholdWidgetProvider.pushUpdate(ctx, safeTitle, safeArtist, safePrevLyric, safeLyric, safeNextLyric, playing, coverBmp);
         }
 
         if ((!playing && !buffering) || ctx == null) {
@@ -176,7 +221,9 @@ public class UpholdMediaService extends MediaBrowserService {
         intent.putExtra("title", safeTitle);
         intent.putExtra("artist", safeArtist);
         intent.putExtra("album", safeAlbum);
+        intent.putExtra("prevLyric", safePrevLyric);
         intent.putExtra("lyric", safeLyric);
+        intent.putExtra("nextLyric", safeNextLyric);
         intent.putExtra("cover", safeCover);
         intent.putExtra("playing", playing);
         intent.putExtra("buffering", buffering);
@@ -235,7 +282,9 @@ public class UpholdMediaService extends MediaBrowserService {
         String title,
         String artist,
         String album,
+        String prevLyric,
         String lyric,
+        String nextLyric,
         String coverPath,
         boolean playing,
         boolean buffering,
@@ -246,7 +295,9 @@ public class UpholdMediaService extends MediaBrowserService {
         currentTitle = title;
         currentArtist = artist;
         currentAlbum = album;
+        currentPrevLyric = prevLyric;
         currentLyric = lyric;
+        currentNextLyric = nextLyric;
         currentCoverPath = coverPath;
         isPlaying = playing;
         isBuffering = buffering;
@@ -398,7 +449,9 @@ public class UpholdMediaService extends MediaBrowserService {
             this,
             currentTitle,
             currentArtist,
+            currentPrevLyric,
             currentLyric,
+            currentNextLyric,
             isPlaying,
             cachedCoverBitmap
         );
@@ -408,6 +461,9 @@ public class UpholdMediaService extends MediaBrowserService {
     public void onCreate() {
         super.onCreate();
         instance = this;
+        try {
+            ensureHeadlessAudio(getFilesDir().getAbsolutePath());
+        } catch (Throwable ignored) {}
         audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -730,12 +786,16 @@ public class UpholdMediaService extends MediaBrowserService {
                     String t = intent.getStringExtra("title");
                     String a = intent.getStringExtra("artist");
                     String alb = intent.getStringExtra("album");
+                    String plyr = intent.getStringExtra("prevLyric");
                     String lyr = intent.getStringExtra("lyric");
+                    String nlyr = intent.getStringExtra("nextLyric");
                     String cov = intent.getStringExtra("cover");
                     if (t != null) currentTitle = t;
                     if (a != null) currentArtist = a;
                     if (alb != null) currentAlbum = alb;
+                    if (plyr != null) currentPrevLyric = plyr;
                     if (lyr != null) currentLyric = lyr;
+                    if (nlyr != null) currentNextLyric = nlyr;
                     if (cov != null) currentCoverPath = cov;
                     isPlaying = intent.getBooleanExtra("playing", isPlaying);
                     isBuffering = intent.getBooleanExtra("buffering", isBuffering);

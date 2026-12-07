@@ -24,9 +24,7 @@ pub(crate) fn icon_at(ui: &Ui, center: Pos2, size: f32, icon: Icon, color: Color
 }
 
 fn clipped_text(ui: &Ui, pos: Pos2, max_w: f32, text: &str, font: FontId, color: Color32) {
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
-    let clip = Rect::from_min_size(pos2(pos.x, pos.y - 2.0), vec2(max_w, galley.size().y + 4.0));
-    ui.painter().with_clip_rect(clip).galley(pos, galley, color);
+    widgets::marquee_text(ui, pos, max_w, text, font, color);
 }
 
 pub fn render_player_bar(
@@ -56,13 +54,13 @@ pub fn render_player_bar(
         painter.rect_filled(bar, 0.0, palette.player_bg);
     }
     if let Some(ref track) = status.current_track {
-        if !palette.is_apple {
+        if !palette.is_apple && !palette.is_liquid {
             let glow = covers.color_for_track(track);
             widgets::radial_glow(
                 &painter.with_clip_rect(bar),
                 pos2(bar.min.x + 110.0, cy),
                 340.0,
-                widgets::with_alpha(glow, if palette.is_liquid { 30 } else { 22 }),
+                widgets::with_alpha(glow, 22),
             );
         }
     }
@@ -141,15 +139,41 @@ pub fn render_player_bar(
         }
     }
 
-    let center_w = (bar.width() - side_w * 2.0 - 28.0).clamp(210.0, 620.0);
-    let cx = bar.center().x;
+    let is_compact_bar = bar.width() < 900.0;
+    let show_vol_slider = bar.width() >= 720.0;
+    let icon_step = if is_compact_bar { 28.0 } else { 34.0 };
+    let vol_w = if !show_vol_slider {
+        0.0
+    } else if is_compact_bar {
+        56.0
+    } else {
+        88.0
+    };
+    let right_margin = if palette.is_liquid { 34.0 } else { 24.0 };
+    let right_cluster_w = right_margin
+        + if !is_compact_bar { icon_step * 2.0 } else { 0.0 }
+        + 22.0
+        + vol_w
+        + if show_vol_slider { 20.0 } else { 8.0 }
+        + icon_step * 4.0;
+    let left_edge_limit = bar.min.x + side_w + 6.0;
+    let right_edge_limit = (bar.max.x - right_cluster_w - 18.0).max(left_edge_limit + 160.0);
+    let mid_avail = (right_edge_limit - left_edge_limit).max(160.0);
+    let transport_half_w = if mid_avail < 236.0 { 88.0 } else { 108.0 };
+    let inner_step = if mid_avail < 236.0 { 40.0 } else { 48.0 };
+    let outer_step = if mid_avail < 236.0 { 74.0 } else { 92.0 };
+    let cx = bar
+        .center()
+        .x
+        .clamp(left_edge_limit + transport_half_w, right_edge_limit - transport_half_w);
+    let center_w = mid_avail.clamp(160.0, 620.0);
     let controls_y = cy - 12.0;
 
-    let shuf_c = pos2(cx - 92.0, controls_y);
-    let prev_c = pos2(cx - 48.0, controls_y);
+    let shuf_c = pos2(cx - outer_step, controls_y);
+    let prev_c = pos2(cx - inner_step, controls_y);
     let play_c = pos2(cx, controls_y);
-    let next_c = pos2(cx + 48.0, controls_y);
-    let rep_c = pos2(cx + 92.0, controls_y);
+    let next_c = pos2(cx + inner_step, controls_y);
+    let rep_c = pos2(cx + outer_step, controls_y);
 
     let shuf_resp = ui.interact(Rect::from_center_size(shuf_c, vec2(32.0, 32.0)), ui.id().with("pb_shuffle"), Sense::click());
     let prev_resp = ui.interact(Rect::from_center_size(prev_c, vec2(34.0, 34.0)), ui.id().with("pb_prev"), Sense::click());
@@ -187,9 +211,7 @@ pub fn render_player_bar(
     let shuffle_col = if shuf_on { palette.accent } else { palette.text_secondary };
     let shuf_hov = ui.ctx().animate_bool_with_time(shuf_resp.id.with("hov"), shuf_resp.hovered(), 0.14);
     let shuf_s = 1.0 + 0.08 * shuf_hov - 0.12 * shuf_sq.max(0.0);
-    if shuf_on {
-        painter.circle_filled(shuf_c, 15.0 * shuf_s, widgets::with_alpha(palette.accent, 30));
-    } else if !palette.is_liquid && shuf_hov > 0.01 {
+    if !palette.is_liquid && shuf_hov > 0.01 {
         painter.circle_filled(shuf_c, 16.0 * shuf_s, Color32::from_white_alpha((16.0 * shuf_hov) as u8));
     }
     widgets::click_ripple(ui, shuf_resp.id, shuf_c, 14.0, palette.accent, shuf_resp.clicked());
@@ -245,9 +267,7 @@ pub fn render_player_bar(
     let rep_col = if rep_on { palette.accent } else { palette.text_secondary };
     let rep_hov = ui.ctx().animate_bool_with_time(rep_resp.id.with("hov"), rep_resp.hovered(), 0.14);
     let rep_s = 1.0 + 0.08 * rep_hov - 0.12 * rep_sq.max(0.0);
-    if rep_on {
-        painter.circle_filled(rep_c, 15.0 * rep_s, widgets::with_alpha(palette.accent, 30));
-    } else if !palette.is_liquid && rep_hov > 0.01 {
+    if !palette.is_liquid && rep_hov > 0.01 {
         painter.circle_filled(rep_c, 16.0 * rep_s, Color32::from_white_alpha((16.0 * rep_hov) as u8));
     }
     widgets::click_ripple(ui, rep_resp.id, rep_c, 14.0, palette.accent, rep_resp.clicked());
@@ -262,10 +282,10 @@ pub fn render_player_bar(
 
     let dur = status.duration_sec.max(1.0);
     let pos = status.position_sec.clamp(0.0, dur);
-    let seek_y = cy + 22.0;
+    let seek_y = cy + 23.0;
     let time_w = 44.0;
     let seek_w = (center_w - time_w * 2.0 - 16.0).max(80.0);
-    let seek_rect = Rect::from_center_size(pos2(cx, seek_y), vec2(seek_w, 16.0));
+    let seek_rect = Rect::from_center_size(pos2(cx, seek_y), vec2(seek_w, 28.0));
     painter.text(pos2(seek_rect.min.x - 10.0, seek_y), Align2::RIGHT_CENTER, format_time(pos), FontId::proportional(11.5), palette.text_dim);
     let right_label = if *show_remaining_time {
         format!("-{}", format_time((dur - pos).max(0.0)))
@@ -293,17 +313,17 @@ pub fn render_player_bar(
         audio.seek(f as f64 * dur);
     }
 
-    let is_compact_bar = bar.width() < 900.0;
-    let mut x = bar.max.x - 24.0;
-    if icon_at(ui, pos2(x, cy), 32.0, Icon::Fullscreen, palette.text_secondary, palette.text_primary, "pb_fs").on_hover_text("Full screen").clicked() {
+    let right_btn_sz = if palette.is_liquid { 28.0 } else { 32.0 };
+    let mut x = bar.max.x - right_margin;
+    if icon_at(ui, pos2(x, cy), right_btn_sz, Icon::Fullscreen, palette.text_secondary, palette.text_primary, "pb_fs").on_hover_text("Full screen").clicked() {
         *fullscreen_open = true;
     }
     if !is_compact_bar {
-        x -= 34.0;
+        x -= icon_step;
         if icon_at(ui, pos2(x, cy), 32.0, Icon::Monitor, palette.text_secondary, palette.text_primary, "pb_mon").on_hover_text("Move to next monitor (Ctrl+M)").clicked() {
             *on_swap_monitor = true;
         }
-        x -= 34.0;
+        x -= icon_step;
         if *mini_player_open {
             painter.circle_filled(pos2(x, cy), 15.0, widgets::with_alpha(palette.accent, 34));
         }
@@ -311,21 +331,35 @@ pub fn render_player_bar(
             *mini_player_open = !*mini_player_open;
         }
     }
-    x -= 22.0;
-    let vol_w = if is_compact_bar { 64.0 } else { 88.0 };
-    let vol_rect = Rect::from_min_max(pos2(x - vol_w, cy - 8.0), pos2(x, cy + 8.0));
-    let mut vol_ui = ui.new_child(egui::UiBuilder::new().max_rect(vol_rect));
-    let vol = if status.is_muted { 0.0 } else { status.volume };
-    let vol_col = if status.is_muted || status.volume <= 0.01 { palette.text_dim } else { palette.accent };
-    if let Some(v) = widgets::seek_bar(&mut vol_ui, vol_w, vol, vol_col, Color32::from_white_alpha(28)) {
-        audio.set_volume(v);
+    if show_vol_slider {
+        x -= 22.0;
+        let vol_rect = Rect::from_min_max(pos2(x - vol_w, cy - 8.0), pos2(x, cy + 8.0));
+        let mut vol_ui = ui.new_child(egui::UiBuilder::new().max_rect(vol_rect));
+        let vol = if status.is_muted { 0.0 } else { status.volume };
+        let vol_col = if status.is_muted || status.volume <= 0.01 { palette.text_dim } else { palette.accent };
+        if let Some(v) = widgets::seek_bar(&mut vol_ui, vol_w, vol, vol_col, Color32::from_white_alpha(28)) {
+            audio.set_volume(v);
+        }
+        x -= vol_w + 20.0;
+    } else {
+        x -= icon_step;
     }
-    x -= vol_w + 20.0;
     let vol_icon = if status.is_muted || status.volume <= 0.01 { Icon::Mute } else { Icon::Volume };
     if icon_at(ui, pos2(x, cy), 32.0, vol_icon, palette.text_secondary, palette.text_primary, "pb_mute").on_hover_text("Mute").clicked() {
         audio.toggle_mute();
     }
-    x -= 36.0;
+    x -= icon_step;
+    let custom_out = audio.selected_output_device().is_some();
+    if custom_out {
+        painter.circle_filled(pos2(x, cy), 14.0, widgets::with_alpha(palette.accent, 34));
+    }
+    if icon_at(ui, pos2(x, cy), 30.0, Icon::Disc, if custom_out { palette.accent } else { palette.text_secondary }, palette.accent, "pb_spk")
+        .on_hover_text(crate::i18n::t("Audio Output & Speakers"))
+        .clicked()
+    {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("uphold_req_open_cast"), true));
+    }
+    x -= icon_step;
     if *lyrics_drawer_open {
         painter.circle_filled(pos2(x, cy), 15.0, widgets::with_alpha(palette.accent, 34));
     }
@@ -333,7 +367,7 @@ pub fn render_player_bar(
     if icon_at(ui, pos2(x, cy), 30.0, Icon::Lyrics, lyr_col, palette.text_primary, "pb_lyrics").on_hover_text("Lyrics").clicked() {
         *lyrics_drawer_open = !*lyrics_drawer_open;
     }
-    x -= 34.0;
+    x -= icon_step;
     if *queue_drawer_open {
         painter.circle_filled(pos2(x, cy), 15.0, widgets::with_alpha(palette.accent, 34));
     }
@@ -341,7 +375,7 @@ pub fn render_player_bar(
     if icon_at(ui, pos2(x, cy), 30.0, Icon::Queue, q_col, palette.text_primary, "pb_queue").on_hover_text("Up Next Queue").clicked() {
         *queue_drawer_open = !*queue_drawer_open;
     }
-    x -= 34.0;
+    x -= icon_step;
     let eq_active = *audio_fx_open || audio.eq_snapshot().enabled || (audio.speed() - 1.0).abs() > 0.01 || sleep_timer_active;
     if eq_active {
         painter.circle_filled(pos2(x, cy), 15.0, widgets::with_alpha(palette.accent, 34));
@@ -577,6 +611,14 @@ pub fn render_apple_top_player_bar(
             .on_hover_text("Mute").clicked()
         {
             audio.toggle_mute();
+        }
+        x -= 28.0;
+        let custom_out = audio.selected_output_device().is_some();
+        if icon_at(ui, pos2(x, cy), 28.0, Icon::Disc, if custom_out { palette.accent } else { palette.text_secondary }, palette.accent, "ap_spk")
+            .on_hover_text(crate::i18n::t("Audio Output & Speakers"))
+            .clicked()
+        {
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("uphold_req_open_cast"), true));
         }
     }
 }

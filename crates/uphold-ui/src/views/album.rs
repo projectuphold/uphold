@@ -34,7 +34,7 @@ pub fn render_album_view(
             ui.add_space(pad);
             let back_resp = ui.add(
                 egui::Button::new(
-                    egui::RichText::new("← Back")
+                    egui::RichText::new(crate::i18n::t("← Back"))
                         .size(13.0)
                         .family(widgets::semibold())
                         .color(palette.text_secondary),
@@ -114,7 +114,7 @@ pub fn render_album_view(
                     ui.horizontal(|ui| {
                         let play_btn = ui.add(
                             egui::Button::new(
-                                egui::RichText::new("▶  Play All")
+                                egui::RichText::new(crate::i18n::t("▶  Play All"))
                                     .size(13.0)
                                     .family(widgets::semibold())
                                     .color(Color32::WHITE),
@@ -130,7 +130,7 @@ pub fn render_album_view(
                         ui.add_space(8.0);
                         let shuf_btn = ui.add(
                             egui::Button::new(
-                                egui::RichText::new("Shuffle")
+                                egui::RichText::new(crate::i18n::t("Shuffle"))
                                     .size(13.0)
                                     .family(widgets::semibold())
                                     .color(palette.text_primary),
@@ -171,7 +171,13 @@ pub fn render_album_view(
         for (idx, track) in album.tracks.iter().enumerate() {
             ui.horizontal(|ui| {
                 ui.add_space(pad);
-                let row_h = if compact { 58.0 } else { 52.0 };
+                let row_h = if compact {
+                    if widgets::is_compact_mode() { 48.0 } else { 58.0 }
+                } else if widgets::is_compact_mode() {
+                    44.0
+                } else {
+                    52.0
+                };
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, row_h), Sense::click());
                 let is_cur = currently_playing_id == Some(track.id.as_str());
                 let hovered = resp.hovered();

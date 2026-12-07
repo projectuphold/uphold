@@ -6,6 +6,24 @@ use crate::widgets::{self, Icon};
 
 const PAD: f32 = 40.0;
 
+pub fn format_monthly_listeners(n: u64) -> String {
+    let val = if n >= 1_000_000_000 {
+        format!("{:.1}B", n as f64 / 1_000_000_000.0)
+    } else if n >= 1_000_000 {
+        let m = n as f64 / 1_000_000.0;
+        if m >= 100.0 {
+            format!("{:.0}M", m)
+        } else {
+            format!("{:.1}M", m)
+        }
+    } else if n >= 1_000 {
+        format!("{:.1}K", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    };
+    format!("{} {}", val, crate::i18n::t("monthly listeners"))
+}
+
 pub fn collect_library_artists(tracks: &[Track], recent: &[Track], search_artists: &[Artist]) -> Vec<Artist> {
     let mut map: std::collections::BTreeMap<String, Artist> = std::collections::BTreeMap::new();
     for t in tracks.iter().chain(recent.iter()) {
@@ -22,6 +40,7 @@ pub fn collect_library_artists(tracks: &[Track], recent: &[Track], search_artist
             top_tracks: Vec::new(),
             albums: Vec::new(),
             is_followed: false,
+            monthly_listeners: None,
         });
         if !entry.top_tracks.iter().any(|x| x.id == t.id) {
             entry.top_tracks.push(t.clone());
@@ -243,15 +262,21 @@ pub fn render_artist_detail_view(
                 let max_w = (rect.max.x - tx - 14.0).max(80.0);
                 painter.text(pos2(tx, rect.min.y + 28.0), Align2::LEFT_CENTER, "ARTIST", FontId::new(10.5, widgets::semibold()), palette.accent);
                 widgets::text_fit(painter, pos2(tx, rect.min.y + 44.0), max_w, &artist.name, FontId::new(22.0, widgets::bold()), palette.text_primary);
-                let bio = artist.bio.as_deref().unwrap_or("Artist Profile");
-                widgets::text_fit(painter, pos2(tx, rect.min.y + 74.0), max_w, bio, FontId::proportional(12.0), palette.text_secondary);
+                let listeners_str = artist.monthly_listeners.map(format_monthly_listeners);
+                let bio = match (&listeners_str, &artist.bio) {
+                    (Some(ml), Some(b)) => format!("{}  •  {}", ml, b),
+                    (Some(ml), None) => ml.clone(),
+                    (None, Some(b)) => b.clone(),
+                    (None, None) => crate::i18n::t("Artists").to_string(),
+                };
+                widgets::text_fit(painter, pos2(tx, rect.min.y + 74.0), max_w, &bio, FontId::proportional(12.0), palette.text_secondary);
 
                 let btn_y = rect.max.y - 50.0;
                 let play_rect = Rect::from_min_size(pos2(rect.min.x + 16.0, btn_y), vec2(118.0, 34.0));
                 let play = ui.interact(play_rect, ui.id().with("artist_hero_play"), Sense::click());
                 painter.rect_filled(play_rect, 17.0, if play.hovered() { widgets::mix(palette.accent, Color32::WHITE, 0.12) } else { palette.accent });
                 widgets::paint_icon(painter, Rect::from_center_size(pos2(play_rect.min.x + 22.0, play_rect.center().y), vec2(11.0, 11.0)), Icon::Play, Color32::WHITE);
-                painter.text(pos2(play_rect.min.x + 36.0, play_rect.center().y), Align2::LEFT_CENTER, "Play All", FontId::new(12.5, widgets::semibold()), Color32::WHITE);
+                painter.text(pos2(play_rect.min.x + 36.0, play_rect.center().y), Align2::LEFT_CENTER, crate::i18n::t("Play All"), FontId::new(12.5, widgets::semibold()), Color32::WHITE);
                 if play.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !artist.top_tracks.is_empty() {
                     *on_play_all = Some(artist.top_tracks.clone());
                 }
@@ -261,7 +286,7 @@ pub fn render_artist_detail_view(
                 painter.rect_filled(shuf_rect, 17.0, if shuf.hovered() { palette.bg_hover } else { Color32::from_white_alpha(14) });
                 painter.rect_stroke(shuf_rect, 17.0, Stroke::new(1.0_f32, palette.border_light));
                 widgets::paint_icon(painter, Rect::from_center_size(pos2(shuf_rect.min.x + 22.0, shuf_rect.center().y), vec2(12.0, 12.0)), Icon::Shuffle, palette.text_primary);
-                painter.text(pos2(shuf_rect.min.x + 36.0, shuf_rect.center().y), Align2::LEFT_CENTER, "Shuffle", FontId::new(12.5, widgets::semibold()), palette.text_primary);
+                painter.text(pos2(shuf_rect.min.x + 36.0, shuf_rect.center().y), Align2::LEFT_CENTER, crate::i18n::t("Shuffle"), FontId::new(12.5, widgets::semibold()), palette.text_primary);
                 if shuf.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !artist.top_tracks.is_empty() {
                     *on_shuffle_all = Some(artist.top_tracks.clone());
                 }
@@ -275,15 +300,21 @@ pub fn render_artist_detail_view(
                 let max_w = (rect.max.x - tx - 24.0).max(120.0);
                 painter.text(pos2(tx, rect.min.y + 34.0), Align2::LEFT_CENTER, "VERIFIED ARTIST", FontId::new(11.0, widgets::semibold()), palette.accent);
                 widgets::text_fit(painter, pos2(tx, rect.min.y + 52.0), max_w, &artist.name, FontId::new(30.0, widgets::bold()), palette.text_primary);
-                let bio = artist.bio.as_deref().unwrap_or("Artist Profile • Lossless Studio Audio");
-                widgets::text_fit(painter, pos2(tx, rect.min.y + 92.0), max_w, bio, FontId::proportional(13.5), palette.text_secondary);
+                let listeners_str = artist.monthly_listeners.map(format_monthly_listeners);
+                let bio = match (&listeners_str, &artist.bio) {
+                    (Some(ml), Some(b)) => format!("{}  •  {}", ml, b),
+                    (Some(ml), None) => ml.clone(),
+                    (None, Some(b)) => b.clone(),
+                    (None, None) => crate::i18n::t("Artists").to_string(),
+                };
+                widgets::text_fit(painter, pos2(tx, rect.min.y + 92.0), max_w, &bio, FontId::proportional(13.5), palette.text_secondary);
 
                 let btn_y = rect.max.y - 54.0;
                 let play_rect = Rect::from_min_size(pos2(tx, btn_y), vec2(126.0, 36.0));
                 let play = ui.interact(play_rect, ui.id().with("artist_hero_play"), Sense::click());
                 painter.rect_filled(play_rect, 18.0, if play.hovered() { widgets::mix(palette.accent, Color32::WHITE, 0.12) } else { palette.accent });
                 widgets::paint_icon(painter, Rect::from_center_size(pos2(play_rect.min.x + 24.0, play_rect.center().y), vec2(12.0, 12.0)), Icon::Play, Color32::WHITE);
-                painter.text(pos2(play_rect.min.x + 40.0, play_rect.center().y), Align2::LEFT_CENTER, "Play All", FontId::new(13.0, widgets::semibold()), Color32::WHITE);
+                painter.text(pos2(play_rect.min.x + 40.0, play_rect.center().y), Align2::LEFT_CENTER, crate::i18n::t("Play All"), FontId::new(13.0, widgets::semibold()), Color32::WHITE);
                 if play.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !artist.top_tracks.is_empty() {
                     *on_play_all = Some(artist.top_tracks.clone());
                 }

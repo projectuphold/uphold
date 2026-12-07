@@ -142,6 +142,16 @@ impl Seek for ChunkedAudioStream {
     }
 }
 
+impl symphonia::core::io::MediaSource for ChunkedAudioStream {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        *self.state.total_size.lock()
+    }
+}
+
 fn parse_total_from_headers(resp: &ureq::Response) -> Option<u64> {
     if let Some(cr) = resp.header("Content-Range") {
         if let Some((_, total_str)) = cr.split_once('/') {
@@ -160,6 +170,15 @@ fn parse_total_from_headers(resp: &ureq::Response) -> Option<u64> {
 
 pub fn start_chunked_download(
     url: String,
+    part_path: PathBuf,
+    final_path: PathBuf,
+) -> Result<(Arc<ChunkedDownloadState>, ChunkedAudioStream), String> {
+    start_chunked_download_with_ua(url, "Mozilla/5.0".to_string(), part_path, final_path)
+}
+
+pub fn start_chunked_download_with_ua(
+    url: String,
+    user_agent: String,
     part_path: PathBuf,
     final_path: PathBuf,
 ) -> Result<(Arc<ChunkedDownloadState>, ChunkedAudioStream), String> {
@@ -182,7 +201,7 @@ pub fn start_chunked_download(
     let first_end = CHUNK_SIZE - 1;
     let resp = agent
         .get(&url)
-        .set("User-Agent", "Mozilla/5.0")
+        .set("User-Agent", &user_agent)
         .set("Range", &format!("bytes=0-{}", first_end))
         .call()
         .map_err(|e| format!("Initial chunk HTTP error: {}", e))?;
@@ -307,7 +326,7 @@ pub fn start_chunked_download(
 
             let chunk_res = agent
                 .get(&url)
-                .set("User-Agent", "Mozilla/5.0")
+                .set("User-Agent", &user_agent)
                 .set("Range", &range_hdr)
                 .call();
 
@@ -470,22 +489,40 @@ pub fn start_ytdlp_chunked_stream(
             (None, Box::new(ytdlp_stdout))
         };
 
-    // wait for first 48kb chunk before playing
-    let mut initial_buf = Vec::with_capacity(64 * 1024);
-    let mut tmp = [0u8; 16 * 1024];
-    while initial_buf.len() < 48 * 1024 {
-        match audio_reader.read(&mut tmp) {
-            Ok(0) => break,
-            Ok(n) => initial_buf.extend_from_slice(&tmp[..n]),
-            Err(e) => {
-                if let Some(ref mut ff) = ffmpeg_child {
-                    let _ = ff.kill();
+    let (init_tx, init_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut initial_buf = Vec::with_capacity(64 * 1024);
+        let mut tmp = [0u8; 16 * 1024];
+        while initial_buf.len() < 48 * 1024 {
+            match audio_reader.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => initial_buf.extend_from_slice(&tmp[..n]),
+                Err(e) => {
+                    let _ = init_tx.send(Err(format!("Failed reading initial audio chunk: {}", e)));
+                    return;
                 }
-                let _ = ytdlp_child.kill();
-                return Err(format!("Failed reading initial audio chunk: {}", e));
             }
         }
-    }
+        let _ = init_tx.send(Ok((audio_reader, initial_buf)));
+    });
+
+    let (mut audio_reader, initial_buf) = match init_rx.recv_timeout(Duration::from_secs(15)) {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(e)) => {
+            if let Some(ref mut ff) = ffmpeg_child {
+                let _ = ff.kill();
+            }
+            let _ = ytdlp_child.kill();
+            return Err(e);
+        }
+        Err(_) => {
+            if let Some(ref mut ff) = ffmpeg_child {
+                let _ = ff.kill();
+            }
+            let _ = ytdlp_child.kill();
+            return Err("Timed out waiting for initial audio chunk".to_string());
+        }
+    };
 
     if initial_buf.is_empty() {
         if let Some(ref mut ff) = ffmpeg_child {

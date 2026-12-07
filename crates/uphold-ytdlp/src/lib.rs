@@ -9,6 +9,7 @@ use uphold_core::models::{Album, Artist, AudioQuality, Track};
 use std::os::windows::process::CommandExt;
 
 fn hidden_command(program: &str) -> Command {
+    #[allow(unused_mut)]
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
@@ -78,7 +79,7 @@ pub fn ensure_runtime_tools(bin_dir: &Path) {
         let agent = ureq::AgentBuilder::new()
             .timeout(std::time::Duration::from_secs(90))
             .build();
-        if let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.5").call() {
+        if let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.6").call() {
             let mut buf = Vec::new();
             if resp.into_reader().read_to_end(&mut buf).is_ok() && !buf.is_empty() {
                 let tmp = bin_dir.join(format!("{}.part", ytdlp_name));
@@ -119,7 +120,7 @@ pub fn ensure_runtime_tools(bin_dir: &Path) {
                 .build();
             if let Ok(resp) = agent
                 .get("https://github.com/quickjs-ng/quickjs/releases/latest/download/qjs-linux-x86_64")
-                .set("User-Agent", "UPHOLD/1.0.5")
+                .set("User-Agent", "UPHOLD/1.0.6")
                 .call()
             {
                 let mut buf = Vec::new();
@@ -187,20 +188,170 @@ fn clean_search_artist(artist: &str) -> String {
     clean_search_title(first)
 }
 
+fn split_artist_aliases(artist: &str) -> Vec<String> {
+    let normalized = artist
+        .to_lowercase()
+        .replace(" feat. ", ",")
+        .replace(" ft. ", ",")
+        .replace(" featuring ", ",")
+        .replace(" & ", ",")
+        .replace(" x ", ",")
+        .replace(';', ",")
+        .replace('/', ",");
+    normalized
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| clean_search_title(s))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+#[derive(Debug, Clone)]
+pub struct AudioSourceCandidate {
+    pub video_id: String,
+    pub title: String,
+    pub channel: String,
+    pub duration_sec: u32,
+    pub score: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MusicVideoInfo {
+    pub video_id: String,
+    pub title: String,
+    pub watch_url: String,
+    pub stream_url: Option<String>,
+    pub thumbnail_url: String,
+    #[serde(default)]
+    pub is_snippet: bool,
+    #[serde(default)]
+    pub start_sec: f32,
+}
+
+pub fn search_audio_source_candidates(
+    title: &str,
+    artist: &str,
+    expected_dur_sec: u32,
+) -> Vec<AudioSourceCandidate> {
+    let clean_title = clean_search_title(title);
+    let aliases = split_artist_aliases(artist);
+    let primary_artist = aliases.first().map(String::as_str).unwrap_or(artist);
+    let query = format!("{} {}", primary_artist, clean_title).trim().to_string();
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(4))
+        .timeout_read(std::time::Duration::from_secs(6))
+        .build();
+
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+
+    let ytm_body = serde_json::json!({
+        "query": query,
+        "params": "EgWKAQIIAWoMEAMQBBAJEAoQBRAV",
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20250303.01.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        }
+    });
+    if let Ok(resp) = agent
+        .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .set("Content-Type", "application/json")
+        .set("User-Agent", "Mozilla/5.0")
+        .set("Origin", "https://music.youtube.com")
+        .set("Referer", "https://music.youtube.com/")
+        .send_json(ytm_body)
+    {
+        if let Ok(json) = resp.into_json::<serde_json::Value>() {
+            let mut cands = Vec::new();
+            collect_search_candidates(&json, &mut cands);
+            for c in cands {
+                if seen.insert(c.video_id.clone()) {
+                    let sc = score_track_candidate(&c, &clean_title, artist, expected_dur_sec);
+                    out.push(AudioSourceCandidate {
+                        video_id: c.video_id,
+                        title: c.title,
+                        channel: c.subtitle,
+                        duration_sec: c.duration_sec,
+                        score: sc,
+                    });
+                }
+            }
+        }
+    }
+
+    let yt_body = serde_json::json!({
+        "query": format!("{} official audio", query),
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20250301.00.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        }
+    });
+    if let Ok(resp) = agent
+        .post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .set("Content-Type", "application/json")
+        .set("User-Agent", "Mozilla/5.0")
+        .send_json(yt_body)
+    {
+        if let Ok(json) = resp.into_json::<serde_json::Value>() {
+            let mut cands = Vec::new();
+            collect_search_candidates(&json, &mut cands);
+            for c in cands {
+                if seen.insert(c.video_id.clone()) {
+                    let sc = score_track_candidate(&c, &clean_title, artist, expected_dur_sec);
+                    out.push(AudioSourceCandidate {
+                        video_id: c.video_id,
+                        title: c.title,
+                        channel: c.subtitle,
+                        duration_sec: c.duration_sec,
+                        score: sc,
+                    });
+                }
+            }
+        }
+    }
+
+    out.sort_by(|a, b| b.score.cmp(&a.score));
+    out.truncate(8);
+    out
+}
+
 pub fn track_ytdlp_target(track: &Track) -> (String, bool) {
+    if let Some(ref su) = track.stream_url {
+        if su.starts_with("https://music.youtube.com/watch?v=")
+            || su.starts_with("https://www.youtube.com/watch?v=")
+        {
+            return (su.clone(), false);
+        }
+    }
     if track.id.starts_with("http") {
         let is_search = track.id.contains("/search?");
         (track.id.clone(), is_search)
-    } else if track.id.len() == 11
-        && track
-            .id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
+    } else if is_youtube_video_id(&track.id) {
         (format!("https://music.youtube.com/watch?v={}", track.id), false)
     } else {
-        let ca = clean_search_artist(&track.artist);
         let ct = clean_search_title(&track.title);
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(4))
+            .timeout_read(std::time::Duration::from_secs(5))
+            .build();
+        if let Some(vid) = innertube_search_verified_video_id(
+            &agent,
+            &ct,
+            &track.artist,
+            track.duration.max(0.0) as u32,
+        ) {
+            return (format!("https://music.youtube.com/watch?v={}", vid), false);
+        }
+        let ca = clean_search_artist(&track.artist);
         (music_search_url(&format!("{} {}", ca, ct)), true)
     }
 }
@@ -295,21 +446,41 @@ impl YtDlpService {
 
     pub fn search(&self, query: &str, limit: usize) -> Result<YtDlpSearchResult> {
         info!("Searching music songs for query: {}", query);
+        let max_tracks = limit.clamp(1, 40);
+        let provider_limit = max_tracks.clamp(15, 25);
 
-        let mut tracks = self.search_itunes_songs(query, limit.clamp(1, 12));
+        let (itunes_tracks, deezer_tracks) = std::thread::scope(|s| {
+            let h1 = s.spawn(|| self.search_itunes_songs(query, provider_limit));
+            let h2 = s.spawn(|| self.search_deezer_songs(query, provider_limit));
+            (
+                h1.join().unwrap_or_default(),
+                h2.join().unwrap_or_default(),
+            )
+        });
 
-        if tracks.is_empty() {
-            tracks = self.search_deezer_songs(query, limit.clamp(1, 15));
-        }
+        let mut combined = Vec::with_capacity(itunes_tracks.len() + deezer_tracks.len());
+        combined.extend(deezer_tracks);
+        combined.extend(itunes_tracks);
 
-        if tracks.is_empty() {
-            tracks = self.search_musicbrainz_songs(query, limit.clamp(1, 12));
+        let mut tracks = dedupe_and_rank_search_tracks(combined, query, max_tracks);
+
+        let best_score = tracks
+            .first()
+            .map(|t| search_relevance_score(t, query))
+            .unwrap_or(-1000);
+
+        if tracks.is_empty() || best_score < 25 {
+            let mb = self.search_musicbrainz_songs(query, 15);
+            if !mb.is_empty() {
+                tracks.extend(mb);
+                tracks = dedupe_and_rank_search_tracks(tracks, query, max_tracks);
+            }
         }
 
         if tracks.is_empty() && !cfg!(target_os = "android") {
             let binary = &self.binary_path;
             let search_target = music_search_url(query);
-            let playlist_range = format!("1:{}", limit.clamp(1, 8));
+            let playlist_range = format!("1:{}", max_tracks.clamp(1, 15));
             let output = hidden_command(binary)
                 .args(&[
                     "--dump-json",
@@ -350,6 +521,7 @@ impl YtDlpService {
                             }
                         }
                     }
+                    tracks = dedupe_and_rank_search_tracks(tracks, query, max_tracks);
                 } else {
                     warn!("yt-dlp command failed, falling back to simulated results");
                 }
@@ -504,8 +676,29 @@ impl YtDlpService {
                         return Ok(fallback);
                     }
                 }
-                Ok(s) => warn!("yt-dlp exited with status {}, trying HTTP fallback", s),
-                Err(e) => warn!("Failed to run yt-dlp ({}), trying HTTP fallback", e),
+                Ok(s) => warn!("yt-dlp exited with status {}, trying SoundCloud & HTTP fallback", s),
+                Err(e) => warn!("Failed to run yt-dlp ({}), trying SoundCloud & HTTP fallback", e),
+            }
+
+            // SoundCloud full-track fallback via yt-dlp when YouTube is rate-limited / LOGIN_REQUIRED
+            let sc_target = format!("scsearch1:{} {}", clean_search_artist(&track.artist), track.title.trim());
+            let sc_args = [
+                "-f",
+                "bestaudio/best",
+                "--playlist-items",
+                "1:1",
+                "-o",
+                &out_str,
+                "--no-warnings",
+                &sc_target,
+            ];
+            if let Ok(s) = hidden_command(binary).args(sc_args).status() {
+                if s.success() {
+                    if let Some(cached) = self.get_cached_path(&track.id) {
+                        info!("Track cached via SoundCloud fallback at {:?}", cached);
+                        return Ok(cached);
+                    }
+                }
             }
         }
 
@@ -587,7 +780,7 @@ impl YtDlpService {
             .build();
         let Ok(resp) = agent
             .get(&url)
-            .set("User-Agent", "UPHOLD/1.0.5 ( https://upld.top )")
+            .set("User-Agent", "UPHOLD/1.0.6 ( https://upld.top )")
             .call()
         else {
             return Vec::new();
@@ -725,6 +918,14 @@ impl YtDlpService {
     ) -> Option<PathBuf> {
         let video_id = if is_youtube_video_id(&track.id) {
             track.id.clone()
+        } else if let Some(vid) = track
+            .stream_url
+            .as_deref()
+            .and_then(|s| s.split("v=").nth(1))
+            .map(|s| s.split('&').next().unwrap_or(s))
+            .filter(|s| is_youtube_video_id(s))
+        {
+            vid.to_string()
         } else {
             let clean_title = clean_search_title(&track.title);
             let clean_artist = clean_search_artist(&track.artist);
@@ -743,6 +944,184 @@ impl YtDlpService {
         std::fs::rename(&part_path, out_path).ok()?;
         info!("Downloaded full track via InnerTube ({} bytes): {} - {}", bytes.len(), track.artist, track.title);
         Some(out_path.to_path_buf())
+    }
+
+    pub fn resolve_instant_audio_stream(&self, track: &Track) -> Option<(String, String, Option<u64>, PathBuf)> {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(6))
+            .timeout_read(std::time::Duration::from_secs(12))
+            .build();
+        let video_id = if is_youtube_video_id(&track.id) {
+            track.id.clone()
+        } else if let Some(vid) = track
+            .stream_url
+            .as_deref()
+            .and_then(|s| s.split("v=").nth(1))
+            .map(|s| s.split('&').next().unwrap_or(s))
+            .filter(|s| is_youtube_video_id(s))
+        {
+            vid.to_string()
+        } else {
+            let clean_title = clean_search_title(&track.title);
+            let clean_artist = clean_search_artist(&track.artist);
+            innertube_search_verified_video_id(&agent, &clean_title, &clean_artist, track.duration.max(0.0) as u32)?
+        };
+        let (audio_url, ua, _dur_ms, content_len) = innertube_player_audio_url(&agent, &video_id)?;
+        let safe_id: String = track
+            .id
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .collect();
+        let final_path = self.cache_dir.join(format!("{}.m4a", safe_id));
+        Some((audio_url, ua.to_string(), Some(content_len), final_path))
+    }
+
+    pub fn resolve_music_video(&self, title: &str, artist: &str) -> Option<MusicVideoInfo> {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(6))
+            .timeout_read(std::time::Duration::from_secs(12))
+            .build();
+        let clean_title = clean_search_title(title);
+        let clean_artist = clean_search_artist(artist);
+        let query = format!("{} {} official music video", clean_artist, clean_title);
+        let body = serde_json::json!({
+            "query": query,
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": "2.20250303.01.00",
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }
+        });
+        let resp = agent
+            .post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .set("Content-Type", "application/json")
+            .set("User-Agent", "Mozilla/5.0")
+            .send_json(body)
+            .ok()?;
+        let json: serde_json::Value = resp.into_json().ok()?;
+        let mut found: Option<(String, String)> = None;
+        fn walk_videos(v: &serde_json::Value, out: &mut Option<(String, String)>) {
+            if out.is_some() {
+                return;
+            }
+            if let Some(vr) = v.get("videoRenderer") {
+                if let Some(vid) = vr.get("videoId").and_then(|x| x.as_str()) {
+                    if is_youtube_video_id(vid) {
+                        let t = vr
+                            .pointer("/title/runs/0/text")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("Music Video")
+                            .to_string();
+                        *out = Some((vid.to_string(), t));
+                        return;
+                    }
+                }
+            }
+            match v {
+                serde_json::Value::Object(map) => {
+                    for val in map.values() {
+                        walk_videos(val, out);
+                    }
+                }
+                serde_json::Value::Array(arr) => {
+                    for val in arr {
+                        walk_videos(val, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        walk_videos(&json, &mut found);
+        let (video_id, video_title) = found?;
+        let watch_url = format!("https://www.youtube.com/watch?v={}", video_id);
+        let thumbnail_url = format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", video_id);
+        #[allow(unused_mut)]
+        let mut stream_url: Option<String> = None;
+        #[cfg(not(target_os = "android"))]
+        {
+            if let Ok(out) = hidden_command(&self.binary_path)
+                .args([
+                    "-f",
+                    "bestvideo[height<=720][ext=mp4]/best[height<=720][ext=mp4]/best[height<=720]",
+                    "-g",
+                    "--no-playlist",
+                    "--no-warnings",
+                    &watch_url,
+                ])
+                .output()
+            {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout);
+                    if let Some(first) = s.lines().next().map(str::trim).filter(|l| l.starts_with("http")) {
+                        stream_url = Some(first.to_string());
+                    }
+                }
+            }
+        }
+        Some(MusicVideoInfo {
+            video_id,
+            title: video_title,
+            watch_url,
+            stream_url,
+            thumbnail_url,
+            is_snippet: false,
+            start_sec: 0.0,
+        })
+    }
+
+    pub fn resolve_video_snippet(&self, title: &str, artist: &str) -> Option<MusicVideoInfo> {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(4))
+            .timeout_read(std::time::Duration::from_secs(6))
+            .build();
+        let clean_title = clean_search_title(title);
+        let clean_artist = clean_search_artist(artist);
+        let query = format!("{} {}", clean_artist, clean_title).trim().to_string();
+        let it_url = format!(
+            "https://itunes.apple.com/search?term={}&entity=musicVideo&limit=8",
+            encode_query_component(&query)
+        );
+        if let Ok(resp) = agent.get(&it_url).set("User-Agent", "UPHOLD/1.0.6").call() {
+            if let Ok(json) = resp.into_json::<serde_json::Value>() {
+                if let Some(arr) = json.get("results").and_then(|v| v.as_array()) {
+                    let want_t = normalize_search_text(&clean_title);
+                    for item in arr {
+                        let Some(prev) = item.get("previewUrl").and_then(|v| v.as_str()).filter(|u| u.starts_with("http")) else {
+                            continue;
+                        };
+                        let tr_name = item.get("trackName").and_then(|v| v.as_str()).unwrap_or(&clean_title);
+                        let art_name = item.get("artistName").and_then(|v| v.as_str()).unwrap_or(&clean_artist);
+                        if !artist_matches(art_name, &clean_artist) && !normalize_search_text(tr_name).contains(&want_t) {
+                            continue;
+                        }
+                        let thumb = item
+                            .get("artworkUrl100")
+                            .and_then(|v| v.as_str())
+                            .map(|u| u.replace("100x100bb", "600x600bb"))
+                            .unwrap_or_default();
+                        return Some(MusicVideoInfo {
+                            video_id: format!("itunes-mv-{}", item.get("trackId").and_then(|v| v.as_i64()).unwrap_or(0)),
+                            title: format!("{} — {} (Snippet)", tr_name, art_name),
+                            watch_url: prev.to_string(),
+                            stream_url: Some(prev.to_string()),
+                            thumbnail_url: thumb,
+                            is_snippet: true,
+                            start_sec: 0.0,
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Some(mut mv) = self.resolve_music_video(title, artist) {
+            mv.is_snippet = true;
+            mv.start_sec = 32.0;
+            return Some(mv);
+        }
+        None
     }
 
     fn download_from_hifi_api(&self, base_url: &str, track: &Track) -> Option<PathBuf> {
@@ -765,10 +1144,39 @@ impl YtDlpService {
             .into_json()
             .ok()?;
 
-        let tid = search_json
-            .pointer("/data/items/0/id")
-            .or_else(|| search_json.pointer("/items/0/id"))
-            .and_then(|v| v.as_u64().map(|n| n.to_string()).or_else(|| v.as_str().map(str::to_string)))?;
+        let items = search_json
+            .pointer("/data/items")
+            .or_else(|| search_json.pointer("/items"))
+            .and_then(|v| v.as_array())?;
+        let mut best_tid: Option<String> = None;
+        let mut best_sc = i32::MIN;
+        for item in items {
+            let Some(tid_val) = item.get("id") else {
+                continue;
+            };
+            let Some(tid_str) = tid_val.as_u64().map(|n| n.to_string()).or_else(|| tid_val.as_str().map(str::to_string)) else {
+                continue;
+            };
+            let cand_title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let cand_artist = item
+                .pointer("/artist/name")
+                .or_else(|| item.pointer("/artists/0/name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let cand_dur = item.get("duration").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let cand = SearchCandidate {
+                video_id: tid_str.clone(),
+                title: cand_title.to_string(),
+                subtitle: cand_artist.to_string(),
+                duration_sec: cand_dur,
+            };
+            let sc = score_track_candidate(&cand, &clean_title, clean_artist, track.duration.max(0.0) as u32);
+            if sc > best_sc {
+                best_sc = sc;
+                best_tid = Some(tid_str);
+            }
+        }
+        let tid = if best_sc >= 35 { best_tid? } else { return None; };
 
         let track_url = format!("{}/track/?id={}&quality=LOSSLESS", base, tid);
         let track_json: serde_json::Value = agent
@@ -858,6 +1266,7 @@ impl YtDlpService {
                     top_tracks: artist_tracks,
                     albums: Vec::new(),
                     is_followed: false,
+                    monthly_listeners: None,
                 },
             ));
         }
@@ -869,116 +1278,192 @@ impl YtDlpService {
     pub fn fetch_album_tracks(&self, album: &Album) -> Vec<Track> {
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(std::time::Duration::from_secs(6))
-            .timeout_read(std::time::Duration::from_secs(10))
+            .timeout_read(std::time::Duration::from_secs(12))
             .build();
-        let url = if let Some(col_id) = album.id.strip_prefix("itunes_alb_") {
-            format!("https://itunes.apple.com/lookup?id={}&entity=song&limit=60", col_id)
-        } else {
-            let q = encode_query_component(&format!("{} {}", album.artist, album.title));
-            format!("https://itunes.apple.com/search?term={}&media=music&entity=song&limit=30", q)
-        };
-        let mut tracks = Vec::new();
-        if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.0").call() {
-            if let Ok(json) = resp.into_json::<serde_json::Value>() {
-                if let Some(arr) = json.get("results").and_then(|r| r.as_array()) {
-                    let alb_low = album.title.to_lowercase();
-                    for item in arr {
-                        if item.get("wrapperType").and_then(|v| v.as_str()) != Some("track") {
-                            continue;
-                        }
-                        let Some(title) = item.get("trackName").and_then(|v| v.as_str()) else {
-                            continue;
-                        };
-                        if !album.id.starts_with("itunes_alb_") {
-                            let col = item.get("collectionName").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
-                            if !col.is_empty() && !col.contains(&alb_low) && !alb_low.contains(&col) {
+
+        let itunes_col_id = album
+            .id
+            .strip_prefix("itunes_alb_")
+            .or_else(|| album.id.strip_prefix("itunes-alb-"));
+        let dz_direct_id = album.id.strip_prefix("dz-alb-");
+
+        let mut tracks_ordered: Vec<(u32, u32, Track)> = Vec::new();
+
+        if let Some(col_id) = itunes_col_id {
+            let url = format!("https://itunes.apple.com/lookup?id={}&entity=song&limit=200", col_id);
+            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.6").call() {
+                if let Ok(json) = resp.into_json::<serde_json::Value>() {
+                    if let Some(arr) = json.get("results").and_then(|r| r.as_array()) {
+                        for item in arr {
+                            if item.get("wrapperType").and_then(|v| v.as_str()) != Some("track") {
                                 continue;
                             }
+                            let Some(title) = item.get("trackName").and_then(|v| v.as_str()) else {
+                                continue;
+                            };
+                            let artist = item.get("artistName").and_then(|v| v.as_str()).unwrap_or(&album.artist);
+                            let dur_ms = item.get("trackTimeMillis").and_then(|v| v.as_u64()).unwrap_or(180_000);
+                            let disc_no = item.get("discNumber").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+                            let track_no = item
+                                .get("trackNumber")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or((tracks_ordered.len() + 1) as u64) as u32;
+                            let tid = item
+                                .get("trackId")
+                                .and_then(|v| v.as_u64())
+                                .map(|id| format!("itunes-{}", id))
+                                .unwrap_or_else(|| format!("alb_t_{}", tracks_ordered.len()));
+                            let mut tr = Track::new(tid, title, artist);
+                            tr.duration = (dur_ms as f64) / 1000.0;
+                            tr.album = item
+                                .get("collectionName")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string)
+                                .or_else(|| Some(album.title.clone()));
+                            tr.artwork_url = item
+                                .get("artworkUrl100")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.replace("100x100bb", "600x600bb"))
+                                .or_else(|| album.artwork_url.clone());
+                            tracks_ordered.push((disc_no, track_no, tr));
                         }
-                        let artist = item.get("artistName").and_then(|v| v.as_str()).unwrap_or(&album.artist);
-                        let dur_ms = item.get("trackTimeMillis").and_then(|v| v.as_u64()).unwrap_or(180_000);
-                        let tid = item
-                            .get("trackId")
-                            .and_then(|v| v.as_u64())
-                            .map(|id| format!("itunes_{}", id))
-                            .unwrap_or_else(|| format!("alb_t_{}", tracks.len()));
-                        let mut tr = Track::new(tid, title, artist);
-                        tr.duration = (dur_ms as f64) / 1000.0;
-                        tr.album = item
-                            .get("collectionName")
-                            .and_then(|v| v.as_str())
-                            .map(str::to_string)
-                            .or_else(|| Some(album.title.clone()));
-                        tr.artwork_url = item
-                            .get("artworkUrl100")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.replace("100x100bb", "600x600bb"))
-                            .or_else(|| album.artwork_url.clone());
-                        tracks.push(tr);
                     }
                 }
             }
         }
 
-        if tracks.is_empty() {
-            let dz_album_id = album.id.strip_prefix("dz-alb-").map(|s| s.to_string()).or_else(|| {
+        if tracks_ordered.is_empty() {
+            let dz_album_id = dz_direct_id.map(|s| s.to_string()).or_else(|| {
                 let q = encode_query_component(&format!("{} {}", album.artist, album.title));
-                let search_url = format!("https://api.deezer.com/search/album?q={}&limit=1", q);
+                let search_url = format!("https://api.deezer.com/search/album?q={}&limit=5", q);
                 agent
                     .get(&search_url)
-                    .set("User-Agent", "UPHOLD/1.0.5")
+                    .set("User-Agent", "UPHOLD/1.0.6")
                     .call()
                     .ok()
                     .and_then(|r| r.into_json::<serde_json::Value>().ok())
                     .and_then(|j| {
-                        j.get("data")
-                            .and_then(|d| d.as_array())
-                            .and_then(|a| a.first())
-                            .and_then(|it| it.get("id"))
-                            .and_then(|id| id.as_u64())
-                            .map(|id| id.to_string())
+                        let arr = j.get("data")?.as_array()?;
+                        let want_title = normalize_search_text(&album.title);
+                        let want_art = normalize_search_text(&album.artist);
+                        let best = arr
+                            .iter()
+                            .find(|it| {
+                                let t = normalize_search_text(it.get("title").and_then(|v| v.as_str()).unwrap_or(""));
+                                let a = normalize_search_text(
+                                    it.get("artist").and_then(|x| x.get("name")).and_then(|v| v.as_str()).unwrap_or(""),
+                                );
+                                (t == want_title || t.contains(&want_title) || want_title.contains(&t))
+                                    && (want_art.is_empty() || a.contains(&want_art) || want_art.contains(&a))
+                            })
+                            .or_else(|| arr.first())?;
+                        best.get("id").and_then(|id| id.as_u64()).map(|id| id.to_string())
                     })
             });
 
             if let Some(dz_id) = dz_album_id {
-                let dz_tracks_url = format!("https://api.deezer.com/album/{}/tracks?limit=100", dz_id);
-                if let Ok(r) = agent.get(&dz_tracks_url).set("User-Agent", "UPHOLD/1.0.5").call() {
-                    if let Ok(j) = r.into_json::<serde_json::Value>() {
-                        if let Some(arr) = j.get("data").and_then(|d| d.as_array()) {
-                            for item in arr {
-                                let Some(title) = item.get("title").and_then(|v| v.as_str()) else {
-                                    continue;
-                                };
-                                let tid = item
-                                    .get("id")
-                                    .and_then(|v| v.as_u64())
-                                    .map(|n| format!("dz-{}", n))
-                                    .unwrap_or_else(|| format!("dz-alb-t-{}", tracks.len()));
-                                let artist = item
-                                    .get("artist")
-                                    .and_then(|a| a.get("name"))
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(&album.artist);
-                                let dur = item.get("duration").and_then(|v| v.as_f64()).unwrap_or(180.0);
-                                let mut tr = Track::new(tid, title.to_string(), artist.to_string());
-                                tr.duration = dur;
-                                tr.album = Some(album.title.clone());
-                                tr.artwork_url = album.artwork_url.clone();
-                                tr.source = "deezer".to_string();
-                                tracks.push(tr);
+                let mut next_url = Some(format!("https://api.deezer.com/album/{}/tracks?limit=100", dz_id));
+                let mut pages = 0usize;
+                while let Some(url) = next_url.take() {
+                    if pages >= 5 {
+                        break;
+                    }
+                    pages += 1;
+                    let Ok(r) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.6").call() else {
+                        break;
+                    };
+                    let Ok(j) = r.into_json::<serde_json::Value>() else {
+                        break;
+                    };
+                    if let Some(arr) = j.get("data").and_then(|d| d.as_array()) {
+                        for item in arr {
+                            let Some(title) = item.get("title").and_then(|v| v.as_str()) else {
+                                continue;
+                            };
+                            let tid = item
+                                .get("id")
+                                .and_then(|v| v.as_u64())
+                                .map(|n| format!("dz-{}", n))
+                                .unwrap_or_else(|| format!("dz-alb-t-{}", tracks_ordered.len()));
+                            let artist = item
+                                .get("artist")
+                                .and_then(|a| a.get("name"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or(&album.artist);
+                            let dur = item.get("duration").and_then(|v| v.as_f64()).unwrap_or(180.0);
+                            let disc_no = item.get("disk_number").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+                            let track_no = item
+                                .get("track_position")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or((tracks_ordered.len() + 1) as u64) as u32;
+                            let mut tr = Track::new(tid, title.to_string(), artist.to_string());
+                            tr.duration = dur;
+                            tr.album = Some(album.title.clone());
+                            tr.artwork_url = album.artwork_url.clone();
+                            tr.source = "deezer".to_string();
+                            tracks_ordered.push((disc_no, track_no, tr));
+                        }
+                    }
+                    next_url = j.get("next").and_then(|v| v.as_str()).map(|s| s.to_string());
+                }
+            }
+        }
+
+        if tracks_ordered.is_empty() && itunes_col_id.is_none() {
+            let q = encode_query_component(&format!("{} {}", album.artist, album.title));
+            let url = format!("https://itunes.apple.com/search?term={}&media=music&entity=song&limit=60", q);
+            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.6").call() {
+                if let Ok(json) = resp.into_json::<serde_json::Value>() {
+                    if let Some(arr) = json.get("results").and_then(|r| r.as_array()) {
+                        let alb_low = normalize_search_text(&album.title);
+                        for item in arr {
+                            if item.get("wrapperType").and_then(|v| v.as_str()) != Some("track") {
+                                continue;
                             }
+                            let Some(title) = item.get("trackName").and_then(|v| v.as_str()) else {
+                                continue;
+                            };
+                            let col = normalize_search_text(item.get("collectionName").and_then(|v| v.as_str()).unwrap_or(""));
+                            if !col.is_empty() && !col.contains(&alb_low) && !alb_low.contains(&col) {
+                                continue;
+                            }
+                            let artist = item.get("artistName").and_then(|v| v.as_str()).unwrap_or(&album.artist);
+                            let dur_ms = item.get("trackTimeMillis").and_then(|v| v.as_u64()).unwrap_or(180_000);
+                            let disc_no = item.get("discNumber").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+                            let track_no = item
+                                .get("trackNumber")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or((tracks_ordered.len() + 1) as u64) as u32;
+                            let tid = item
+                                .get("trackId")
+                                .and_then(|v| v.as_u64())
+                                .map(|id| format!("itunes-{}", id))
+                                .unwrap_or_else(|| format!("alb_t_{}", tracks_ordered.len()));
+                            let mut tr = Track::new(tid, title, artist);
+                            tr.duration = (dur_ms as f64) / 1000.0;
+                            tr.album = item
+                                .get("collectionName")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string)
+                                .or_else(|| Some(album.title.clone()));
+                            tr.artwork_url = item
+                                .get("artworkUrl100")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.replace("100x100bb", "600x600bb"))
+                                .or_else(|| album.artwork_url.clone());
+                            tracks_ordered.push((disc_no, track_no, tr));
                         }
                     }
                 }
             }
         }
 
-        if tracks.is_empty() {
+        if tracks_ordered.is_empty() {
             let q = encode_query_component(&format!("release:\"{}\" AND artist:\"{}\"", album.title, album.artist));
             let mb_rel_url = format!("https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=1", q);
             if let Ok(r) = agent
                 .get(&mb_rel_url)
-                .set("User-Agent", "UPHOLD/1.0.5 ( https://upld.top )")
+                .set("User-Agent", "UPHOLD/1.0.6 ( https://upld.top )")
                 .call()
             {
                 if let Ok(j) = r.into_json::<serde_json::Value>() {
@@ -995,22 +1480,24 @@ impl YtDlpService {
                         );
                         if let Ok(r2) = agent
                             .get(&mb_tr_url)
-                            .set("User-Agent", "UPHOLD/1.0.5 ( https://upld.top )")
+                            .set("User-Agent", "UPHOLD/1.0.6 ( https://upld.top )")
                             .call()
                         {
                             if let Ok(j2) = r2.into_json::<serde_json::Value>() {
                                 if let Some(media) = j2.get("media").and_then(|v| v.as_array()) {
-                                    for m in media {
+                                    for (mi, m) in media.iter().enumerate() {
+                                        let disc_no = m.get("position").and_then(|v| v.as_u64()).unwrap_or((mi + 1) as u64) as u32;
                                         if let Some(arr) = m.get("tracks").and_then(|v| v.as_array()) {
-                                            for item in arr {
+                                            for (ti, item) in arr.iter().enumerate() {
                                                 let Some(title) = item.get("title").and_then(|v| v.as_str()) else {
                                                     continue;
                                                 };
+                                                let track_no = item.get("position").and_then(|v| v.as_u64()).unwrap_or((ti + 1) as u64) as u32;
                                                 let tid = item
                                                     .get("id")
                                                     .and_then(|v| v.as_str())
                                                     .map(|s| format!("mb-{}", s))
-                                                    .unwrap_or_else(|| format!("mb-alb-t-{}", tracks.len()));
+                                                    .unwrap_or_else(|| format!("mb-alb-t-{}", tracks_ordered.len()));
                                                 let dur = item
                                                     .get("length")
                                                     .and_then(|v| v.as_f64())
@@ -1021,7 +1508,7 @@ impl YtDlpService {
                                                 tr.album = Some(album.title.clone());
                                                 tr.artwork_url = album.artwork_url.clone();
                                                 tr.source = "musicbrainz".to_string();
-                                                tracks.push(tr);
+                                                tracks_ordered.push((disc_no, track_no, tr));
                                             }
                                         }
                                     }
@@ -1032,7 +1519,9 @@ impl YtDlpService {
                 }
             }
         }
-        tracks
+
+        tracks_ordered.sort_by_key(|(d, t, _)| (*d, *t));
+        tracks_ordered.into_iter().map(|(_, _, tr)| tr).collect()
     }
 
     fn extract_albums(&self, tracks: &[Track], _query: &str) -> Vec<Album> {
@@ -1059,195 +1548,412 @@ impl YtDlpService {
         result
     }
 
+fn parse_compact_listener_count(raw: &str) -> Option<u64> {
+    let token = raw
+        .split_whitespace()
+        .find(|w| w.chars().any(|c| c.is_ascii_digit()))?;
+    let clean = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
+    let upper = clean.to_ascii_uppercase();
+    let (num_str, mult) = if let Some(s) = upper.strip_suffix('B') {
+        (s, 1_000_000_000.0)
+    } else if let Some(s) = upper.strip_suffix('M') {
+        (s, 1_000_000.0)
+    } else if let Some(s) = upper.strip_suffix('K') {
+        (s, 1_000.0)
+    } else {
+        (upper.as_str(), 1.0)
+    };
+    let digits_only: String = num_str
+        .chars()
+        .filter(|&c| c.is_ascii_digit() || c == '.')
+        .collect();
+    let val = digits_only.parse::<f64>().ok()?;
+    if val <= 0.0 {
+        None
+    } else {
+        Some((val * mult).round() as u64)
+    }
+}
+
+fn fetch_ytm_monthly_listeners(artist_name: &str) -> Option<u64> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(4))
+        .timeout_read(std::time::Duration::from_secs(6))
+        .build();
+    let search_body = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20241106.01.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        },
+        "query": artist_name,
+        "params": "EgWKAQIgAWoKEAkQChADEAUQBA%3D%3D"
+    });
+    let r1 = agent
+        .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .set("Content-Type", "application/json")
+        .set("User-Agent", "Mozilla/5.0")
+        .send_json(search_body)
+        .ok()?;
+    let j1: serde_json::Value = r1.into_json().ok()?;
+
+    fn find_artist_browse_id(v: &serde_json::Value) -> Option<String> {
+        match v {
+            serde_json::Value::Object(map) => {
+                if let Some(bid) = map.get("browseId").and_then(|b| b.as_str()) {
+                    if bid.starts_with("UC") {
+                        return Some(bid.to_string());
+                    }
+                }
+                for val in map.values() {
+                    if let Some(found) = find_artist_browse_id(val) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            serde_json::Value::Array(arr) => {
+                for val in arr {
+                    if let Some(found) = find_artist_browse_id(val) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    let browse_id = find_artist_browse_id(&j1)?;
+    let browse_body = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": "WEB_REMIX",
+                "clientVersion": "1.20241106.01.00",
+                "hl": "en",
+                "gl": "US"
+            }
+        },
+        "browseId": browse_id
+    });
+    let r2 = agent
+        .post("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")
+        .set("Content-Type", "application/json")
+        .set("User-Agent", "Mozilla/5.0")
+        .send_json(browse_body)
+        .ok()?;
+    let j2: serde_json::Value = r2.into_json().ok()?;
+    let text = j2
+        .pointer("/header/musicImmersiveHeaderRenderer/monthlyListenerCount/runs/0/text")
+        .or_else(|| j2.pointer("/header/musicVisualHeaderRenderer/monthlyListenerCount/runs/0/text"))
+        .or_else(|| j2.pointer("/microformat/microformatDataRenderer/description"))
+        .and_then(|v| v.as_str())?;
+    Self::parse_compact_listener_count(text)
+}
+
     pub fn fetch_artist_profile(&self, artist_name: &str) -> Artist {
         let clean_name = artist_name.split(',').next().unwrap_or(artist_name).trim();
         let query_name = if clean_name.is_empty() { artist_name.trim() } else { clean_name };
         let q_low = query_name.to_lowercase();
-
-        let all_songs = self.search_itunes_songs(query_name, 20);
-        let mut top_tracks: Vec<Track> = all_songs
-            .into_iter()
-            .filter(|t| artist_matches(&t.artist, query_name))
-            .collect();
-        top_tracks.truncate(15);
-
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(std::time::Duration::from_secs(6))
-            .timeout_read(std::time::Duration::from_secs(10))
-            .build();
         let encoded = encode_query_component(query_name);
 
-        let mut albums = Vec::new();
-        let mut seen_albums = std::collections::HashSet::new();
-        let alb_url = format!(
-            "https://itunes.apple.com/search?term={}&entity=album&limit=10",
-            encoded
-        );
-        if let Ok(resp) = agent.get(&alb_url).set("User-Agent", "UPHOLD/1.0.0").call() {
-            if let Ok(json) = resp.into_json::<serde_json::Value>() {
-                if let Some(results) = json.get("results").and_then(|v| v.as_array()) {
-                    for item in results {
-                        let Some(title) = item.get("collectionName").and_then(|v| v.as_str()) else {
-                            continue;
-                        };
-                        let art_name = item
-                            .get("artistName")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(query_name);
-                        if !artist_matches(art_name, query_name) {
-                            continue;
+        let (it_res, dz_res, ytm_listeners) = std::thread::scope(|s| {
+            let h_it = s.spawn(|| -> (Vec<Track>, Vec<Album>) {
+                let agent = ureq::AgentBuilder::new()
+                    .timeout_connect(std::time::Duration::from_secs(6))
+                    .timeout_read(std::time::Duration::from_secs(12))
+                    .build();
+                let mut tracks = Vec::new();
+                let mut albums = Vec::new();
+                let mut seen_alb = std::collections::HashSet::new();
+
+                let artist_lookup_url = format!(
+                    "https://itunes.apple.com/search?term={}&entity=musicArtist&limit=5",
+                    encoded
+                );
+                let mut itunes_artist_id: Option<i64> = None;
+                if let Ok(resp) = agent.get(&artist_lookup_url).set("User-Agent", "UPHOLD/1.0.6").call() {
+                    if let Ok(json) = resp.into_json::<serde_json::Value>() {
+                        if let Some(arr) = json.get("results").and_then(|v| v.as_array()) {
+                            let best = arr
+                                .iter()
+                                .find(|it| {
+                                    it.get("artistName")
+                                        .and_then(|v| v.as_str())
+                                        .map(|n| normalize_search_text(n) == normalize_search_text(query_name))
+                                        .unwrap_or(false)
+                                })
+                                .or_else(|| {
+                                    arr.iter().find(|it| {
+                                        it.get("artistName")
+                                            .and_then(|v| v.as_str())
+                                            .map(|n| artist_matches(n, query_name))
+                                            .unwrap_or(false)
+                                    })
+                                });
+                            itunes_artist_id = best.and_then(|b| b.get("artistId")).and_then(|v| v.as_i64());
                         }
-                        if !seen_albums.insert(title.to_lowercase()) {
-                            continue;
-                        }
-                        let id = item
-                            .get("collectionId")
-                            .and_then(|v| v.as_i64())
-                            .map(|n| format!("itunes-alb-{}", n))
-                            .unwrap_or_else(|| format!("alb-{}", title.to_lowercase().replace(' ', "-")));
-                        let artwork_url = item
-                            .get("artworkUrl100")
-                            .and_then(|v| v.as_str())
-                            .map(|u| u.replace("100x100bb", "600x600bb"));
-                        let track_count = item
-                            .get("trackCount")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0) as usize;
-                        let year = item
-                            .get("releaseDate")
-                            .and_then(|v| v.as_str())
-                            .and_then(|d| d.get(0..4))
-                            .and_then(|y| y.parse::<u32>().ok());
-                        let matching_tracks: Vec<Track> = top_tracks
-                            .iter()
-                            .filter(|t| t.album.as_deref().map_or(false, |a| a.eq_ignore_ascii_case(title)))
-                            .cloned()
-                            .collect();
-                        albums.push(Album {
-                            id,
-                            title: title.to_string(),
-                            artist: art_name.to_string(),
-                            year,
-                            artwork_url,
-                            track_count: if track_count > 0 { track_count } else { matching_tracks.len() },
-                            tracks: matching_tracks,
-                        });
                     }
                 }
-            }
-        }
 
-        let mut dz_artist_img: Option<String> = None;
-        if top_tracks.is_empty() || albums.is_empty() {
-            let dz_art_url = format!("https://api.deezer.com/search/artist?q={}&limit=3", encoded);
-            if let Ok(resp) = agent.get(&dz_art_url).set("User-Agent", "UPHOLD/1.0.0").call() {
-                if let Ok(json) = resp.into_json::<serde_json::Value>() {
-                    if let Some(items) = json.get("data").and_then(|v| v.as_array()) {
-                        let best = items
-                            .iter()
-                            .find(|it| {
-                                it.get("name")
-                                    .and_then(|n| n.as_str())
-                                    .map(|n| artist_matches(n, query_name))
-                                    .unwrap_or(false)
-                            })
-                            .or_else(|| items.first());
-                        if let Some(art_obj) = best {
-                            dz_artist_img = art_obj
-                                .get("picture_big")
-                                .or_else(|| art_obj.get("picture_medium"))
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string());
-                            if let Some(dz_id) = art_obj.get("id").and_then(|v| v.as_u64()) {
-                                if top_tracks.is_empty() {
-                                    let top_url = format!("https://api.deezer.com/artist/{}/top?limit=25", dz_id);
-                                    if let Ok(r2) = agent.get(&top_url).set("User-Agent", "UPHOLD/1.0.0").call() {
-                                        if let Ok(j2) = r2.into_json::<serde_json::Value>() {
-                                            if let Some(tracks_arr) = j2.get("data").and_then(|v| v.as_array()) {
-                                                for tr in tracks_arr {
-                                                    let Some(title) = tr.get("title").and_then(|v| v.as_str()) else {
-                                                        continue;
-                                                    };
-                                                    let tid = tr
-                                                        .get("id")
-                                                        .and_then(|v| v.as_u64())
-                                                        .map(|n| format!("dz-{}", n))
-                                                        .unwrap_or_else(|| format!("dz-{}", title.to_lowercase().replace(' ', "-")));
-                                                    let aname = tr
-                                                        .get("artist")
-                                                        .and_then(|a| a.get("name"))
-                                                        .and_then(|v| v.as_str())
-                                                        .unwrap_or(query_name);
-                                                    let alb_title = tr
-                                                        .get("album")
-                                                        .and_then(|a| a.get("title"))
-                                                        .and_then(|v| v.as_str())
-                                                        .map(|s| s.to_string());
-                                                    let art_url = tr
-                                                        .get("album")
-                                                        .and_then(|a| a.get("cover_big").or_else(|| a.get("cover_medium")))
-                                                        .and_then(|v| v.as_str())
-                                                        .map(|s| s.to_string());
-                                                    let dur = tr.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                                                    let mut track = Track::new(tid, title.to_string(), aname.to_string());
-                                                    track.album = alb_title;
-                                                    track.duration = dur;
-                                                    track.artwork_url = art_url;
-                                                    track.source = "deezer".to_string();
-                                                    top_tracks.push(track);
-                                                }
-                                            }
-                                        }
-                                    }
+                let songs_url = if let Some(aid) = itunes_artist_id {
+                    format!("https://itunes.apple.com/lookup?id={}&entity=song&limit=50", aid)
+                } else {
+                    format!("https://itunes.apple.com/search?term={}&entity=song&limit=35", encoded)
+                };
+                if let Ok(resp) = agent.get(&songs_url).set("User-Agent", "UPHOLD/1.0.6").call() {
+                    if let Ok(json) = resp.into_json::<serde_json::Value>() {
+                        if let Some(arr) = json.get("results").and_then(|v| v.as_array()) {
+                            for item in arr {
+                                if item.get("wrapperType").and_then(|v| v.as_str()) != Some("track") {
+                                    continue;
                                 }
-                                if albums.is_empty() {
-                                    let alb_dz_url = format!("https://api.deezer.com/artist/{}/albums?limit=12", dz_id);
-                                    if let Ok(r3) = agent.get(&alb_dz_url).set("User-Agent", "UPHOLD/1.0.0").call() {
-                                        if let Ok(j3) = r3.into_json::<serde_json::Value>() {
-                                            if let Some(alb_arr) = j3.get("data").and_then(|v| v.as_array()) {
-                                                for al in alb_arr {
-                                                    let Some(title) = al.get("title").and_then(|v| v.as_str()) else {
-                                                        continue;
-                                                    };
-                                                    if !seen_albums.insert(title.to_lowercase()) {
-                                                        continue;
-                                                    }
-                                                    let aid = al
-                                                        .get("id")
-                                                        .and_then(|v| v.as_u64())
-                                                        .map(|n| format!("dz-alb-{}", n))
-                                                        .unwrap_or_else(|| format!("alb-{}", title.to_lowercase().replace(' ', "-")));
-                                                    let art_url = al
-                                                        .get("cover_big")
-                                                        .or_else(|| al.get("cover_medium"))
-                                                        .and_then(|v| v.as_str())
-                                                        .map(|s| s.to_string());
-                                                    let year = al
-                                                        .get("release_date")
-                                                        .and_then(|v| v.as_str())
-                                                        .and_then(|d| d.get(0..4))
-                                                        .and_then(|y| y.parse::<u32>().ok());
-                                                    albums.push(Album {
-                                                        id: aid,
-                                                        title: title.to_string(),
-                                                        artist: query_name.to_string(),
-                                                        year,
-                                                        artwork_url: art_url,
-                                                        track_count: 0,
-                                                        tracks: Vec::new(),
-                                                    });
-                                                }
-                                            }
-                                        }
-                                    }
+                                let Some(title) = item.get("trackName").and_then(|v| v.as_str()) else {
+                                    continue;
+                                };
+                                let art_name = item.get("artistName").and_then(|v| v.as_str()).unwrap_or(query_name);
+                                if itunes_artist_id.is_none() && !artist_matches(art_name, query_name) {
+                                    continue;
                                 }
+                                let tid = item
+                                    .get("trackId")
+                                    .and_then(|v| v.as_i64())
+                                    .map(|id| format!("itunes-{}", id))
+                                    .unwrap_or_else(|| format!("itunes-{}", encode_query_component(title)));
+                                let mut tr = Track::new(tid, title, art_name);
+                                tr.album = item.get("collectionName").and_then(|v| v.as_str()).map(|s| s.to_string());
+                                tr.duration = item.get("trackTimeMillis").and_then(|v| v.as_f64()).map(|ms| ms / 1000.0).unwrap_or(0.0);
+                                tr.artwork_url = item.get("artworkUrl100").and_then(|v| v.as_str()).map(|u| u.replace("100x100bb", "600x600bb"));
+                                tr.source = "itunes".to_string();
+                                tracks.push(tr);
                             }
                         }
                     }
                 }
+
+                let alb_url = if let Some(aid) = itunes_artist_id {
+                    format!("https://itunes.apple.com/lookup?id={}&entity=album&limit=200", aid)
+                } else {
+                    format!("https://itunes.apple.com/search?term={}&entity=album&limit=50", encoded)
+                };
+                if let Ok(resp) = agent.get(&alb_url).set("User-Agent", "UPHOLD/1.0.6").call() {
+                    if let Ok(json) = resp.into_json::<serde_json::Value>() {
+                        if let Some(arr) = json.get("results").and_then(|v| v.as_array()) {
+                            for item in arr {
+                                if item.get("wrapperType").and_then(|v| v.as_str()) != Some("collection") {
+                                    continue;
+                                }
+                                let Some(title) = item.get("collectionName").and_then(|v| v.as_str()) else {
+                                    continue;
+                                };
+                                let art_name = item.get("artistName").and_then(|v| v.as_str()).unwrap_or(query_name);
+                                if itunes_artist_id.is_none() && !artist_matches(art_name, query_name) {
+                                    continue;
+                                }
+                                let norm_t = normalize_search_text(title);
+                                if !seen_alb.insert(norm_t) {
+                                    continue;
+                                }
+                                let id = item
+                                    .get("collectionId")
+                                    .and_then(|v| v.as_i64())
+                                    .map(|n| format!("itunes-alb-{}", n))
+                                    .unwrap_or_else(|| format!("alb-{}", title.to_lowercase().replace(' ', "-")));
+                                let artwork_url = item
+                                    .get("artworkUrl100")
+                                    .and_then(|v| v.as_str())
+                                    .map(|u| u.replace("100x100bb", "600x600bb"));
+                                let track_count = item.get("trackCount").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                                let year = item
+                                    .get("releaseDate")
+                                    .and_then(|v| v.as_str())
+                                    .and_then(|d| d.get(0..4))
+                                    .and_then(|y| y.parse::<u32>().ok());
+                                albums.push(Album {
+                                    id,
+                                    title: title.to_string(),
+                                    artist: art_name.to_string(),
+                                    year,
+                                    artwork_url,
+                                    track_count,
+                                    tracks: Vec::new(),
+                                });
+                            }
+                        }
+                    }
+                }
+                (tracks, albums)
+            });
+
+            let h_dz = s.spawn(|| -> (Option<String>, Option<u64>, Vec<Track>, Vec<Album>) {
+                let agent = ureq::AgentBuilder::new()
+                    .timeout_connect(std::time::Duration::from_secs(6))
+                    .timeout_read(std::time::Duration::from_secs(12))
+                    .build();
+                let dz_img;
+                let dz_fans;
+                let mut tracks = Vec::new();
+                let mut albums = Vec::new();
+
+                let dz_art_url = format!("https://api.deezer.com/search/artist?q={}&limit=5", encoded);
+                let Ok(resp) = agent.get(&dz_art_url).set("User-Agent", "UPHOLD/1.0.6").call() else {
+                    return (None, None, tracks, albums);
+                };
+                let Ok(json) = resp.into_json::<serde_json::Value>() else {
+                    return (None, None, tracks, albums);
+                };
+                let Some(items) = json.get("data").and_then(|v| v.as_array()) else {
+                    return (None, None, tracks, albums);
+                };
+                let best = items
+                    .iter()
+                    .find(|it| {
+                        it.get("name")
+                            .and_then(|n| n.as_str())
+                            .map(|n| normalize_search_text(n) == normalize_search_text(query_name))
+                            .unwrap_or(false)
+                    })
+                    .or_else(|| {
+                        items.iter().find(|it| {
+                            it.get("name")
+                                .and_then(|n| n.as_str())
+                                .map(|n| artist_matches(n, query_name))
+                                .unwrap_or(false)
+                        })
+                    });
+                let Some(art_obj) = best else {
+                    return (None, None, tracks, albums);
+                };
+                dz_img = art_obj
+                    .get("picture_xl")
+                    .or_else(|| art_obj.get("picture_big"))
+                    .or_else(|| art_obj.get("picture_medium"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                dz_fans = art_obj.get("nb_fan").and_then(|v| v.as_u64()).filter(|&n| n > 0);
+                let Some(dz_id) = art_obj.get("id").and_then(|v| v.as_u64()) else {
+                    return (dz_img, dz_fans, tracks, albums);
+                };
+
+                let top_url = format!("https://api.deezer.com/artist/{}/top?limit=50", dz_id);
+                if let Ok(r2) = agent.get(&top_url).set("User-Agent", "UPHOLD/1.0.6").call() {
+                    if let Ok(j2) = r2.into_json::<serde_json::Value>() {
+                        if let Some(tracks_arr) = j2.get("data").and_then(|v| v.as_array()) {
+                            for tr in tracks_arr {
+                                let Some(title) = tr.get("title").and_then(|v| v.as_str()) else {
+                                    continue;
+                                };
+                                let tid = tr
+                                    .get("id")
+                                    .and_then(|v| v.as_u64())
+                                    .map(|n| format!("dz-{}", n))
+                                    .unwrap_or_else(|| format!("dz-{}", title.to_lowercase().replace(' ', "-")));
+                                let aname = tr
+                                    .get("artist")
+                                    .and_then(|a| a.get("name"))
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(query_name);
+                                let alb_title = tr.get("album").and_then(|a| a.get("title")).and_then(|v| v.as_str()).map(|s| s.to_string());
+                                let art_url = tr
+                                    .get("album")
+                                    .and_then(|a| a.get("cover_big").or_else(|| a.get("cover_medium")))
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.to_string());
+                                let dur = tr.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                let mut track = Track::new(tid, title.to_string(), aname.to_string());
+                                track.album = alb_title;
+                                track.duration = dur;
+                                track.artwork_url = art_url;
+                                track.source = "deezer".to_string();
+                                tracks.push(track);
+                            }
+                        }
+                    }
+                }
+
+                let mut next_alb_url = Some(format!("https://api.deezer.com/artist/{}/albums?limit=100", dz_id));
+                let mut pages = 0usize;
+                while let Some(url) = next_alb_url.take() {
+                    if pages >= 3 {
+                        break;
+                    }
+                    pages += 1;
+                    let Ok(r3) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.6").call() else {
+                        break;
+                    };
+                    let Ok(j3) = r3.into_json::<serde_json::Value>() else {
+                        break;
+                    };
+                    if let Some(alb_arr) = j3.get("data").and_then(|v| v.as_array()) {
+                        for al in alb_arr {
+                            let Some(title) = al.get("title").and_then(|v| v.as_str()) else {
+                                continue;
+                            };
+                            let aid = al
+                                .get("id")
+                                .and_then(|v| v.as_u64())
+                                .map(|n| format!("dz-alb-{}", n))
+                                .unwrap_or_else(|| format!("alb-{}", title.to_lowercase().replace(' ', "-")));
+                            let art_url = al
+                                .get("cover_big")
+                                .or_else(|| al.get("cover_medium"))
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string());
+                            let year = al
+                                .get("release_date")
+                                .and_then(|v| v.as_str())
+                                .and_then(|d| d.get(0..4))
+                                .and_then(|y| y.parse::<u32>().ok());
+                            let nb_tracks = al.get("nb_tracks").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                            albums.push(Album {
+                                id: aid,
+                                title: title.to_string(),
+                                artist: query_name.to_string(),
+                                year,
+                                artwork_url: art_url,
+                                track_count: nb_tracks,
+                                tracks: Vec::new(),
+                            });
+                        }
+                    }
+                    next_alb_url = j3.get("next").and_then(|v| v.as_str()).map(|s| s.to_string());
+                }
+
+                (dz_img, dz_fans, tracks, albums)
+            });
+
+            let h_ytm = s.spawn(|| -> Option<u64> {
+                Self::fetch_ytm_monthly_listeners(query_name)
+            });
+
+            (
+                h_it.join().unwrap_or_default(),
+                h_dz.join().unwrap_or_else(|_| (None, None, Vec::new(), Vec::new())),
+                h_ytm.join().unwrap_or(None),
+            )
+        });
+
+        let (it_tracks, it_albums) = it_res;
+        let (dz_artist_img, dz_fans, dz_tracks, dz_albums) = dz_res;
+        let monthly_listeners = ytm_listeners.or(dz_fans);
+
+        let mut merged_tracks = Vec::with_capacity(dz_tracks.len() + it_tracks.len());
+        merged_tracks.extend(dz_tracks);
+        merged_tracks.extend(it_tracks);
+        let mut top_tracks = dedupe_and_rank_search_tracks(merged_tracks, query_name, 40);
+
+        let mut albums = Vec::new();
+        let mut seen_albums = std::collections::HashSet::new();
+        for al in it_albums.into_iter().chain(dz_albums.into_iter()) {
+            let key = normalize_search_text(&al.title);
+            if !key.is_empty() && seen_albums.insert(key) {
+                albums.push(al);
             }
         }
-        let _ = dz_artist_img;
+        albums.sort_by(|a, b| b.year.unwrap_or(0).cmp(&a.year.unwrap_or(0)));
 
         if top_tracks.is_empty() && !cfg!(target_os = "android") {
             let search_target = music_search_url(query_name);
@@ -1255,7 +1961,7 @@ impl YtDlpService {
                 .args(&[
                     "--dump-json",
                     "--playlist-items",
-                    "1:10",
+                    "1:15",
                     "--match-filter",
                     SONG_MATCH_FILTER,
                     "--no-warnings",
@@ -1294,26 +2000,9 @@ impl YtDlpService {
             albums = self.extract_albums(&top_tracks, query_name);
         }
 
-        let mut image_url: Option<String> = None;
-        let dz_url = format!("https://api.deezer.com/search/artist?q={}&limit=1", encoded);
-        if let Ok(resp) = agent.get(&dz_url).set("User-Agent", "UPHOLD/1.0.0").call() {
-            if let Ok(json) = resp.into_json::<serde_json::Value>() {
-                if let Some(first) = json.get("data").and_then(|d| d.as_array()).and_then(|a| a.first()) {
-                    image_url = first
-                        .get("picture_xl")
-                        .or_else(|| first.get("picture_big"))
-                        .or_else(|| first.get("picture_medium"))
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_string());
-                }
-            }
-        }
-        if image_url.is_none() {
-            image_url = albums
-                .first()
-                .and_then(|a| a.artwork_url.clone())
-                .or_else(|| top_tracks.first().and_then(|t| t.artwork_url.clone()));
-        }
+        let image_url = dz_artist_img
+            .or_else(|| albums.first().and_then(|a| a.artwork_url.clone()))
+            .or_else(|| top_tracks.first().and_then(|t| t.artwork_url.clone()));
 
         let bio = Some(format!(
             "{} top tracks • {} releases",
@@ -1329,6 +2018,7 @@ impl YtDlpService {
             top_tracks,
             albums,
             is_followed: false,
+            monthly_listeners,
         }
     }
 
@@ -1610,40 +2300,69 @@ fn score_track_candidate(
     let ea = expected_artist.to_lowercase();
     let exp_combined = format!("{} {}", et, ea);
 
+    let strip_paren = |s: &str| -> String {
+        s.split('(').next().unwrap_or(s).split('[').next().unwrap_or(s).trim().to_string()
+    };
+    let core_et = strip_paren(&et);
+    let core_ct = strip_paren(&ct);
+    let core_et_toks = norm_tokens(&core_et);
+    let core_ct_toks = norm_tokens(&core_ct);
+    if !core_et_toks.is_empty() {
+        let core_hits = core_et_toks.iter().filter(|w| core_ct_toks.contains(w)).count();
+        if core_hits * 10 < core_et_toks.len() * 7 {
+            return -200;
+        }
+    }
+
     let mut score: i32 = 0;
 
-    if !et.is_empty() && ct.contains(&et) {
-        score += 45;
-    } else {
-        let et_toks = norm_tokens(&et);
-        if !et_toks.is_empty() {
-            let hits = et_toks.iter().filter(|w| ct.contains(w.as_str())).count();
-            if hits == 0 {
-                score -= 60;
-            } else {
-                score += ((hits * 35) / et_toks.len()) as i32;
-            }
+    let et_toks = norm_tokens(&et);
+    let ct_toks = norm_tokens(&ct);
+    if !et_toks.is_empty() && ct_toks == et_toks {
+        score += 65;
+    } else if !core_et.is_empty() && core_ct == core_et {
+        score += 55;
+    } else if !et.is_empty() && ct.contains(&et) {
+        score += 48;
+    } else if !et_toks.is_empty() {
+        let hits = et_toks.iter().filter(|w| ct_toks.contains(w)).count();
+        if hits == et_toks.len() {
+            score += 42;
+        } else if hits == 0 {
+            return -200;
+        } else {
+            score += ((hits * 25) / et_toks.len()) as i32;
         }
     }
 
     if !ea.is_empty() {
-        if cs.contains(&ea) || ct.contains(&ea) {
-            score += 45;
+        let aliases = split_artist_aliases(expected_artist);
+        let cs_clean = cs.replace(" - topic", "").trim().to_string();
+        let exact_or_sub = aliases
+            .iter()
+            .any(|al| cs_clean == *al || cs.contains(al.as_str()) || ct.contains(al.as_str()));
+        if cs_clean == ea || cs.contains(&ea) || ct.contains(&ea) || exact_or_sub {
+            score += 55;
         } else {
             let ea_toks = norm_tokens(&ea);
             let hits = ea_toks.iter().filter(|w| combined.contains(w.as_str())).count();
             if ea_toks.is_empty() || hits == 0 {
-                score -= 55;
+                score -= 75;
             } else if hits == ea_toks.len() {
-                score += 35;
+                score += 38;
             } else {
-                score += ((hits * 20) / ea_toks.len()) as i32;
+                score -= 20;
             }
         }
     }
 
+    if cs.contains(" - topic") || cs.contains("official") || ct.contains("official audio") {
+        score += 18;
+    }
+
     const REJECT_MODS: &[&str] = &[
         "cover",
+        "covered by",
         "karaoke",
         "instrumental",
         "nightcore",
@@ -1654,16 +2373,33 @@ fn score_track_candidate(
         "remix",
         "acoustic",
         "piano version",
+        "guitar cover",
+        "vocal cover",
+        "drum cover",
+        "bass cover",
+        "acapella",
+        "a cappella",
         "tribute",
         "reaction",
         "tutorial",
         "parody",
-        "guitar cover",
-        "vocal cover",
+        "lofi",
+        "lo-fi",
+        "mashup",
+        "bootleg",
+        "remake",
+        "soundalike",
+        "music box",
+        "8-bit",
+        "8 bit",
+        "phonk",
+        "tiktok",
+        "live",
+        "unplugged",
     ];
     for m in REJECT_MODS {
         if combined.contains(m) && !exp_combined.contains(m) {
-            score -= 90;
+            score -= 120;
             break;
         }
     }
@@ -1677,6 +2413,7 @@ fn score_track_candidate(
         "unplugged",
         "radio edit",
         "extended",
+        "cover",
     ];
     for vm in VERSION_MODS {
         if et.contains(vm) {
@@ -1691,11 +2428,11 @@ fn score_track_candidate(
     if expected_dur_sec > 0 && cand.duration_sec > 0 {
         let diff = expected_dur_sec.abs_diff(cand.duration_sec);
         if diff <= 8 {
-            score += 20;
+            score += 25;
         } else if diff <= 20 {
-            score += 5;
+            score += 8;
         } else if diff > 40 {
-            score -= 40;
+            score -= 45;
         }
     }
 
@@ -1708,48 +2445,63 @@ fn innertube_search_verified_video_id(
     expected_artist: &str,
     expected_dur_sec: u32,
 ) -> Option<String> {
-    let query = format!("{} {}", expected_artist, expected_title).trim().to_string();
-    let mut best: Option<(i32, String)> = None;
-
-    let ytm_body = serde_json::json!({
-        "query": query,
-        "params": "EgWKAQIIAWoMEAMQBBAJEAoQBRAV",
-        "context": {
-            "client": {
-                "clientName": "WEB_REMIX",
-                "clientVersion": "1.20250303.01.00",
-                "hl": "en",
-                "gl": "US"
+    let aliases = split_artist_aliases(expected_artist);
+    let mut queries = Vec::new();
+    if aliases.is_empty() {
+        queries.push(expected_title.trim().to_string());
+    } else {
+        queries.push(format!("{} {}", aliases.join(" "), expected_title).trim().to_string());
+        for al in aliases.iter().rev() {
+            let q = format!("{} {}", al, expected_title).trim().to_string();
+            if !queries.contains(&q) {
+                queries.push(q);
             }
         }
-    });
-    if let Ok(resp) = agent
-        .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
-        .set("Content-Type", "application/json")
-        .set("User-Agent", "Mozilla/5.0")
-        .set("Origin", "https://music.youtube.com")
-        .set("Referer", "https://music.youtube.com/")
-        .send_json(ytm_body)
-    {
-        if let Ok(json) = resp.into_json::<serde_json::Value>() {
-            let mut cands = Vec::new();
-            collect_search_candidates(&json, &mut cands);
-            for c in &cands {
-                let sc = score_track_candidate(c, expected_title, expected_artist, expected_dur_sec);
-                if best.as_ref().map_or(true, |(bs, _)| sc > *bs) {
-                    best = Some((sc, c.video_id.clone()));
+    }
+    let mut best: Option<(i32, String)> = None;
+
+    for q in queries.iter().take(3) {
+        let ytm_body = serde_json::json!({
+            "query": q,
+            "params": "EgWKAQIIAWoMEAMQBBAJEAoQBRAV",
+            "context": {
+                "client": {
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": "1.20250303.01.00",
+                    "hl": "en",
+                    "gl": "US"
                 }
             }
-            if let Some((sc, ref id)) = best {
-                if sc >= 35 {
-                    return Some(id.clone());
+        });
+        if let Ok(resp) = agent
+            .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .set("Content-Type", "application/json")
+            .set("User-Agent", "Mozilla/5.0")
+            .set("Origin", "https://music.youtube.com")
+            .set("Referer", "https://music.youtube.com/")
+            .send_json(ytm_body)
+        {
+            if let Ok(json) = resp.into_json::<serde_json::Value>() {
+                let mut cands = Vec::new();
+                collect_search_candidates(&json, &mut cands);
+                for c in &cands {
+                    let sc = score_track_candidate(c, expected_title, expected_artist, expected_dur_sec);
+                    if best.as_ref().map_or(true, |(bs, _)| sc > *bs) {
+                        best = Some((sc, c.video_id.clone()));
+                    }
+                }
+                if let Some((sc, ref id)) = best {
+                    if sc >= 80 {
+                        return Some(id.clone());
+                    }
                 }
             }
         }
     }
 
+    let primary_q = queries.first().cloned().unwrap_or_default();
     let yt_body = serde_json::json!({
-        "query": format!("{} official audio", query),
+        "query": format!("{} official audio", primary_q),
         "context": {
             "client": {
                 "clientName": "WEB",
@@ -1777,7 +2529,7 @@ fn innertube_search_verified_video_id(
         }
     }
 
-    best.map(|(_, id)| id)
+    best.filter(|(sc, _)| *sc >= 30).map(|(_, id)| id)
 }
 
 fn download_range_chunked(
@@ -1954,6 +2706,171 @@ fn innertube_player_audio_url(
     None
 }
 
+fn normalize_search_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_space = true;
+    for ch in s.chars() {
+        if ch.is_alphanumeric() {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_space = false;
+        } else if matches!(ch, '\'' | '\u{2019}' | '`') {
+            continue;
+        } else if !prev_space {
+            out.push(' ');
+            prev_space = true;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn variant_tag_for_dedupe(title: &str) -> &'static str {
+    let low = title.to_lowercase();
+    if low.contains("slowed") || low.contains("reverb") {
+        "slowed"
+    } else if low.contains("sped up") || low.contains("nightcore") {
+        "spedup"
+    } else if low.contains("acoustic") || low.contains("stripped") {
+        "acoustic"
+    } else if low.contains("live") {
+        "live"
+    } else if low.contains("remix") {
+        "remix"
+    } else if low.contains("instrumental") || low.contains("karaoke") {
+        "inst"
+    } else if low.contains("demo") {
+        "demo"
+    } else {
+        "studio"
+    }
+}
+
+fn search_relevance_score(track: &Track, query: &str) -> i32 {
+    let q_norm = normalize_search_text(query);
+    if q_norm.is_empty() {
+        return 0;
+    }
+    let t_norm = normalize_search_text(&track.title);
+    let a_norm = normalize_search_text(&track.artist);
+    let combined = format!("{} {}", t_norm, a_norm);
+
+    let mut score = 0i32;
+
+    if t_norm == q_norm {
+        score += 120;
+    } else if t_norm.starts_with(&q_norm) {
+        score += 75;
+    } else if t_norm.contains(&q_norm) {
+        score += 45;
+    }
+
+    if a_norm == q_norm {
+        score += 95;
+    } else if a_norm.starts_with(&q_norm) {
+        score += 55;
+    } else if a_norm.contains(&q_norm) {
+        score += 35;
+    }
+
+    let q_tokens: Vec<&str> = q_norm.split_whitespace().collect();
+    if !q_tokens.is_empty() {
+        let mut matched_title = 0usize;
+        let mut matched_artist = 0usize;
+        let mut matched_any = 0usize;
+        let t_words: Vec<&str> = t_norm.split_whitespace().collect();
+        let a_words: Vec<&str> = a_norm.split_whitespace().collect();
+        for tok in &q_tokens {
+            let in_t = t_words.iter().any(|w| *w == *tok || (tok.len() >= 3 && w.starts_with(tok)));
+            let in_a = a_words.iter().any(|w| *w == *tok || (tok.len() >= 3 && w.starts_with(tok)));
+            if in_t {
+                matched_title += 1;
+            }
+            if in_a {
+                matched_artist += 1;
+            }
+            if in_t || in_a || combined.contains(tok) {
+                matched_any += 1;
+            }
+        }
+        let cov = (matched_any * 100) / q_tokens.len();
+        score += cov as i32;
+        if matched_title > 0 && matched_artist > 0 {
+            score += 90;
+        }
+        if matched_any == q_tokens.len() {
+            score += 65;
+        }
+        if matched_any == 0 {
+            score -= 80;
+        }
+    }
+
+    let unrequested_penalties = [
+        "slowed",
+        "reverb",
+        "bass boosted",
+        "sped up",
+        "nightcore",
+        "karaoke",
+        "instrumental",
+        "tribute",
+        "8d",
+        "lullaby",
+        "piano cover",
+        "cover",
+        "acoustic",
+        "stripped",
+        "live",
+        "remix",
+    ];
+    let t_low = track.title.to_lowercase();
+    for kw in unrequested_penalties {
+        if t_low.contains(kw) && !q_norm.contains(kw) {
+            score -= if matches!(kw, "slowed" | "reverb" | "bass boosted" | "karaoke" | "tribute" | "lullaby") {
+                95
+            } else {
+                40
+            };
+        }
+    }
+
+    if track.artwork_url.is_some() {
+        score += 8;
+    }
+    if track.duration > 30.0 {
+        score += 6;
+    }
+    score
+}
+
+fn dedupe_and_rank_search_tracks(tracks: Vec<Track>, query: &str, max_tracks: usize) -> Vec<Track> {
+    let mut scored: Vec<(i32, Track)> = tracks
+        .into_iter()
+        .map(|t| (search_relevance_score(&t, query), t))
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let mut seen = std::collections::HashSet::<(String, String, &'static str)>::new();
+    let mut out = Vec::with_capacity(max_tracks.min(scored.len()));
+    for (_, tr) in scored {
+        let t_base = tr.title.split('(').next().unwrap_or(&tr.title).split('[').next().unwrap_or(&tr.title);
+        let a_base = tr.artist.split(',').next().unwrap_or(&tr.artist).split('&').next().unwrap_or(&tr.artist);
+        let key = (
+            normalize_search_text(t_base),
+            normalize_search_text(a_base),
+            variant_tag_for_dedupe(&tr.title),
+        );
+        if seen.insert(key) {
+            out.push(tr);
+            if out.len() >= max_tracks {
+                break;
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1980,12 +2897,12 @@ mod tests {
         );
 
         let synth_track = Track::new("ytdlp-sweater-weather", "Sweater Weather", "The Neighbourhood");
-        assert_eq!(
-            track_ytdlp_target(&synth_track),
-            (
-                "https://music.youtube.com/search?q=The+Neighbourhood+Sweater+Weather#songs".to_string(),
-                true
-            )
+        let (url, is_search) = track_ytdlp_target(&synth_track);
+        assert!(
+            url.starts_with("https://music.youtube.com/watch?v=") && !is_search,
+            "expected verified watch URL, got ({}, {})",
+            url,
+            is_search
         );
     }
 
@@ -2038,6 +2955,32 @@ mod tests {
         assert_eq!(clean_search_title("A New Kind of Love (Demo)"), "A New Kind of Love (Demo)");
         assert_eq!(clean_search_title("Song Title (feat. Guest)"), "Song Title");
 
+        let frou_demo = SearchCandidate {
+            video_id: "11111111111".into(),
+            title: "A New Kind of Love (Demo)".into(),
+            subtitle: "Frou Frou • 3:29".into(),
+            duration_sec: 209,
+        };
+        let wrong_guy = SearchCandidate {
+            video_id: "22222222222".into(),
+            title: "Something Else".into(),
+            subtitle: "Guy Sigsworth • 3:40".into(),
+            duration_sec: 220,
+        };
+        let s_demo = score_track_candidate(
+            &frou_demo,
+            "A New Kind of Love (Demo)",
+            "Guy Sigsworth, Imogen Heap & Frou Frou",
+            209,
+        );
+        let s_wrong = score_track_candidate(
+            &wrong_guy,
+            "A New Kind of Love (Demo)",
+            "Guy Sigsworth, Imogen Heap & Frou Frou",
+            209,
+        );
+        assert!(s_demo > s_wrong + 100, "frou_demo ({}) should crush wrong_guy ({})", s_demo, s_wrong);
+
         let studio = SearchCandidate {
             video_id: "studio11111".into(),
             title: "A New Kind of Love".into(),
@@ -2053,5 +2996,44 @@ mod tests {
         let s_studio = score_track_candidate(&studio, "A New Kind of Love (Demo)", "Frou Frou", 201);
         let s_demo = score_track_candidate(&demo, "A New Kind of Love (Demo)", "Frou Frou", 201);
         assert!(s_demo > s_studio + 60, "demo ({}) should beat studio ({})", s_demo, s_studio);
+    }
+
+    #[test]
+    fn test_live_new_kind_of_love() {
+        let mut tr = Track::new(
+            "stream-839cd024-d8c2-4066-878a-ff77c86669f1",
+            "A New Kind of Love (Demo)",
+            "Guy Sigsworth, Imogen Heap & Frou Frou",
+        );
+        tr.duration = 259.073;
+        let (url, is_search) = track_ytdlp_target(&tr);
+        println!("RESOLVED TARGET: url={} is_search={}", url, is_search);
+        assert!(url.contains("watch?v="), "expected watch?v= URL, got {}", url);
+    }
+
+    #[test]
+    fn test_search_regression_white_girl_and_christmas_kids() {
+        let tmp = std::env::temp_dir().join("uphold_test_search_reg");
+        let service = YtDlpService::new("yt-dlp", &tmp);
+
+        let wg = service.search("White Girl Shy Glizzy", 25).expect("search should succeed");
+        assert!(
+            wg.tracks.iter().take(5).any(|t| {
+                t.title.to_lowercase().contains("white girl")
+                    && t.artist.to_lowercase().contains("shy glizzy")
+            }),
+            "expected 'White Girl' by Shy Glizzy in top 5, got: {:?}",
+            wg.tracks.iter().take(5).map(|t| (&t.title, &t.artist)).collect::<Vec<_>>()
+        );
+
+        let ck = service.search("Christmas Kids ROAR", 25).expect("search should succeed");
+        assert!(
+            ck.tracks.iter().take(3).any(|t| {
+                t.title.to_lowercase().contains("christmas kids")
+                    && t.artist.to_lowercase().contains("roar")
+            }),
+            "expected 'Christmas Kids' by ROAR in top 3, got: {:?}",
+            ck.tracks.iter().take(5).map(|t| (&t.title, &t.artist)).collect::<Vec<_>>()
+        );
     }
 }

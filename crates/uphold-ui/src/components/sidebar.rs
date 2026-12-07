@@ -7,6 +7,7 @@ use crate::widgets::{self, Icon};
 pub enum NavView {
     Home,
     Explore,
+    ListenTogether,
     Search,
     Library,
     RecentlyPlayed,
@@ -18,7 +19,9 @@ pub enum NavView {
     AlbumDetail,
     LocalMusic,
     PlaylistTransfer,
+    Encore,
     Settings,
+    Credits,
 }
 
 pub fn render_sidebar(
@@ -33,6 +36,7 @@ pub fn render_sidebar(
     playlists: &[uphold_core::models::Playlist],
     selected_playlist_id: &mut Option<String>,
     on_create_playlist: &mut bool,
+    on_submit_search: &mut bool,
 ) {
     let full = ui.max_rect();
     if palette.is_liquid {
@@ -98,24 +102,45 @@ pub fn render_sidebar(
             Icon::Search,
             palette.text_dim,
         );
-        let edit_rect = Rect::from_min_max(pos2(rect.min.x + 32.0, rect.min.y + 8.0), pos2(rect.max.x - 48.0, rect.max.y - 6.0));
+        let sb_font = FontId::proportional(13.0);
+        let sb_row_h = ui.fonts(|f| f.row_height(&sb_font));
+        let edit_rect = Rect::from_min_max(
+            pos2(rect.min.x + 32.0, rect.center().y - sb_row_h * 0.5),
+            pos2(rect.max.x - 48.0, rect.center().y + sb_row_h * 0.5),
+        );
         let resp = ui.put(
             edit_rect,
             egui::TextEdit::singleline(search_query)
-                .hint_text(egui::RichText::new("Search...").color(palette.text_dim))
+                .hint_text(egui::RichText::new(crate::i18n::t("Search music...")).color(palette.text_dim))
                 .text_color(palette.text_primary)
+                .font(sb_font)
                 .frame(false),
         );
         let kbd_rect = Rect::from_center_size(pos2(rect.max.x - 24.0, rect.center().y), vec2(36.0, 18.0));
-        ui.painter().rect_filled(kbd_rect, 5.0, Color32::from_white_alpha(12));
-        ui.painter().text(kbd_rect.center(), Align2::CENTER_CENTER, "Ctrl K", FontId::proportional(9.5), palette.text_dim);
-        if resp.changed() || resp.gained_focus() {
+        ui.painter().rect_filled(
+            kbd_rect,
+            5.0,
+            if palette.is_liquid { Color32::from_rgba_unmultiplied(12, 18, 34, 88) } else { Color32::from_white_alpha(12) },
+        );
+        ui.painter().text(
+            kbd_rect.center(),
+            Align2::CENTER_CENTER,
+            "Ctrl K",
+            FontId::proportional(9.5),
+            if palette.is_liquid { palette.text_secondary } else { palette.text_dim },
+        );
+        let enter_pressed = (resp.lost_focus() || resp.has_focus())
+            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if resp.changed() || resp.gained_focus() || enter_pressed {
             *current_view = NavView::Search;
+        }
+        if enter_pressed && !search_query.trim().is_empty() {
+            *on_submit_search = true;
         }
     });
 
     ui.add_space(10.0);
-    let footer_h = 54.0;
+    let footer_h = 176.0;
     let scroll_max_h = (full.max.y - ui.cursor().min.y - footer_h - 6.0).max(60.0);
     let thumbs = ["night_drive", "your_essentials", "currents", "alt_ctrl", "dracula"];
 
@@ -131,6 +156,8 @@ pub fn render_sidebar(
             let frame_nr = ui.ctx().cumulative_pass_nr();
             let target_rel_opt = ui.ctx().data_mut(|d| d.get_temp::<f32>(target_pill_id));
             let hover_opt = ui.ctx().data_mut(|d| d.get_temp::<(u64, f32, f32)>(hover_pill_id));
+            let in_scroll_nav = !matches!(*current_view, NavView::Settings | NavView::Credits);
+            if in_scroll_nav {
             if let Some(target_rel) = target_rel_opt {
                 let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
                 let cur_rel = ui.ctx().data_mut(|d| d.get_temp::<f32>(pill_id).unwrap_or(target_rel));
@@ -163,15 +190,11 @@ pub fn render_sidebar(
                         0.0,
                     );
                 } else {
-                    ui.painter().rect_filled(pill_rect, pill_r, widgets::with_alpha(palette.accent, 36));
-                    widgets::glass_surface(
-                        ui.painter(),
+                    ui.painter().rect_filled(pill_rect, pill_r, widgets::with_alpha(palette.accent, 42));
+                    ui.painter().rect_stroke(
                         pill_rect,
                         pill_r,
-                        true,
-                        false,
-                        Color32::from_white_alpha(14),
-                        Color32::from_white_alpha(38),
+                        Stroke::new(1.0_f32, widgets::with_alpha(palette.accent, 90)),
                     );
                     let bar = Rect::from_min_max(
                         pos2(pill_rect.min.x + 1.0, pill_rect.min.y + 8.0),
@@ -180,19 +203,22 @@ pub fn render_sidebar(
                     ui.painter().rect_filled(bar, 2.0, palette.accent);
                 }
             }
+            }
 
-            section(ui, "DISCOVER", palette, pad);
-            nav_item(ui, Icon::Home, "Home", NavView::Home, current_view, palette, None, pad, inner_w, origin_y);
-            nav_item(ui, Icon::Explore, "Explore", NavView::Explore, current_view, palette, None, pad, inner_w, origin_y);
+            section(ui, crate::i18n::t("DISCOVER"), palette, pad);
+            nav_item(ui, Icon::Home, crate::i18n::t("Home"), NavView::Home, current_view, palette, None, pad, inner_w, origin_y);
+            nav_item(ui, Icon::Explore, crate::i18n::t("Explore"), NavView::Explore, current_view, palette, None, pad, inner_w, origin_y);
+            nav_item(ui, Icon::Disc, crate::i18n::t("Listen Together"), NavView::ListenTogether, current_view, palette, None, pad, inner_w, origin_y);
 
-            section(ui, "YOUR LIBRARY", palette, pad);
-            nav_item(ui, Icon::Clock, "Recently Played", NavView::RecentlyPlayed, current_view, palette, None, pad, inner_w, origin_y);
-            nav_item(ui, Icon::Note, "Songs", NavView::Library, current_view, palette, None, pad, inner_w, origin_y);
-            nav_item(ui, Icon::Mic, "Artists", NavView::Artists, current_view, palette, None, pad, inner_w, origin_y);
-            nav_item(ui, Icon::Disc, "Albums", NavView::Albums, current_view, palette, None, pad, inner_w, origin_y);
-            nav_item(ui, Icon::Heart, "Liked Songs", NavView::LikedSongs, current_view, palette, Some(liked_count), pad, inner_w, origin_y);
-            nav_item(ui, Icon::Folder, "Local Files", NavView::LocalMusic, current_view, palette, Some(local_count), pad, inner_w, origin_y);
-            nav_item(ui, Icon::Transfer, "Import Playlist", NavView::PlaylistTransfer, current_view, palette, None, pad, inner_w, origin_y);
+            section(ui, crate::i18n::t("YOUR LIBRARY"), palette, pad);
+            nav_item(ui, Icon::Clock, crate::i18n::t("Recently Played"), NavView::RecentlyPlayed, current_view, palette, None, pad, inner_w, origin_y);
+            nav_item(ui, Icon::Stats, "Encore", NavView::Encore, current_view, palette, None, pad, inner_w, origin_y);
+            nav_item(ui, Icon::Note, crate::i18n::t("Songs"), NavView::Library, current_view, palette, None, pad, inner_w, origin_y);
+            nav_item(ui, Icon::Mic, crate::i18n::t("Artists"), NavView::Artists, current_view, palette, None, pad, inner_w, origin_y);
+            nav_item(ui, Icon::Disc, crate::i18n::t("Albums"), NavView::Albums, current_view, palette, None, pad, inner_w, origin_y);
+            nav_item(ui, Icon::Heart, crate::i18n::t("Liked Songs"), NavView::LikedSongs, current_view, palette, Some(liked_count), pad, inner_w, origin_y);
+            nav_item(ui, Icon::Folder, crate::i18n::t("Local Files"), NavView::LocalMusic, current_view, palette, Some(local_count), pad, inner_w, origin_y);
+            nav_item(ui, Icon::Transfer, crate::i18n::t("Import Playlist"), NavView::PlaylistTransfer, current_view, palette, None, pad, inner_w, origin_y);
 
             ui.add_space(14.0);
             ui.horizontal(|ui| {
@@ -200,7 +226,7 @@ pub fn render_sidebar(
                 if ui
                     .add(
                         egui::Label::new(
-                            egui::RichText::new("Playlists")
+                            egui::RichText::new(crate::i18n::t("Playlists"))
                                 .family(widgets::semibold())
                                 .size(12.0)
                                 .color(if *current_view == NavView::Playlists && selected_playlist_id.is_none() {
@@ -220,7 +246,7 @@ pub fn render_sidebar(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(pad);
                     if widgets::icon_button(ui, Icon::Plus, 22.0, palette.text_dim, palette.text_primary)
-                        .on_hover_text("New playlist")
+                        .on_hover_text(crate::i18n::t("New Playlist"))
                         .clicked()
                     {
                         *on_create_playlist = true;
@@ -239,14 +265,14 @@ pub fn render_sidebar(
                     ui.painter().text(
                         pos2(rect.min.x + 10.0, rect.min.y + 16.0),
                         Align2::LEFT_CENTER,
-                        "No playlists yet",
+                        crate::i18n::t("No playlists yet"),
                         FontId::new(12.0, widgets::semibold()),
                         palette.text_secondary,
                     );
                     ui.painter().text(
                         pos2(rect.min.x + 10.0, rect.min.y + 33.0),
                         Align2::LEFT_CENTER,
-                        "Click + to create one",
+                        crate::i18n::t("Click + to create one"),
                         FontId::proportional(11.0),
                         palette.text_dim,
                     );
@@ -300,13 +326,43 @@ pub fn render_sidebar(
             ui.add_space(10.0);
         });
 
-    let bottom = Rect::from_min_max(pos2(full.min.x + pad, full.max.y - 46.0), pos2(full.max.x - pad, full.max.y - 10.0));
+    let profile_rect = Rect::from_min_max(pos2(full.min.x + pad, full.max.y - 166.0), pos2(full.max.x - pad, full.max.y - 130.0));
+    let bottom = Rect::from_min_max(pos2(full.min.x + pad, full.max.y - 124.0), pos2(full.max.x - pad, full.max.y - 88.0));
+    let credits_rect = Rect::from_min_max(pos2(full.min.x + pad, full.max.y - 84.0), pos2(full.max.x - pad, full.max.y - 48.0));
+    let donate_rect = Rect::from_min_max(pos2(full.min.x + pad, full.max.y - 44.0), pos2(full.max.x - pad, full.max.y - 8.0));
     if !palette.is_liquid {
         ui.painter().line_segment(
-            [pos2(full.min.x, bottom.min.y - 8.0), pos2(full.max.x - 1.0, bottom.min.y - 8.0)],
+            [pos2(full.min.x, profile_rect.min.y - 6.0), pos2(full.max.x - 1.0, profile_rect.min.y - 6.0)],
             Stroke::new(1.0_f32, palette.border),
         );
     }
+    let display_name = if _user_name.trim().is_empty() {
+        crate::i18n::t("Guest")
+    } else {
+        _user_name.trim()
+    };
+    let avatar_c = pos2(profile_rect.min.x + 20.0, profile_rect.center().y);
+    ui.painter().circle_filled(avatar_c, 12.0, Color32::from_white_alpha(20));
+    widgets::paint_icon(
+        ui.painter(),
+        Rect::from_center_size(avatar_c, vec2(13.5, 13.5)),
+        Icon::User,
+        palette.text_primary,
+    );
+    let name_clip = Rect::from_min_max(
+        pos2(profile_rect.min.x + 40.0, profile_rect.min.y),
+        pos2(profile_rect.max.x - 8.0, profile_rect.max.y),
+    );
+    let name_galley = ui.painter().layout_no_wrap(
+        display_name.to_string(),
+        FontId::new(13.0, widgets::semibold()),
+        palette.text_primary,
+    );
+    ui.painter().with_clip_rect(name_clip).galley(
+        pos2(name_clip.min.x, profile_rect.center().y - name_galley.size().y / 2.0),
+        name_galley,
+        palette.text_primary,
+    );
     let settings_resp = ui.interact(bottom, ui.id().with("settings_footer_btn"), Sense::click());
     let active = *current_view == NavView::Settings;
     let act_t = ui.ctx().animate_bool_with_time(ui.id().with("nav_act_settings"), active, 0.16);
@@ -340,12 +396,91 @@ pub fn render_sidebar(
     ui.painter().text(
         pos2(bottom.min.x + 40.0, bottom.center().y),
         Align2::LEFT_CENTER,
-        "Settings",
+        crate::i18n::t("Settings"),
         FontId::new(13.5, if active { widgets::semibold() } else { egui::FontFamily::Proportional }),
         text_col,
     );
     if settings_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         *current_view = NavView::Settings;
+    }
+
+    let credits_resp = ui.interact(credits_rect, ui.id().with("credits_footer_btn"), Sense::click());
+    let c_active = *current_view == NavView::Credits;
+    let c_act_t = ui.ctx().animate_bool_with_time(ui.id().with("nav_act_credits"), c_active, 0.16);
+    let c_hov_t = ui.ctx().animate_bool_with_time(ui.id().with("nav_hov_credits"), credits_resp.hovered(), 0.14);
+    if palette.is_liquid {
+        let sq = crate::liquid_glass::spring_squash(ui, credits_resp.id.with("lg_sq"), credits_resp.is_pointer_button_down_on(), credits_resp.hovered());
+        let draw_cr = crate::liquid_glass::squash_rect(credits_rect, sq);
+        if c_active || credits_resp.hovered() {
+            crate::liquid_glass::paint_liquid_group(
+                ui.painter(),
+                draw_cr,
+                &[crate::liquid_glass::GlassPrim::rounded(draw_cr, 14.0)],
+                0.0,
+                credits_resp.hovered(),
+                sq.max(0.0),
+            );
+        }
+    } else if c_act_t > 0.01 {
+        ui.painter().rect_filled(credits_rect, 9.0, widgets::with_alpha(palette.accent, (34.0 * c_act_t) as u8));
+    } else if c_hov_t > 0.01 {
+        ui.painter().rect_filled(credits_rect, 9.0, Color32::from_white_alpha((10.0 * c_hov_t) as u8));
+    }
+    let c_icon_col = widgets::mix(widgets::mix(palette.text_secondary, palette.text_primary, c_hov_t), palette.accent, c_act_t);
+    let c_text_col = widgets::mix(palette.text_secondary, palette.text_primary, c_hov_t.max(c_act_t));
+    widgets::paint_icon(
+        ui.painter(),
+        Rect::from_center_size(pos2(credits_rect.min.x + 20.0, credits_rect.center().y), vec2(15.5, 15.5)),
+        Icon::Info,
+        c_icon_col,
+    );
+    ui.painter().text(
+        pos2(credits_rect.min.x + 40.0, credits_rect.center().y),
+        Align2::LEFT_CENTER,
+        crate::i18n::t("Credits"),
+        FontId::new(13.5, if c_active { widgets::semibold() } else { egui::FontFamily::Proportional }),
+        c_text_col,
+    );
+    if credits_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        *current_view = NavView::Credits;
+    }
+
+    let donate_resp = ui.interact(donate_rect, ui.id().with("donate_footer_btn"), Sense::click());
+    let d_hov_t = ui.ctx().animate_bool_with_time(ui.id().with("nav_hov_donate"), donate_resp.hovered(), 0.14);
+    if palette.is_liquid {
+        let sq = crate::liquid_glass::spring_squash(ui, donate_resp.id.with("lg_sq"), donate_resp.is_pointer_button_down_on(), donate_resp.hovered());
+        let draw_dn = crate::liquid_glass::squash_rect(donate_rect, sq);
+        if donate_resp.hovered() {
+            crate::liquid_glass::paint_liquid_group(
+                ui.painter(),
+                draw_dn,
+                &[crate::liquid_glass::GlassPrim::rounded(draw_dn, 14.0)],
+                0.0,
+                true,
+                sq.max(0.0),
+            );
+        }
+    } else if d_hov_t > 0.01 {
+        ui.painter().rect_filled(donate_rect, 9.0, Color32::from_white_alpha((10.0 * d_hov_t) as u8));
+    }
+    let d_icon_col = widgets::mix(palette.text_secondary, palette.accent, d_hov_t);
+    let d_text_col = widgets::mix(palette.text_secondary, palette.text_primary, d_hov_t);
+    ui.painter().text(
+        pos2(donate_rect.min.x + 20.0, donate_rect.center().y),
+        Align2::CENTER_CENTER,
+        "$",
+        FontId::new(15.5, widgets::bold()),
+        d_icon_col,
+    );
+    ui.painter().text(
+        pos2(donate_rect.min.x + 40.0, donate_rect.center().y),
+        Align2::LEFT_CENTER,
+        crate::i18n::t("Donate"),
+        FontId::new(13.5, egui::FontFamily::Proportional),
+        d_text_col,
+    );
+    if donate_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab("https://ko-fi.com/4pixels"));
     }
 }
 
@@ -398,7 +533,7 @@ fn nav_item(
             ui.painter().rect_filled(rect, 10.0, Color32::from_white_alpha((12.0 * hov_t) as u8));
         }
 
-        let icon_col = widgets::mix(widgets::mix(palette.text_secondary, palette.text_primary, hov_t), palette.accent, act_t);
+        let icon_col = widgets::mix(widgets::mix(palette.text_secondary, palette.text_primary, hov_t), Color32::WHITE, act_t);
         let text_col = widgets::mix(palette.text_secondary, palette.text_primary, hov_t.max(act_t));
         let shift_x = hov_t * 2.0 * (1.0 - act_t);
         let icon_s = 1.0 - 0.10 * prs_t;

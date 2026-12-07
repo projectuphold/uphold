@@ -18,12 +18,46 @@ use winit::platform::android::EventLoopBuilderExtAndroid;
 #[cfg(target_os = "android")]
 struct AndroidBridge {
     vm: jni::JavaVM,
-    activity: jni::objects::GlobalRef,
+    activity: Option<jni::objects::GlobalRef>,
     service_class: Option<jni::objects::GlobalRef>,
 }
 
 #[cfg(target_os = "android")]
 static ANDROID_BRIDGE: OnceLock<Mutex<Option<AndroidBridge>>> = OnceLock::new();
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_uphold_music_UpholdMediaService_ensureHeadlessAudio(
+    mut env: jni::JNIEnv,
+    service_class: jni::objects::JClass,
+    data_dir: jni::objects::JString,
+) {
+    let dir_str: String = match env.get_string(&data_dir) {
+        Ok(s) => s.into(),
+        Err(_) => return,
+    };
+    if let Ok(vm) = env.get_java_vm() {
+        let svc_ref = env.new_global_ref(&service_class).ok();
+        let slot = ANDROID_BRIDGE.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = slot.lock() {
+            if guard.is_none() {
+                *guard = Some(AndroidBridge {
+                    vm,
+                    activity: None,
+                    service_class: svc_ref,
+                });
+                set_media_metadata_callback(send_metadata_to_android);
+                set_android_snapshot_callback(send_snapshot_to_android);
+                set_android_browse_callback(send_browse_to_android);
+            } else if let Some(ref mut b) = *guard {
+                if b.service_class.is_none() {
+                    b.service_class = svc_ref;
+                }
+            }
+        }
+    }
+    uphold_ui::ensure_headless_background_audio(PathBuf::from(dir_str));
+}
 
 #[cfg(target_os = "android")]
 #[no_mangle]
@@ -105,7 +139,9 @@ fn send_metadata_to_android(title: &str, artist: &str, playing: bool) {
         title: title.to_string(),
         artist: artist.to_string(),
         album: String::new(),
+        prev_lyric: String::new(),
         active_lyric: String::new(),
+        next_lyric: String::new(),
         cover_path: String::new(),
         playing,
         buffering: false,
@@ -135,19 +171,29 @@ fn send_snapshot_to_android(snap: &AndroidMediaSnapshot, pos_ms: i64) {
         let jtitle = env.new_string(&snap.title)?;
         let jartist = env.new_string(&snap.artist)?;
         let jalbum = env.new_string(&snap.album)?;
+        let jprev_lyric = env.new_string(&snap.prev_lyric)?;
         let jlyric = env.new_string(&snap.active_lyric)?;
+        let jnext_lyric = env.new_string(&snap.next_lyric)?;
         let jcover = env.new_string(&snap.cover_path)?;
+        let null_ctx = jni::objects::JObject::null();
+        let ctx_obj = bridge
+            .activity
+            .as_ref()
+            .map(|a| a.as_obj())
+            .unwrap_or(&null_ctx);
         let svc_cls: &jni::objects::JClass<'_> = svc_ref.as_obj().into();
         let _ = env.call_static_method(
             svc_cls,
             "updateSnapshot",
-            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZJJ)V",
+            "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZJJ)V",
             &[
-                jni::objects::JValue::Object(bridge.activity.as_obj()),
+                jni::objects::JValue::Object(ctx_obj),
                 jni::objects::JValue::Object(&jtitle),
                 jni::objects::JValue::Object(&jartist),
                 jni::objects::JValue::Object(&jalbum),
+                jni::objects::JValue::Object(&jprev_lyric),
                 jni::objects::JValue::Object(&jlyric),
+                jni::objects::JValue::Object(&jnext_lyric),
                 jni::objects::JValue::Object(&jcover),
                 jni::objects::JValue::Bool(if snap.playing { 1 } else { 0 }),
                 jni::objects::JValue::Bool(if snap.buffering { 1 } else { 0 }),
@@ -238,7 +284,7 @@ fn init_android_services(app: &android_activity::AndroidApp) {
                 if let Ok(mut guard) = slot.lock() {
                     *guard = Some(AndroidBridge {
                         vm: vm_ref,
-                        activity: global_act,
+                        activity: Some(global_act),
                         service_class: cached_service_class,
                     });
                 }
@@ -306,8 +352,11 @@ fn stop_android_services() {
         return;
     };
     let result: jni::errors::Result<()> = (|| {
+        let Some(ref act) = bridge.activity else {
+            return Ok(());
+        };
         let class_loader = env
-            .call_method(bridge.activity.as_obj(), "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+            .call_method(act.as_obj(), "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
             .l()?;
         let svc_name = env.new_string("com.uphold.music.UpholdMediaService")?;
         let svc_class_obj = env
@@ -322,12 +371,12 @@ fn stop_android_services() {
             "android/content/Intent",
             "(Landroid/content/Context;Ljava/lang/Class;)V",
             &[
-                jni::objects::JValue::Object(bridge.activity.as_obj()),
+                jni::objects::JValue::Object(act.as_obj()),
                 jni::objects::JValue::Object(&svc_class_obj),
             ],
         )?;
         let _ = env.call_method(
-            bridge.activity.as_obj(),
+            act.as_obj(),
             "stopService",
             "(Landroid/content/Intent;)Z",
             &[jni::objects::JValue::Object(&intent)],
@@ -353,8 +402,11 @@ fn open_android_file_picker() {
     let Ok(mut env) = bridge.vm.attach_current_thread() else {
         return;
     };
+    let Some(ref act) = bridge.activity else {
+        return;
+    };
     let res = env.call_method(
-        bridge.activity.as_obj(),
+        act.as_obj(),
         "openPlaylistFilePicker",
         "()V",
         &[],
@@ -370,9 +422,10 @@ fn read_android_clipboard_jni() -> Option<String> {
     let guard = slot.lock().ok()?;
     let bridge = guard.as_ref()?;
     let mut env = bridge.vm.attach_current_thread().ok()?;
+    let act = bridge.activity.as_ref()?;
     let val = env
         .call_method(
-            bridge.activity.as_obj(),
+            act.as_obj(),
             "readClipboardText",
             "()Ljava/lang/String;",
             &[],

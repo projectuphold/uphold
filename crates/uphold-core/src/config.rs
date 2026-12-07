@@ -1,5 +1,9 @@
 use crate::error::{Result, UpholdError};
-use crate::models::{AudioQuality, ThemeMode};
+use crate::models::{
+    AudioQuality, AudioSourceProvider, CustomBgStyle, CustomPlayerStyle, LyricColorMode,
+    LyricsProvider, MetadataSourceProvider, PlayerAppearance, ReverbPreset, SavedCustomPlayer,
+    SavedCustomTheme, ThemeMode,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -25,14 +29,32 @@ pub struct GeneralConfig {
     pub notifications_enabled: bool,
     #[serde(default = "default_true")]
     pub discord_rpc_enabled: bool,
+    #[serde(default = "default_true")]
+    pub dynamic_island_enabled: bool,
+    #[serde(default = "default_true")]
+    pub collect_listening_stats: bool,
+    #[serde(default = "default_true")]
+    pub sync_listening_stats: bool,
     #[serde(default)]
     pub confirm_playlist_delete: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub resume_on_startup: bool,
     #[serde(default)]
     pub last_track_id: String,
     #[serde(default)]
     pub settings_updated_at: String,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default = "default_listen_worker_url")]
+    pub listen_worker_url: String,
+}
+
+fn default_listen_worker_url() -> String {
+    "https://api.upld.top".to_string()
+}
+
+fn default_language() -> String {
+    "en".to_string()
 }
 
 fn default_true() -> bool {
@@ -59,6 +81,22 @@ fn default_custom_text() -> String {
     "#F4F4F6".to_string()
 }
 
+fn default_custom_surface() -> String {
+    "#14141D".to_string()
+}
+
+fn default_custom_accent_2() -> String {
+    "#38BDF8".to_string()
+}
+
+fn default_custom_rounding() -> f32 {
+    12.0
+}
+
+fn default_custom_glass_opacity() -> f32 {
+    0.78
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppearanceConfig {
     pub theme: ThemeMode,
@@ -71,6 +109,16 @@ pub struct AppearanceConfig {
     pub custom_background: String,
     #[serde(default = "default_custom_text")]
     pub custom_text: String,
+    #[serde(default = "default_custom_surface")]
+    pub custom_surface: String,
+    #[serde(default = "default_custom_accent_2")]
+    pub custom_accent_2: String,
+    #[serde(default = "default_custom_rounding")]
+    pub custom_rounding: f32,
+    #[serde(default = "default_custom_glass_opacity")]
+    pub custom_glass_opacity: f32,
+    #[serde(default)]
+    pub custom_bg_style: CustomBgStyle,
     pub animations_enabled: bool,
     pub blur_enabled: bool,
     pub compact_mode: bool,
@@ -79,19 +127,57 @@ pub struct AppearanceConfig {
     pub show_visualizer: bool,
     #[serde(default = "default_true")]
     pub dynamic_accent_glow: bool,
+    #[serde(default)]
+    pub player_appearance: PlayerAppearance,
+    #[serde(default)]
+    pub custom_player: CustomPlayerStyle,
+    #[serde(default = "default_true")]
+    pub lyric_distance_blur: bool,
+    #[serde(default)]
+    pub eco_mode: bool,
+    #[serde(default = "default_target_fps")]
+    pub target_fps: u32,
+    #[serde(default)]
+    pub disable_ambient_glow: bool,
+    #[serde(default)]
+    pub lyric_color_mode: LyricColorMode,
+    #[serde(default)]
+    pub simple_mode: bool,
+    #[serde(default)]
+    pub ram_limit_mb: u32,
+    #[serde(default = "default_cpu_limit_pct")]
+    pub cpu_limit_pct: u32,
+    #[serde(default)]
+    pub saved_custom_players: Vec<SavedCustomPlayer>,
+    #[serde(default)]
+    pub saved_custom_themes: Vec<SavedCustomTheme>,
+    #[serde(default)]
+    pub video_snippet: bool,
+    #[serde(default)]
+    pub custom_fullscreen_bg_path: String,
+}
+
+fn default_target_fps() -> u32 {
+    60
+}
+
+fn default_cpu_limit_pct() -> u32 {
+    100
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlaybackConfig {
     pub default_volume: f32,
     pub audio_quality: AudioQuality,
+    #[serde(default = "default_true")]
     pub gapless_playback: bool,
     pub crossfade_seconds: u32,
     pub replay_gain: bool,
+    #[serde(default = "default_true")]
     pub autoplay_recommendations: bool,
     #[serde(default)]
     pub show_remaining_time: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub prev_restarts_after_3s: bool,
     #[serde(default = "default_true")]
     pub censor_bad_words: bool,
@@ -105,6 +191,20 @@ pub struct PlaybackConfig {
     pub clear_queue_on_new_song: bool,
     #[serde(default = "default_speed_one")]
     pub default_speed: f32,
+    #[serde(default)]
+    pub reverb_preset: ReverbPreset,
+    #[serde(default)]
+    pub reverb_mix: f32,
+    #[serde(default = "default_true")]
+    pub instant_playback: bool,
+    #[serde(default = "default_true")]
+    pub romanize_lyrics: bool,
+    #[serde(default)]
+    pub lyrics_provider: LyricsProvider,
+    #[serde(default)]
+    pub audio_source_provider: AudioSourceProvider,
+    #[serde(default)]
+    pub metadata_source_provider: MetadataSourceProvider,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,6 +225,8 @@ pub struct AdvancedConfig {
     pub debug_logging: bool,
     #[serde(default)]
     pub lossless_api_url: String,
+    #[serde(default)]
+    pub show_fps_overlay: bool,
 }
 
 impl Default for AppConfig {
@@ -145,10 +247,15 @@ impl Default for AppConfig {
                 minimize_to_tray: true,
                 notifications_enabled: true,
                 discord_rpc_enabled: true,
+                dynamic_island_enabled: true,
+                collect_listening_stats: true,
+                sync_listening_stats: true,
                 confirm_playlist_delete: false,
-                resume_on_startup: false,
+                resume_on_startup: true,
                 last_track_id: String::new(),
                 settings_updated_at: String::new(),
+                language: default_language(),
+                listen_worker_url: default_listen_worker_url(),
             },
             appearance: AppearanceConfig {
                 theme: ThemeMode::Liquid,
@@ -157,12 +264,31 @@ impl Default for AppConfig {
                 custom_secondary: default_custom_secondary(),
                 custom_background: default_custom_background(),
                 custom_text: default_custom_text(),
+                custom_surface: default_custom_surface(),
+                custom_accent_2: default_custom_accent_2(),
+                custom_rounding: default_custom_rounding(),
+                custom_glass_opacity: default_custom_glass_opacity(),
+                custom_bg_style: CustomBgStyle::default(),
                 animations_enabled: true,
                 blur_enabled: true,
                 compact_mode: false,
                 visualizer_style: "spectrum".to_string(),
                 show_visualizer: true,
                 dynamic_accent_glow: true,
+                player_appearance: PlayerAppearance::Classic,
+                custom_player: CustomPlayerStyle::default(),
+                lyric_distance_blur: true,
+                eco_mode: false,
+                target_fps: 60,
+                disable_ambient_glow: false,
+                lyric_color_mode: LyricColorMode::Default,
+                simple_mode: false,
+                ram_limit_mb: 0,
+                cpu_limit_pct: 100,
+                saved_custom_players: Vec::new(),
+                saved_custom_themes: Vec::new(),
+                video_snippet: false,
+                custom_fullscreen_bg_path: String::new(),
             },
             playback: PlaybackConfig {
                 default_volume: 0.85,
@@ -172,13 +298,20 @@ impl Default for AppConfig {
                 replay_gain: false,
                 autoplay_recommendations: true,
                 show_remaining_time: false,
-                prev_restarts_after_3s: false,
+                prev_restarts_after_3s: true,
                 censor_bad_words: true,
                 block_explicit_content: false,
                 mono_audio: false,
                 pause_on_mute: false,
                 clear_queue_on_new_song: false,
                 default_speed: 1.0,
+                reverb_preset: ReverbPreset::Off,
+                reverb_mix: 0.0,
+                instant_playback: true,
+                romanize_lyrics: true,
+                lyrics_provider: LyricsProvider::default(),
+                audio_source_provider: AudioSourceProvider::default(),
+                metadata_source_provider: MetadataSourceProvider::default(),
             },
             storage: StorageConfig {
                 music_dir: base_data.join("local_music"),
@@ -194,6 +327,7 @@ impl Default for AppConfig {
                 hardware_accel: true,
                 debug_logging: false,
                 lossless_api_url: String::new(),
+                show_fps_overlay: false,
             },
         }
     }

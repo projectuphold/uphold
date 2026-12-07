@@ -1,3 +1,6 @@
-ErrorDocument 404 /404.html
+﻿ErrorDocument 404 /404.html
 RewriteEngine On
 RewriteRule ^(robots\.txt|sitemap\.xml|downloads\.js|landing\.js|_redirects)$ - [R=404,L]
+RewriteRule ^downloads/?$ /downloads.html [L]
+RewriteRule ^privacy/?$ /privacy.html [L]
+RewriteRule ^terms/?$ /terms.html [L]

@@ -1,3 +1,4 @@
+param([switch]$Release)
 $ErrorActionPreference = "Stop"
 $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
 $bt = "$sdk\build-tools\36.0.0"
@@ -9,7 +10,7 @@ if (-not (Test-Path $ksPath)) {
     keytool -genkeypair -v -keystore $ksPath -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" | Out-Null
 }
 
-$apkDir = "target\debug\apk"
+$apkDir = if ($Release) { "target\release\apk" } else { "target\debug\apk" }
 $manifestPath = "$apkDir\AndroidManifest.xml"
 $patchedDir = "target\android_manifest"
 New-Item -ItemType Directory -Force -Path $patchedDir | Out-Null
