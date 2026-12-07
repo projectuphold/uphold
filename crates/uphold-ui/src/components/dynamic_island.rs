@@ -989,7 +989,8 @@ fn render_wrapped_word_lyrics(
     let end = (active_idx + 5).min(lyrics.lines.len());
     let draw_start = active_idx.saturating_sub(3);
 
-    let mut prepared: Vec<(usize, String, FontId, f32, f32)> = Vec::new();
+    let show_rom = crate::views::fullscreen::active_romanize();
+    let mut prepared: Vec<(usize, String, Option<String>, FontId, f32, f32)> = Vec::new();
     let mut y_cursor = 0.0_f32;
     let mut active_target_y = 0.0_f32;
     let mut active_block_h = 19.0_f32;
@@ -1008,13 +1009,27 @@ fn render_wrapped_word_lyrics(
         };
         let wrapped = wrap_lyric_text(&p, trimmed, font.clone(), max_w);
         let measure = p.layout(wrapped.clone(), font.clone(), Color32::WHITE, f32::INFINITY);
-        let block_h = measure.size().y.max(17.0);
+        let rom_line = if show_rom {
+            lyrics.lines[i]
+                .romaji
+                .clone()
+                .or_else(|| uphold_core::romanize::romanize_line(trimmed))
+                .map(|r| wrap_lyric_text(&p, r.trim(), FontId::new(10.5, FontFamily::Proportional), max_w))
+                .filter(|r| !r.is_empty())
+        } else {
+            None
+        };
+        let rom_h = rom_line
+            .as_ref()
+            .map(|r| p.layout(r.clone(), FontId::new(10.5, FontFamily::Proportional), Color32::WHITE, f32::INFINITY).size().y + 3.0)
+            .unwrap_or(0.0);
+        let block_h = measure.size().y.max(17.0) + rom_h;
         if is_active {
             active_target_y = y_cursor;
             active_block_h = block_h;
         }
         if i >= draw_start {
-            prepared.push((i, wrapped, font, y_cursor, block_h));
+            prepared.push((i, wrapped, rom_line, font, y_cursor, block_h));
         }
         y_cursor += block_h + 9.0;
     }
@@ -1080,7 +1095,7 @@ fn render_wrapped_word_lyrics(
         );
     }
 
-    for (line_idx, wrapped, font, rel_y, block_h) in prepared {
+    for (line_idx, wrapped, rom_line, font, rel_y, block_h) in prepared {
         let is_active = line_idx == active_idx;
         let top_y = anchor_y + (rel_y - *lyric_scroll_y);
 
@@ -1122,7 +1137,13 @@ fn render_wrapped_word_lyrics(
             p.galley(pos2(rect.min.x + 11.0, top_y), galley, Color32::WHITE);
         } else {
             let galley = p.layout(wrapped, font, dim_col, f32::INFINITY);
+            let main_h = galley.size().y;
             p.galley(pos2(rect.min.x + 11.0, top_y), galley, dim_col);
+            if let Some(rom) = rom_line {
+                let rom_col = Color32::from_rgba_unmultiplied(166, 174, 194, (110.0 * base_alpha_f) as u8);
+                let rom_g = p.layout(rom, FontId::new(10.5, FontFamily::Proportional), rom_col, f32::INFINITY);
+                p.galley(pos2(rect.min.x + 11.0, top_y + main_h + 2.0), rom_g, rom_col);
+            }
         }
 
         if lresp.clicked() {
