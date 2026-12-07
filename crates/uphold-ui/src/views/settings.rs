@@ -1160,6 +1160,10 @@ fn render_settings_body(
 
             const RAM_OPTIONS: &[(u32, &str)] = &[
                 (0, "Auto (Unlim)"),
+                (32, "32 MB"),
+                (48, "48 MB"),
+                (64, "64 MB"),
+                (96, "96 MB"),
                 (128, "128 MB"),
                 (256, "256 MB"),
                 (512, "512 MB"),
