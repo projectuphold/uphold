@@ -1147,6 +1147,37 @@ fn render_settings_body(
                 },
             );
             row_divider(ui, iw, palette);
+            const ISLAND_FPS_OPTIONS: &[(u32, &str)] = &[
+                (5, "5 FPS"),
+                (10, "10 FPS"),
+                (15, "15 FPS"),
+                (20, "20 FPS"),
+                (30, "30 FPS"),
+                (45, "45 FPS"),
+                (60, "60 FPS"),
+                (90, "90 FPS"),
+                (120, "120 FPS"),
+            ];
+            dropdown_row(
+                ui,
+                iw,
+                "Dynamic Island Frame Rate",
+                "Sets the refresh rate ceiling for the floating Dynamic Island widget.",
+                palette,
+                |ui| {
+                    if widgets::animated_dropdown(
+                        ui,
+                        "settings_v2_island_fps_dd",
+                        &mut config.appearance.island_fps,
+                        ISLAND_FPS_OPTIONS,
+                        136.0,
+                        palette,
+                    ) {
+                        *on_save_config = true;
+                    }
+                },
+            );
+            row_divider(ui, iw, palette);
             toggle_row_rich(
                 ui,
                 "settings_v2_vsync_toggle",
