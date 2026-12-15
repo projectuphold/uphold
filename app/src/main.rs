@@ -91,8 +91,13 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("UPHOLD")
+        .with_app_id("uphold")
         .with_inner_size([1240.0, 780.0])
         .with_min_inner_size([680.0, 480.0]);
+    #[cfg(target_os = "macos")]
+    {
+        viewport = viewport.with_transparent(true);
+    }
 
     if let Some(icon) = icon_data {
         viewport = viewport.with_icon(Arc::new(icon));

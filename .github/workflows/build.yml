@@ -60,6 +60,7 @@ jobs:
           Icon=uphold
           Type=Application
           Categories=AudioVideo;Audio;Player;
+          StartupWMClass=uphold
           EOF
           curl -fsSL -o linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           chmod +x linuxdeploy-x86_64.AppImage
@@ -129,8 +130,8 @@ jobs:
             <key>CFBundleName</key><string>UPHOLD</string>
             <key>CFBundleDisplayName</key><string>UPHOLD</string>
             <key>CFBundleIdentifier</key><string>com.uphold.music</string>
-            <key>CFBundleVersion</key><string>1.0.7</string>
-            <key>CFBundleShortVersionString</key><string>1.0.7</string>
+            <key>CFBundleVersion</key><string>1.0.8</string>
+            <key>CFBundleShortVersionString</key><string>1.0.8</string>
             <key>CFBundleExecutable</key><string>uphold</string>
             <key>CFBundleIconFile</key><string>uphold</string>
             <key>CFBundlePackageType</key><string>APPL</string>

@@ -402,7 +402,7 @@ fn spawn_ytdlp_stream_attempt(
         "-f",
         fmt,
         "--match-filter",
-        "!is_live & duration >= 20 & duration <= 1200",
+        "!is_live & duration >= 45 & duration <= 1200",
         "-o",
         "-",
         "--no-warnings",

@@ -551,9 +551,12 @@ pub fn wrap_lyric_for_max_size(
     result
 }
 
+pub fn quantize_font_size(sz: f32) -> f32 {
+    (sz * 2.0).round().max(2.0) * 0.5
+}
+
 pub fn lyric_anim_size(base_sz: f32, boost: f32, focus: f32) -> f32 {
-    let raw_sz = base_sz + focus * boost;
-    (raw_sz * 8.0).round() * 0.125
+    quantize_font_size(base_sz + focus * boost)
 }
 
 pub fn no_rewrap_lyric_size(
@@ -2920,9 +2923,9 @@ fn render_desktop_synced_lyrics(
             let (anim_dy, anim_sc) = lyric_anim_y_and_scale(anim_preset, is_act_line, line_age, time);
             let is_comp = active_romanize() && is_companion_romaji_line(lyrics, idx);
             let font_size = if is_comp {
-                (lyric_anim_size(base_lyric_sz, active_lyric_boost, focus) * anim_sc * 0.44).clamp(11.5, 16.5)
+                quantize_font_size((lyric_anim_size(base_lyric_sz, active_lyric_boost, focus) * anim_sc * 0.44).clamp(11.5, 16.5))
             } else {
-                lyric_anim_size(base_lyric_sz, active_lyric_boost, focus) * anim_sc
+                quantize_font_size(lyric_anim_size(base_lyric_sz, active_lyric_boost, focus) * anim_sc)
             };
             let wrapped = &wrapped_lines[local_i];
             let col = adaptive_fg(is_light_bg, alpha);
@@ -3644,14 +3647,14 @@ fn render_desktop_custom_freeform(
                 pos2(tx, ty - 11.0 * tsc),
                 align,
                 title_vis.as_ref(),
-                FontId::new(24.0 * tsc, widgets::bold()),
+                FontId::new(quantize_font_size(24.0 * tsc), widgets::bold()),
                 fg_primary,
             );
             p.text(
                 pos2(tx, ty + 14.0 * tsc),
                 align,
                 artist_vis.as_ref(),
-                FontId::new(15.0 * tsc, widgets::semibold()),
+                FontId::new(quantize_font_size(15.0 * tsc), widgets::semibold()),
                 fg_secondary,
             );
         }

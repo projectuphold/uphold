@@ -827,7 +827,7 @@ impl CoverManager {
             let raw_title = title.replace('_', " ");
             let raw_artist = artist.replace('_', " ");
             let clean_title = clean_search_term(&raw_title);
-            let clean_artist = clean_search_term(raw_artist.split(',').next().unwrap_or(&raw_artist));
+            let clean_artist = clean_search_term(uphold_core::primary_artist_name(&raw_artist));
             let exp_album = album_opt.as_deref().unwrap_or("");
             let primary_q = format!("{} {}", clean_artist, clean_title).trim().to_string();
 
@@ -985,7 +985,7 @@ impl CoverManager {
             .clone()
             .or_else(|| artist.albums.first().and_then(|a| a.artwork_url.clone()))
             .or_else(|| artist.top_tracks.first().and_then(|t| t.artwork_url.clone()));
-        let name = clean_search_term(artist.name.split(',').next().unwrap_or(&artist.name));
+        let name = clean_search_term(uphold_core::primary_artist_name(&artist.name));
 
         std::thread::spawn(move || {
             let _guard = FetchGuard(active);
@@ -1125,7 +1125,7 @@ impl CoverManager {
     }
 
     pub fn get_for_artist_name(&self, name: &str, fallback_tracks: &[Track]) -> Option<&TextureHandle> {
-        let primary = name.split(',').next().unwrap_or(name).trim();
+        let primary = uphold_core::primary_artist_name(name);
         let slug = format!("artist:art-{}", primary.to_lowercase().replace(' ', "-"));
         if let Some(tex) = self.textures.get(&slug) {
             self.touch_key(&slug);
@@ -1384,7 +1384,7 @@ fn fetch_itunes_art_verified(
         url_encode(query),
         entity
     );
-    let resp = agent.get(&itunes_url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
+    let resp = agent.get(&itunes_url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
     let json = resp.into_json::<serde_json::Value>().ok()?;
     let results = json.get("results").and_then(|r| r.as_array())?;
 
@@ -1690,7 +1690,7 @@ fn fetch_deezer_art(
     }
     let enc = url_encode(q);
     let url = format!("https://api.deezer.com/search?q={}&limit=8", enc);
-    let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
+    let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
     let json: serde_json::Value = resp.into_json().ok()?;
     let data = json.get("data")?.as_array()?;
     let mut ranked: Vec<(i32, &str)> = Vec::new();
@@ -1732,7 +1732,7 @@ fn fetch_deezer_artist_art(agent: &ureq::Agent, artist: &str) -> Option<(Vec<u8>
         return None;
     }
     let dz_url = format!("https://api.deezer.com/search/artist?q={}&limit=1", url_encode(q));
-    let resp = agent.get(&dz_url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
+    let resp = agent.get(&dz_url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
     let json: serde_json::Value = resp.into_json().ok()?;
     let pic = json
         .get("data")?
@@ -1782,7 +1782,7 @@ fn fetch_cover_art_archive(agent: &ureq::Agent, artist: &str, title: &str) -> Op
     let mb_url = format!("https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=2", enc);
     let resp = agent
         .get(&mb_url)
-        .set("User-Agent", "UPHOLD/1.0.7 ( https://upld.top )")
+        .set("User-Agent", "UPHOLD/1.0.8 ( https://upld.top )")
         .call()
         .ok()?;
     let json: serde_json::Value = resp.into_json().ok()?;

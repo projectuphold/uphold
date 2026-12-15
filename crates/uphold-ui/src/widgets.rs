@@ -593,26 +593,34 @@ pub fn extended_fonts_ready() -> bool {
 }
 
 pub fn preload_all_fonts_async(ctx: &egui::Context, pixel: bool) {
-    if EXTENDED_FONTS_READY.load(std::sync::atomic::Ordering::Acquire) {
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (ctx, pixel);
         return;
     }
-    if EXTENDED_FONTS_REQUESTED
-        .compare_exchange(
-            false,
-            true,
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-        )
-        .is_ok()
+    #[cfg(target_os = "android")]
     {
-        let ctx_c = ctx.clone();
-        std::thread::spawn(move || {
-            let ext = load_extended_fallback_fonts();
-            let _ = EXTENDED_FONTS_DATA.set(ext);
-            EXTENDED_FONTS_READY.store(true, std::sync::atomic::Ordering::Release);
-            install_fonts_for_theme(&ctx_c, pixel);
-            ctx_c.request_repaint();
-        });
+        if EXTENDED_FONTS_READY.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+        if EXTENDED_FONTS_REQUESTED
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            let ctx_c = ctx.clone();
+            std::thread::spawn(move || {
+                let ext = load_extended_fallback_fonts();
+                let _ = EXTENDED_FONTS_DATA.set(ext);
+                EXTENDED_FONTS_READY.store(true, std::sync::atomic::Ordering::Release);
+                install_fonts_for_theme(&ctx_c, pixel);
+                ctx_c.request_repaint();
+            });
+        }
     }
 }
 
@@ -639,7 +647,26 @@ fn load_script_font_bytes(script: &str) -> Option<(String, Vec<u8>)> {
             _ => None,
         };
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        return match script {
+            "ja" => try_paths("sys_jp", &["/System/Library/Fonts/Hiragino Sans GB.ttc", "/System/Library/Fonts/PingFang.ttc"]),
+            "ko" => try_paths("sys_korean", &["/System/Library/Fonts/AppleSDGothicNeo.ttc"]),
+            "zh" => try_paths("sys_cjk", &["/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc"]),
+            "hi" => try_paths("sys_indic", &["/System/Library/Fonts/Kohinoor.ttc"]),
+            "sym" => try_paths("sys_unicode", &["/System/Library/Fonts/Supplemental/Arial Unicode.ttf"]),
+            _ => None,
+        };
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return match script {
+            "ja" | "ko" | "zh" => try_paths("sys_cjk", &["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"]),
+            "hi" => try_paths("sys_devanagari", &["/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf", "/usr/share/fonts/noto/NotoSansDevanagari-Regular.ttf"]),
+            _ => None,
+        };
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         let _ = (script, &try_paths);
         None

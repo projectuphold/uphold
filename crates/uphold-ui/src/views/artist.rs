@@ -27,7 +27,7 @@ pub fn format_monthly_listeners(n: u64) -> String {
 pub fn collect_library_artists(tracks: &[Track], recent: &[Track], search_artists: &[Artist]) -> Vec<Artist> {
     let mut map: std::collections::BTreeMap<String, Artist> = std::collections::BTreeMap::new();
     for t in tracks.iter().chain(recent.iter()) {
-        let primary = t.artist.split(',').next().unwrap_or(&t.artist).trim();
+        let primary = uphold_core::primary_artist_name(&t.artist);
         if primary.is_empty() || primary.eq_ignore_ascii_case("Unknown Artist") {
             continue;
         }

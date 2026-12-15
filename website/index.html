@@ -384,10 +384,35 @@
         '<strong>Samsung Auto Blocker:</strong> On Samsung Galaxy phones, open <strong>Settings → Security and privacy → Auto Blocker</strong> and turn it off while installing.',
         '<strong>Install unknown apps:</strong> When prompted by your browser or Files app, tap <strong>Settings</strong> and enable <strong>Allow from this source</strong>.'
       ]
+    },
+    mac_silicon: {
+      icon: 'mac',
+      badge: 'macOS Apple Silicon (.dmg)',
+      title: 'Opening UPHOLD on Mac',
+      desc: 'UPHOLD for Mac isn’t notarized yet. If macOS says it can’t verify UPHOLD, try opening the app once, then go to System Settings → Privacy & Security → Open Anyway. This is a one-time exception for this copy. Only do this if you downloaded it from this official page. Don’t continue if macOS says the app will damage your computer.',
+      cta: 'Continue to download',
+      steps: []
+    },
+    mac_intel: {
+      icon: 'mac',
+      badge: 'macOS Intel (.dmg)',
+      title: 'Opening UPHOLD on Mac',
+      desc: 'UPHOLD for Mac isn’t notarized yet. If macOS says it can’t verify UPHOLD, try opening the app once, then go to System Settings → Privacy & Security → Open Anyway. This is a one-time exception for this copy. Only do this if you downloaded it from this official page. Don’t continue if macOS says the app will damage your computer.',
+      cta: 'Continue to download',
+      steps: []
     }
   };
+  NOTICE_COPY.mac = NOTICE_COPY.mac_silicon;
 
   var modalOverlay = null;
+  var lastTriggerEl = null;
+  function restoreTriggerFocus() {
+    var el = lastTriggerEl;
+    lastTriggerEl = null;
+    if (el && typeof el.focus === 'function') {
+      try { el.focus(); } catch (e) {}
+    }
+  }
   function closeDownloadNotice() {
     if (!modalOverlay) return;
     modalOverlay.hidden = true;
@@ -395,18 +420,42 @@
       modalOverlay.close();
     } else {
       modalOverlay.removeAttribute('open');
+      restoreTriggerFocus();
     }
   }
-  function showDownloadNotice(platKey, url) {
+  function showDownloadNotice(platKey, url, triggerEl) {
     var info = NOTICE_COPY[platKey];
     if (!info) return;
+    lastTriggerEl = triggerEl || document.activeElement;
     if (!modalOverlay) {
       modalOverlay = document.createElement('dialog');
       modalOverlay.className = 'dl-modal-overlay';
       modalOverlay.setAttribute('closedby', 'any');
+      modalOverlay.setAttribute('aria-modal', 'true');
       modalOverlay.setAttribute('aria-labelledby', 'dl-modal-title');
       modalOverlay.addEventListener('close', function () {
         modalOverlay.hidden = true;
+        restoreTriggerFocus();
+      });
+      modalOverlay.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          closeDownloadNotice();
+          return;
+        }
+        if (ev.key === 'Tab') {
+          var focusables = modalOverlay.querySelectorAll('button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])');
+          if (!focusables.length) return;
+          var first = focusables[0];
+          var last = focusables[focusables.length - 1];
+          if (ev.shiftKey && document.activeElement === first) {
+            ev.preventDefault();
+            last.focus();
+          } else if (!ev.shiftKey && document.activeElement === last) {
+            ev.preventDefault();
+            first.focus();
+          }
+        }
       });
       if (!('closedBy' in HTMLDialogElement.prototype)) {
         var pressedOutside = false;
@@ -421,21 +470,25 @@
       }
       document.body.appendChild(modalOverlay);
     }
-    var stepsHtml = info.steps.map(function (s, idx) {
-      return '<li><span class="dl-step-num">' + (idx + 1) + '</span><span>' + s + '</span></li>';
-    }).join('');
+    var stepsHtml = (info.steps && info.steps.length)
+      ? '<ol class="dl-modal-steps">' + info.steps.map(function (s, idx) {
+          return '<li><span class="dl-step-num">' + (idx + 1) + '</span><span>' + s + '</span></li>';
+        }).join('') + '</ol>'
+      : '';
+    var iconKey = info.icon || platKey;
+    var ctaText = info.cta || 'Proceed to Download';
     modalOverlay.innerHTML =
       '<div class="dl-modal">' +
         '<div class="dl-modal-head">' +
-          '<span class="dl-modal-badge">' + (ICONS[platKey] || '') + '<span>' + info.badge + '</span></span>' +
+          '<span class="dl-modal-badge">' + (ICONS[iconKey] || '') + '<span>' + info.badge + '</span></span>' +
           '<button type="button" class="dl-modal-close" aria-label="Close">&times;</button>' +
         '</div>' +
         '<h3 class="dl-modal-title" id="dl-modal-title">' + info.title + '</h3>' +
         '<p class="dl-modal-desc">' + info.desc + '</p>' +
-        '<ol class="dl-modal-steps">' + stepsHtml + '</ol>' +
+        stepsHtml +
         '<div class="dl-modal-foot">' +
           '<button type="button" class="dl-modal-retry dl-modal-cancel" style="background:none;border:0;padding:0;cursor:pointer;font:inherit;">Cancel</button>' +
-          '<a class="btn btn-primary dl-modal-ok" href="' + url + '" target="_blank" rel="noopener">Proceed to Download</a>' +
+          '<a class="btn btn-primary dl-modal-ok" href="' + url + '" target="_blank" rel="noopener">' + ctaText + '</a>' +
         '</div>' +
       '</div>';
     modalOverlay.hidden = false;
@@ -458,11 +511,11 @@
   }
 
   function bindNotice(a, platKey, url) {
-    if (platKey === 'windows' || platKey === 'android') {
+    if (platKey === 'windows' || platKey === 'android' || platKey === 'mac' || platKey === 'mac_silicon' || platKey === 'mac_intel') {
       a.addEventListener('click', function (ev) {
         if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0) return;
         ev.preventDefault();
-        showDownloadNotice(platKey, url);
+        showDownloadNotice(platKey, url, a);
       });
     }
   }

@@ -93,7 +93,7 @@ pub fn fetch_live_featured_and_trending(agent: &ureq::Agent) -> (Vec<Album>, Vec
 
 fn fetch_apple_new_albums(agent: &ureq::Agent) -> Vec<Album> {
     let url = "https://rss.applemarketingtools.com/api/v2/us/music/most-played/12/albums.json";
-    let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.7").call() else {
+    let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.8").call() else {
         return Vec::new();
     };
     let Ok(json) = resp.into_json::<serde_json::Value>() else {
@@ -131,7 +131,7 @@ fn fetch_apple_new_albums(agent: &ureq::Agent) -> Vec<Album> {
 
 fn fetch_itunes_top_albums(agent: &ureq::Agent) -> Vec<Album> {
     let url = "https://itunes.apple.com/us/rss/topalbums/limit=12/json";
-    let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.7").call() else {
+    let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.8").call() else {
         return Vec::new();
     };
     let Ok(json) = resp.into_json::<serde_json::Value>() else {
@@ -168,7 +168,7 @@ fn fetch_itunes_top_albums(agent: &ureq::Agent) -> Vec<Album> {
 
 fn fetch_deezer_chart_albums(agent: &ureq::Agent) -> Vec<Album> {
     let url = "https://api.deezer.com/chart/0/albums?limit=12";
-    let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.7").call() else {
+    let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.8").call() else {
         return Vec::new();
     };
     let Ok(json) = resp.into_json::<serde_json::Value>() else {
@@ -227,7 +227,7 @@ fn track_from_deezer_item(item: &serde_json::Value) -> Option<Track> {
 
 fn fetch_deezer_chart_tracks(agent: &ureq::Agent) -> (Vec<String>, Vec<Track>) {
     let url = "https://api.deezer.com/chart/0/tracks?limit=16";
-    let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.7").call() else {
+    let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.8").call() else {
         return (Vec::new(), Vec::new());
     };
     let Ok(json) = resp.into_json::<serde_json::Value>() else {
@@ -254,7 +254,7 @@ fn fetch_deezer_chart_tracks(agent: &ureq::Agent) -> (Vec<String>, Vec<Track>) {
 
 fn fetch_apple_trending_songs(agent: &ureq::Agent) -> (Vec<String>, Vec<Track>) {
     let url = "https://rss.applemarketingtools.com/api/v2/us/music/most-played/12/songs.json";
-    let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.7").call() else {
+    let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.8").call() else {
         return (Vec::new(), Vec::new());
     };
     let Ok(json) = resp.into_json::<serde_json::Value>() else {
@@ -372,7 +372,7 @@ pub fn generate_top_picks_from_history(
         }
         let dz_art = format!("https://api.deezer.com/search/artist?q={}&limit=1", url_encode(artist));
         let mut artist_id: Option<u64> = None;
-        if let Ok(resp) = agent.get(&dz_art).set("User-Agent", "UPHOLD/1.0.7").call() {
+        if let Ok(resp) = agent.get(&dz_art).set("User-Agent", "UPHOLD/1.0.8").call() {
             if let Ok(json) = resp.into_json::<serde_json::Value>() {
                 artist_id = json["data"]
                     .as_array()
@@ -382,7 +382,7 @@ pub fn generate_top_picks_from_history(
         }
         if let Some(aid) = artist_id {
             let top_url = format!("https://api.deezer.com/artist/{}/top?limit=8", aid);
-            if let Ok(resp) = agent.get(&top_url).set("User-Agent", "UPHOLD/1.0.7").call() {
+            if let Ok(resp) = agent.get(&top_url).set("User-Agent", "UPHOLD/1.0.8").call() {
                 if let Ok(json) = resp.into_json::<serde_json::Value>() {
                     if let Some(data) = json["data"].as_array() {
                         for item in data.iter().take(5) {
@@ -394,13 +394,13 @@ pub fn generate_top_picks_from_history(
                 }
             }
             let rel_url = format!("https://api.deezer.com/artist/{}/related?limit=3", aid);
-            if let Ok(resp) = agent.get(&rel_url).set("User-Agent", "UPHOLD/1.0.7").call() {
+            if let Ok(resp) = agent.get(&rel_url).set("User-Agent", "UPHOLD/1.0.8").call() {
                 if let Ok(json) = resp.into_json::<serde_json::Value>() {
                     if let Some(rel_list) = json["data"].as_array() {
                         for rel in rel_list.iter().take(2) {
                             if let Some(rid) = rel["id"].as_u64() {
                                 let rtop = format!("https://api.deezer.com/artist/{}/top?limit=4", rid);
-                                if let Ok(r2) = agent.get(&rtop).set("User-Agent", "UPHOLD/1.0.7").call() {
+                                if let Ok(r2) = agent.get(&rtop).set("User-Agent", "UPHOLD/1.0.8").call() {
                                     if let Ok(j2) = r2.into_json::<serde_json::Value>() {
                                         if let Some(d2) = j2["data"].as_array() {
                                             for item in d2.iter().take(3) {

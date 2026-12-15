@@ -41,7 +41,7 @@ fn hidden_command(program: &str) -> Command {
     cmd
 }
 
-pub const SONG_MATCH_FILTER: &str = "!is_live & duration >= 20 & duration <= 1200";
+pub const SONG_MATCH_FILTER: &str = "!is_live & duration >= 45 & duration <= 1200";
 
 fn encode_query_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -104,7 +104,7 @@ pub fn ensure_runtime_tools(bin_dir: &Path) {
         let agent = ureq::AgentBuilder::new()
             .timeout(std::time::Duration::from_secs(90))
             .build();
-        if let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.7").call() {
+        if let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.8").call() {
             let mut buf = Vec::new();
             if resp.into_reader().read_to_end(&mut buf).is_ok() && !buf.is_empty() {
                 let tmp = bin_dir.join(format!("{}.part", ytdlp_name));
@@ -125,9 +125,22 @@ pub fn ensure_runtime_tools(bin_dir: &Path) {
         }
     }
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        let qjs_dest = bin_dir.join("qjs");
+    let qjs_asset: Option<(&str, &str)> = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some(("qjs", "https://github.com/quickjs-ng/quickjs/releases/latest/download/qjs-darwin-arm64"))
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        Some(("qjs", "https://github.com/quickjs-ng/quickjs/releases/latest/download/qjs-darwin-x86_64"))
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some(("qjs", "https://github.com/quickjs-ng/quickjs/releases/latest/download/qjs-linux-x86_64"))
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some(("qjs", "https://github.com/quickjs-ng/quickjs/releases/latest/download/qjs-linux-aarch64"))
+    } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        Some(("qjs.exe", "https://github.com/quickjs-ng/quickjs/releases/latest/download/qjs-windows-x86_64.exe"))
+    } else {
+        None
+    };
+
+    if let Some((qjs_name, qjs_url)) = qjs_asset {
+        let qjs_dest = bin_dir.join(qjs_name);
         let js_ok = qjs_dest.exists()
             || hidden_command("qjs")
                 .arg("--version")
@@ -144,19 +157,22 @@ pub fn ensure_runtime_tools(bin_dir: &Path) {
                 .timeout(std::time::Duration::from_secs(60))
                 .build();
             if let Ok(resp) = agent
-                .get("https://github.com/quickjs-ng/quickjs/releases/latest/download/qjs-linux-x86_64")
-                .set("User-Agent", "UPHOLD/1.0.7")
+                .get(qjs_url)
+                .set("User-Agent", "UPHOLD/1.0.8")
                 .call()
             {
                 let mut buf = Vec::new();
                 if resp.into_reader().read_to_end(&mut buf).is_ok() && !buf.is_empty() {
-                    let tmp = bin_dir.join("qjs.part");
+                    let tmp = bin_dir.join(format!("{}.part", qjs_name));
                     if std::fs::write(&tmp, &buf).is_ok() {
-                        use std::os::unix::fs::PermissionsExt;
-                        if let Ok(meta) = std::fs::metadata(&tmp) {
-                            let mut perms = meta.permissions();
-                            perms.set_mode(0o755);
-                            let _ = std::fs::set_permissions(&tmp, perms);
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            if let Ok(meta) = std::fs::metadata(&tmp) {
+                                let mut perms = meta.permissions();
+                                perms.set_mode(0o755);
+                                let _ = std::fs::set_permissions(&tmp, perms);
+                            }
                         }
                         let _ = std::fs::rename(&tmp, &qjs_dest);
                         info!("Installed qjs runtime to {}", qjs_dest.display());
@@ -580,32 +596,56 @@ impl YtDlpService {
     }
 
     fn detect_js_runtime() -> Option<&'static str> {
-        static JS_RT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-        JS_RT
-            .get_or_init(|| {
-                let probe = |bin: &str| {
-                    hidden_command(bin)
-                        .arg("--version")
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status()
-                        .map(|s| s.success())
-                        .unwrap_or(false)
-                };
-                if probe("deno") {
-                    Some("deno".to_string())
-                } else if probe("node") {
-                    Some("node".to_string())
-                } else if cfg!(windows) && std::path::Path::new(r"C:\Program Files\nodejs\node.exe").exists() {
-                    Some(r"node:C:\Program Files\nodejs\node.exe".to_string())
-                } else if probe("qjs") {
-                    Some("quickjs".to_string())
-                } else {
-                    None
-                }
-            })
-            .as_deref()
+        static JS_RT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+        if let Some(rt) = JS_RT.get() {
+            return Some(*rt);
+        }
+        let probe = |bin: &str| {
+            hidden_command(bin)
+                .arg("--version")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        };
+        let found: Option<&'static str> = if probe("deno") {
+            Some("deno")
+        } else if probe("node") {
+            Some("node")
+        } else if cfg!(windows) && std::path::Path::new(r"C:\Program Files\nodejs\node.exe").exists() {
+            Some(r"node:C:\Program Files\nodejs\node.exe")
+        } else if probe("qjs") {
+            Some("quickjs")
+        } else {
+            None
+        };
+        if let Some(rt) = found {
+            let _ = JS_RT.set(rt);
+        }
+        found
     }
+
+fn classify_ytdlp_failure(stderr: &str, has_cookies: bool) -> &'static str {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("confirm you're not a bot")
+        || lower.contains("confirm you\u{2019}re not a bot")
+        || lower.contains("login_required")
+        || lower.contains("sign in to confirm")
+    {
+        if has_cookies {
+            "YouTube requires fresh verification (bot check / LOGIN_REQUIRED) — update cookies.txt or use fallbacks"
+        } else {
+            "YouTube requires verification (bot check / sign-in) — public fallbacks active meanwhile"
+        }
+    } else if lower.contains("http error 403") || lower.contains("403 forbidden") {
+        "YouTube returned HTTP 403 for yt-dlp — trying fallback providers"
+    } else if has_cookies {
+        "yt-dlp failed to fetch from YouTube — check yt-dlp or cookies.txt in Settings -> Sources"
+    } else {
+        "yt-dlp failed on YouTube — trying fallback providers (or import cookies.txt in Settings -> Sources)"
+    }
+}
 
     pub fn resolve_stream_url(&self, track_id: &str) -> Result<String> {
         if let Some(cached) = self.get_cached_path(track_id) {
@@ -637,16 +677,32 @@ impl YtDlpService {
         }
         args.push(&url);
 
-        let output = hidden_command(binary)
-            .args(&args)
-            .output();
-
-        if let Ok(out) = output {
-            if out.status.success() {
-                let stream_url = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if !stream_url.is_empty() {
-                    return Ok(stream_url);
+        if !cfg!(target_os = "android") {
+            match hidden_command(binary).args(&args).output() {
+                Ok(out) if out.status.success() => {
+                    let stream_url = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !stream_url.is_empty() {
+                        clear_ytdlp_broken_notice();
+                        return Ok(stream_url);
+                    }
                 }
+                Ok(out) => {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    report_ytdlp_broken(Self::classify_ytdlp_failure(&stderr, cookie_str.is_some()));
+                }
+                Err(_) => {
+                    report_ytdlp_broken("yt-dlp executable could not be run — using fallback providers");
+                }
+            }
+        }
+
+        if !track_id.starts_with("http") && !track_id.starts_with("sc_") && !track_id.starts_with("dz_") && !track_id.starts_with("it_") {
+            let agent = ureq::AgentBuilder::new()
+                .timeout_connect(std::time::Duration::from_secs(4))
+                .timeout_read(std::time::Duration::from_secs(6))
+                .build();
+            if let Some((audio_url, _, _, _)) = innertube_player_audio_url(&agent, track_id) {
+                return Ok(audio_url);
             }
         }
 
@@ -678,18 +734,37 @@ impl YtDlpService {
         }
         args.push(&target);
 
-        let output = hidden_command(&self.binary_path)
-            .args(&args)
-            .output()
-            .map_err(|e| UpholdError::YtDlp(format!("Failed to run yt-dlp: {}", e)))?;
-
-        if output.status.success() {
-            let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !url.is_empty() {
-                clear_ytdlp_broken_notice();
-                return Ok(url);
+        if !cfg!(target_os = "android") {
+            match hidden_command(&self.binary_path).args(&args).output() {
+                Ok(output) if output.status.success() => {
+                    let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                    if !url.is_empty() {
+                        clear_ytdlp_broken_notice();
+                        return Ok(url);
+                    }
+                }
+                Ok(output) => {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    report_ytdlp_broken(Self::classify_ytdlp_failure(&stderr, cookie_str.is_some()));
+                }
+                Err(_) => {
+                    report_ytdlp_broken("yt-dlp executable could not be run — using fallback providers");
+                }
             }
         }
+
+        if let Some((url, _, _, _)) = self.resolve_instant_audio_stream(track) {
+            return Ok(url);
+        }
+
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(4))
+            .timeout_read(std::time::Duration::from_secs(6))
+            .build();
+        if let Some(url) = self.resolve_jiosaavn_stream_url(&agent, track) {
+            return Ok(url);
+        }
+
         Err(UpholdError::YtDlp(format!("Could not resolve stream URL for {}", track.title)))
     }
 
@@ -753,10 +828,10 @@ impl YtDlpService {
         dl_args.push(&target);
 
         if !cfg!(target_os = "android") {
-            let status = hidden_command(binary).args(&dl_args).status();
+            let output = hidden_command(binary).args(&dl_args).output();
 
-            match status {
-                Ok(s) if s.success() => {
+            match output {
+                Ok(out) if out.status.success() => {
                     clear_ytdlp_broken_notice();
                     if let Some(cached) = self.get_cached_path(&track.id) {
                         info!("Track cached successfully at {:?}", cached);
@@ -766,13 +841,10 @@ impl YtDlpService {
                         return Ok(fallback);
                     }
                 }
-                Ok(s) => {
-                    warn!("yt-dlp exited with status {}, trying SoundCloud & HTTP fallback", s);
-                    if self.yt_cookies_path().is_none() {
-                        report_ytdlp_broken("YouTube / yt-dlp was blocked or failed — Sign in to YouTube in Settings → Sources (using fallbacks meanwhile)");
-                    } else {
-                        report_ytdlp_broken("yt-dlp failed to download from YouTube — check your cookies or update yt-dlp in Settings → Sources");
-                    }
+                Ok(out) => {
+                    warn!("yt-dlp exited with status {}, trying SoundCloud & HTTP fallback", out.status);
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    report_ytdlp_broken(Self::classify_ytdlp_failure(&stderr, cookie_str.is_some()));
                 }
                 Err(e) => {
                     warn!("Failed to run yt-dlp ({}), trying SoundCloud & HTTP fallback", e);
@@ -798,6 +870,7 @@ impl YtDlpService {
             if let Ok(s) = hidden_command(binary).args(sc_args).status() {
                 if s.success() || s.code() == Some(101) {
                     if let Some(cached) = self.get_cached_path(&track.id) {
+                        clear_ytdlp_broken_notice();
                         info!("Track cached via SoundCloud fallback at {:?}", cached);
                         return Ok(cached);
                     }
@@ -806,6 +879,7 @@ impl YtDlpService {
         }
 
         if let Some(path) = self.download_pure_rust_fallback(track) {
+            clear_ytdlp_broken_notice();
             return Ok(path);
         }
 
@@ -883,7 +957,7 @@ impl YtDlpService {
             .build();
         let Ok(resp) = agent
             .get(&url)
-            .set("User-Agent", "UPHOLD/1.0.7 ( https://upld.top )")
+            .set("User-Agent", "UPHOLD/1.0.8 ( https://upld.top )")
             .call()
         else {
             return Vec::new();
@@ -1052,7 +1126,7 @@ impl YtDlpService {
         );
         let json: serde_json::Value = agent
             .get(&search_url)
-            .set("User-Agent", "UPHOLD/1.0.7")
+            .set("User-Agent", "UPHOLD/1.0.8")
             .call()
             .ok()?
             .into_json()
@@ -1070,7 +1144,7 @@ impl YtDlpService {
         );
         let tok_json: serde_json::Value = agent
             .get(&tok_url)
-            .set("User-Agent", "UPHOLD/1.0.7")
+            .set("User-Agent", "UPHOLD/1.0.8")
             .call()
             .ok()?
             .into_json()
@@ -1085,7 +1159,7 @@ impl YtDlpService {
         out_path: &Path,
     ) -> Option<PathBuf> {
         let auth_url = self.resolve_jiosaavn_stream_url(agent, track)?;
-        let resp = agent.get(&auth_url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
+        let resp = agent.get(&auth_url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut resp.into_reader(), &mut bytes).ok()?;
         if bytes.len() < 32_768 {
@@ -1113,7 +1187,7 @@ impl YtDlpService {
         );
         let json: serde_json::Value = agent
             .get(&url)
-            .set("User-Agent", "UPHOLD/1.0.7")
+            .set("User-Agent", "UPHOLD/1.0.8")
             .call()
             .ok()?
             .into_json()
@@ -1129,7 +1203,7 @@ impl YtDlpService {
             "https://discoveryprovider.audius.co/v1/tracks/{}/stream?app_name=UPHOLD",
             id
         );
-        let resp = agent.get(&stream_url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
+        let resp = agent.get(&stream_url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut resp.into_reader(), &mut bytes).ok()?;
         if bytes.len() < 32_768 {
@@ -1218,7 +1292,7 @@ impl YtDlpService {
             }
         }
         if let Some(saavn_url) = self.resolve_jiosaavn_stream_url(&agent, track) {
-            return Some((saavn_url, "UPHOLD/1.0.7".to_string(), None, final_path));
+            return Some((saavn_url, "UPHOLD/1.0.8".to_string(), None, final_path));
         }
         None
     }
@@ -1339,7 +1413,7 @@ impl YtDlpService {
             "https://itunes.apple.com/search?term={}&entity=musicVideo&limit=8",
             encode_query_component(&query)
         );
-        if let Ok(resp) = agent.get(&it_url).set("User-Agent", "UPHOLD/1.0.7").call() {
+        if let Ok(resp) = agent.get(&it_url).set("User-Agent", "UPHOLD/1.0.8").call() {
             if let Ok(json) = resp.into_json::<serde_json::Value>() {
                 if let Some(arr) = json.get("results").and_then(|v| v.as_array()) {
                     let want_t = normalize_search_text(&clean_title);
@@ -1546,7 +1620,7 @@ impl YtDlpService {
 
         if let Some(col_id) = itunes_col_id {
             let url = format!("https://itunes.apple.com/lookup?id={}&entity=song&limit=200", col_id);
-            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.7").call() {
+            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call() {
                 if let Ok(json) = resp.into_json::<serde_json::Value>() {
                     if let Some(arr) = json.get("results").and_then(|r| r.as_array()) {
                         for item in arr {
@@ -1593,7 +1667,7 @@ impl YtDlpService {
                 let search_url = format!("https://api.deezer.com/search/album?q={}&limit=5", q);
                 agent
                     .get(&search_url)
-                    .set("User-Agent", "UPHOLD/1.0.7")
+                    .set("User-Agent", "UPHOLD/1.0.8")
                     .call()
                     .ok()
                     .and_then(|r| r.into_json::<serde_json::Value>().ok())
@@ -1624,7 +1698,7 @@ impl YtDlpService {
                         break;
                     }
                     pages += 1;
-                    let Ok(r) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.7").call() else {
+                    let Ok(r) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call() else {
                         break;
                     };
                     let Ok(j) = r.into_json::<serde_json::Value>() else {
@@ -1667,7 +1741,7 @@ impl YtDlpService {
         if tracks_ordered.is_empty() && itunes_col_id.is_none() {
             let q = encode_query_component(&format!("{} {}", album.artist, album.title));
             let url = format!("https://itunes.apple.com/search?term={}&media=music&entity=song&limit=60", q);
-            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.7").call() {
+            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call() {
                 if let Ok(json) = resp.into_json::<serde_json::Value>() {
                     if let Some(arr) = json.get("results").and_then(|r| r.as_array()) {
                         let alb_low = normalize_search_text(&album.title);
@@ -1718,7 +1792,7 @@ impl YtDlpService {
             let mb_rel_url = format!("https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=1", q);
             if let Ok(r) = agent
                 .get(&mb_rel_url)
-                .set("User-Agent", "UPHOLD/1.0.7 ( https://upld.top )")
+                .set("User-Agent", "UPHOLD/1.0.8 ( https://upld.top )")
                 .call()
             {
                 if let Ok(j) = r.into_json::<serde_json::Value>() {
@@ -1735,7 +1809,7 @@ impl YtDlpService {
                         );
                         if let Ok(r2) = agent
                             .get(&mb_tr_url)
-                            .set("User-Agent", "UPHOLD/1.0.7 ( https://upld.top )")
+                            .set("User-Agent", "UPHOLD/1.0.8 ( https://upld.top )")
                             .call()
                         {
                             if let Ok(j2) = r2.into_json::<serde_json::Value>() {
@@ -1910,7 +1984,7 @@ fn fetch_ytm_monthly_listeners(artist_name: &str) -> Option<u64> {
 }
 
     pub fn fetch_artist_profile(&self, artist_name: &str) -> Artist {
-        let clean_name = artist_name.split(',').next().unwrap_or(artist_name).trim();
+        let clean_name = uphold_core::primary_artist_name(artist_name);
         let query_name = if clean_name.is_empty() { artist_name.trim() } else { clean_name };
         let q_low = query_name.to_lowercase();
         let encoded = encode_query_component(query_name);
@@ -1930,7 +2004,7 @@ fn fetch_ytm_monthly_listeners(artist_name: &str) -> Option<u64> {
                     encoded
                 );
                 let mut itunes_artist_id: Option<i64> = None;
-                if let Ok(resp) = agent.get(&artist_lookup_url).set("User-Agent", "UPHOLD/1.0.7").call() {
+                if let Ok(resp) = agent.get(&artist_lookup_url).set("User-Agent", "UPHOLD/1.0.8").call() {
                     if let Ok(json) = resp.into_json::<serde_json::Value>() {
                         if let Some(arr) = json.get("results").and_then(|v| v.as_array()) {
                             let best = arr
@@ -1959,7 +2033,7 @@ fn fetch_ytm_monthly_listeners(artist_name: &str) -> Option<u64> {
                 } else {
                     format!("https://itunes.apple.com/search?term={}&entity=song&limit=35", encoded)
                 };
-                if let Ok(resp) = agent.get(&songs_url).set("User-Agent", "UPHOLD/1.0.7").call() {
+                if let Ok(resp) = agent.get(&songs_url).set("User-Agent", "UPHOLD/1.0.8").call() {
                     if let Ok(json) = resp.into_json::<serde_json::Value>() {
                         if let Some(arr) = json.get("results").and_then(|v| v.as_array()) {
                             for item in arr {
@@ -1994,7 +2068,7 @@ fn fetch_ytm_monthly_listeners(artist_name: &str) -> Option<u64> {
                 } else {
                     format!("https://itunes.apple.com/search?term={}&entity=album&limit=50", encoded)
                 };
-                if let Ok(resp) = agent.get(&alb_url).set("User-Agent", "UPHOLD/1.0.7").call() {
+                if let Ok(resp) = agent.get(&alb_url).set("User-Agent", "UPHOLD/1.0.8").call() {
                     if let Ok(json) = resp.into_json::<serde_json::Value>() {
                         if let Some(arr) = json.get("results").and_then(|v| v.as_array()) {
                             for item in arr {
@@ -2054,7 +2128,7 @@ fn fetch_ytm_monthly_listeners(artist_name: &str) -> Option<u64> {
                 let mut albums = Vec::new();
 
                 let dz_art_url = format!("https://api.deezer.com/search/artist?q={}&limit=5", encoded);
-                let Ok(resp) = agent.get(&dz_art_url).set("User-Agent", "UPHOLD/1.0.7").call() else {
+                let Ok(resp) = agent.get(&dz_art_url).set("User-Agent", "UPHOLD/1.0.8").call() else {
                     return (None, None, tracks, albums);
                 };
                 let Ok(json) = resp.into_json::<serde_json::Value>() else {
@@ -2094,7 +2168,7 @@ fn fetch_ytm_monthly_listeners(artist_name: &str) -> Option<u64> {
                 };
 
                 let top_url = format!("https://api.deezer.com/artist/{}/top?limit=50", dz_id);
-                if let Ok(r2) = agent.get(&top_url).set("User-Agent", "UPHOLD/1.0.7").call() {
+                if let Ok(r2) = agent.get(&top_url).set("User-Agent", "UPHOLD/1.0.8").call() {
                     if let Ok(j2) = r2.into_json::<serde_json::Value>() {
                         if let Some(tracks_arr) = j2.get("data").and_then(|v| v.as_array()) {
                             for tr in tracks_arr {
@@ -2136,7 +2210,7 @@ fn fetch_ytm_monthly_listeners(artist_name: &str) -> Option<u64> {
                         break;
                     }
                     pages += 1;
-                    let Ok(r3) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.7").call() else {
+                    let Ok(r3) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call() else {
                         break;
                     };
                     let Ok(j3) = r3.into_json::<serde_json::Value>() else {

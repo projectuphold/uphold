@@ -1597,11 +1597,6 @@ impl UpholdApp {
                                 "Chunked stream start failed, falling back to full download: {}",
                                 e
                             );
-                            if e.contains("yt-dlp") || e.contains("empty audio") {
-                                uphold_ytdlp::report_ytdlp_broken(
-                                    "YouTube / yt-dlp stream failed — Sign in to YouTube in Settings → Sources or update yt-dlp",
-                                );
-                            }
                         }
                     }
                 }
@@ -3027,7 +3022,7 @@ impl UpholdApp {
         if cur_limits != self.last_resource_limits {
             self.apply_resource_limits();
         }
-        let want_hd_fs = self.is_fullscreen && !self.config.appearance.eco_mode && self.window_focused;
+        let want_hd_fs = self.is_fullscreen && !self.config.appearance.eco_mode;
         let prev_hd_fs_id = egui::Id::new("uphold_prev_hd_fs");
         let prev_hd_fs = ctx.data(|d| d.get_temp::<bool>(prev_hd_fs_id));
         if prev_hd_fs != Some(want_hd_fs) {
@@ -4032,7 +4027,7 @@ impl UpholdApp {
                                 self.covers.ensure_track_cover(ctx, tr);
                             }
                             for (artist_name, _, _) in &self.cached_stats.top_artists {
-                                let primary = artist_name.split(',').next().unwrap_or(artist_name).trim();
+                                let primary = uphold_core::primary_artist_name(artist_name);
                                 let stub = Artist {
                                     id: format!("art-{}", primary.to_lowercase().replace(' ', "-")),
                                     name: primary.to_string(),
@@ -5891,6 +5886,9 @@ impl UpholdApp {
             if self.music_video.enabled {
                 self.music_video.disable();
             }
+            ctx.data_mut(|d| {
+                d.remove::<(String, Option<egui::TextureHandle>)>(egui::Id::new("uphold_custom_fs_bg_tex"));
+            });
             views::fullscreen::set_active_video_snippet_texture(None);
         }
 
@@ -6180,7 +6178,7 @@ impl UpholdApp {
         }
 
         if let Some(artist_name) = on_open_artist {
-            let clean_name = artist_name.split(',').next().unwrap_or(&artist_name).trim().to_string();
+            let clean_name = uphold_core::primary_artist_name(&artist_name).to_string();
             if !clean_name.is_empty() {
                 if self.current_view != NavView::ArtistDetail {
                     self.artist_back_view = self.current_view;
@@ -7201,8 +7199,9 @@ fn render_mini_player_view(
     }
 
     let base_bg = widgets::mix(cover_pal[0], palette.bg_base, 0.72);
+    let mini_r = if cfg!(target_os = "macos") { 18.0 } else { 0.0 };
     let card_painter = painter.with_clip_rect(screen_rect);
-    card_painter.rect_filled(screen_rect, 0.0, base_bg);
+    card_painter.rect_filled(screen_rect, mini_r, base_bg);
 
     let orb_scale = screen_rect.width().max(screen_rect.height()) * 0.65;
     let orb_specs = [
@@ -7219,7 +7218,7 @@ fn render_mini_player_view(
         widgets::radial_glow(&card_painter, c, rad, widgets::with_alpha(col, alpha));
     }
 
-    card_painter.rect_filled(screen_rect, 0.0, Color32::from_black_alpha(if palette.is_liquid { 48 } else { 92 }));
+    card_painter.rect_filled(screen_rect, mini_r, Color32::from_black_alpha(if palette.is_liquid { 48 } else { 92 }));
     if palette.is_liquid {
         let mut mini_mat = liquid_glass::LiquidGlassMaterial::dock();
         mini_mat.roughness = 0.62;
@@ -7228,7 +7227,7 @@ fn render_mini_player_view(
         liquid_glass::paint_liquid_glass(
             &painter,
             screen_rect,
-            &[liquid_glass::GlassPrim::rounded(screen_rect, 0.0)],
+            &[liquid_glass::GlassPrim::rounded(screen_rect, mini_r)],
             0.0,
             &mini_mat,
             false,
@@ -9207,7 +9206,100 @@ fn sample_process_ram_mb() -> Option<f32> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn sample_process_ram_mb() -> Option<f32> {
+    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let rss_pages: usize = statm.split_whitespace().nth(1)?.parse().ok()?;
+    Some((rss_pages * 4096) as f32 / (1024.0 * 1024.0))
+}
+
+#[cfg(target_os = "macos")]
+fn sample_process_ram_mb() -> Option<f32> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct MachTaskBasicInfo {
+        virtual_size: u64,
+        resident_size: u64,
+        resident_size_max: u64,
+        user_time: [u32; 2],
+        system_time: [u32; 2],
+        policy: i32,
+        suspend_count: i32,
+    }
+    const MACH_TASK_BASIC_INFO: u32 = 20;
+    const MACH_TASK_BASIC_INFO_COUNT: u32 =
+        (std::mem::size_of::<MachTaskBasicInfo>() / std::mem::size_of::<u32>()) as u32;
+    extern "C" {
+        fn mach_task_self() -> u32;
+        fn task_info(
+            target_task: u32,
+            flavor: u32,
+            task_info_out: *mut MachTaskBasicInfo,
+            task_info_out_cnt: *mut u32,
+        ) -> i32;
+    }
+    let mut info = MachTaskBasicInfo::default();
+    let mut count = MACH_TASK_BASIC_INFO_COUNT;
+    let kr = unsafe { task_info(mach_task_self(), MACH_TASK_BASIC_INFO, &mut info, &mut count) };
+    if kr == 0 {
+        Some(info.resident_size as f32 / (1024.0 * 1024.0))
+    } else {
+        None
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 fn sample_process_ram_mb() -> Option<f32> {
     None
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn lyric_font_sizes_stay_strictly_bounded_across_cycles() {
+        let mut distinct_bits = std::collections::HashSet::new();
+        for cycle in 0..12 {
+            for step in 0..200 {
+                let focus = (step as f32) / 199.0;
+                let sz = views::fullscreen::lyric_anim_size(22.0, 12.0, focus);
+                distinct_bits.insert(sz.to_bits());
+                let mini_sz = views::fullscreen::quantize_font_size(
+                    views::fullscreen::lyric_anim_size(13.0, 2.2, focus)
+                        * (1.0 + 0.04 * (cycle as f32 % 3.0) * 0.5),
+                );
+                distinct_bits.insert(mini_sz.to_bits());
+            }
+        }
+        assert!(
+            distinct_bits.len() <= 40,
+            "expected bounded quantized font sizes, got {}",
+            distinct_bits.len()
+        );
+    }
+
+    #[test]
+    fn video_and_motion_resources_clear_on_mode_exit_cycles() {
+        let mut mv = music_video::MusicVideoPlayer::default();
+        let mut am = apple_motion::AppleMotionManager::default();
+        let tmp_art = std::env::temp_dir().join("uphold_lifecycle_test_art");
+        let _ = std::fs::create_dir_all(&tmp_art);
+        let mut covers = covers::CoverManager::new(&tmp_art);
+
+        for i in 0..12 {
+            covers.set_hd_allowed(true);
+            mv.enabled = true;
+            mv.track_id = format!("track_{i}");
+            mv.disable();
+            assert!(!mv.enabled);
+            assert!(mv.track_id.is_empty());
+            assert!(mv.texture.is_none());
+            assert!(mv.info.is_none());
+
+            am.stop_all();
+            apple_motion::clear_active_motion();
+            covers.set_hd_allowed(false);
+        }
+    }
 }

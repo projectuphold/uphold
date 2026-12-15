@@ -46,6 +46,7 @@ impl MusicVideoPlayer {
         self.stop_flag = None;
         self.decoder_started = false;
         self.loading = false;
+        self.texture = None;
         if let Ok(mut g) = self.latest_frame.lock() {
             *g = None;
         }
@@ -53,6 +54,9 @@ impl MusicVideoPlayer {
 
     pub fn disable(&mut self) {
         self.enabled = false;
+        self.track_id.clear();
+        self.info = None;
+        self.error = None;
         self.stop();
     }
 

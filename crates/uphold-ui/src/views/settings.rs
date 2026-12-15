@@ -1249,6 +1249,9 @@ fn render_settings_body(
                         )
                         .clicked()
                         {
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(egui::Id::new("uphold_yt_signin_launched"), true);
+                            });
                             if let Ok(exe) = std::env::current_exe() {
                                 let _ = std::process::Command::new(exe)
                                     .arg("--yt-signin")
@@ -1259,6 +1262,24 @@ fn render_settings_body(
                     }
                 });
             });
+            if !cookies_active
+                && ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("uphold_yt_signin_launched")).unwrap_or(false))
+            {
+                ui.add_space(6.0);
+                ui.allocate_ui(vec2(iw, 0.0), |ui| {
+                    ui.set_max_width(iw);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(
+                                "Note: Google may block embedded WebView sign-in ('This browser or app may not be secure'). Public tracks still play via yt-dlp and built-in fallbacks; if YouTube requires verification, use the cookies.txt button to import cookies from your browser.",
+                            )
+                            .size(11.0)
+                            .color(palette.text_secondary),
+                        )
+                        .wrap(),
+                    );
+                });
+            }
         });
         ui.add_space(card_gap);
     }

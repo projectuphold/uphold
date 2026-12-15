@@ -640,7 +640,7 @@ impl MetadataScanner {
                     url.push_str(&format!("&duration={}", d.round() as u64));
                 }
             }
-            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.7").call() {
+            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call() {
                 if let Ok(json) = resp.into_json::<serde_json::Value>() {
                     let raw_t = json.get("trackName").and_then(|v| v.as_str()).unwrap_or("");
                     let raw_a = json.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
@@ -706,7 +706,7 @@ impl MetadataScanner {
         let mut seen_ids = std::collections::HashSet::new();
         for search_url in search_urls {
             if let Ok(resp) = agent.get(&search_url)
-                .set("User-Agent", "UPHOLD/1.0.7")
+                .set("User-Agent", "UPHOLD/1.0.8")
                 .call()
             {
                 if let Ok(arr) = resp.into_json::<Vec<serde_json::Value>>() {
@@ -908,7 +908,7 @@ impl MetadataScanner {
             Self::url_encode(title),
             Self::url_encode(artist)
         );
-        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
+        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
         let json: serde_json::Value = resp.into_json().ok()?;
         let ttml = json.get("ttml").and_then(|v| v.as_str())?;
         let parsed = Self::parse_ttml(ttml, "BetterLyrics");
@@ -921,14 +921,14 @@ impl MetadataScanner {
             Self::url_encode(title),
             Self::url_encode(artist)
         );
-        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
+        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
         let json: serde_json::Value = resp.into_json().ok()?;
         let results = json.get("results").and_then(|v| v.as_array())?;
         let lyrics_url = results
             .first()
             .and_then(|r| r.get("lyricsUrl"))
             .and_then(|v| v.as_str())?;
-        let ttml_resp = agent.get(lyrics_url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
+        let ttml_resp = agent.get(lyrics_url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
         let ttml_body = ttml_resp.into_string().ok()?;
         let parsed = Self::parse_ttml(&ttml_body, "BiniLyrics");
         if parsed.found { Some(parsed) } else { None }
@@ -940,7 +940,7 @@ impl MetadataScanner {
             Self::url_encode(artist),
             Self::url_encode(title)
         );
-        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
+        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
         let json: serde_json::Value = resp.into_json().ok()?;
         let plain = json.get("lyrics").and_then(|v| v.as_str())?.trim();
         if plain.is_empty() {
@@ -1009,7 +1009,7 @@ impl MetadataScanner {
         for search_url in search_urls {
             let Ok(resp) = agent
                 .get(&search_url)
-                .set("User-Agent", "UPHOLD/1.0.7")
+                .set("User-Agent", "UPHOLD/1.0.8")
                 .call()
             else {
                 continue;
