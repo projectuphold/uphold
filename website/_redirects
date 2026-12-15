@@ -4,6 +4,3 @@
 /landing.js /404.html 404
 /_redirects /404.html 404
 /.htaccess /404.html 404
-/downloads /downloads.html 200
-/privacy /privacy.html 200
-/terms /terms.html 200
