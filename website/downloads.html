@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..700;1,9..144,400..700&family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="landing.css?v=2">
+  <link rel="stylesheet" href="landing.css?v=3">
 </head>
 <body>
   <div class="glow" aria-hidden="true"></div>
@@ -56,13 +56,11 @@
             <details class="dl-dropdown" id="macDlMenu">
               <summary class="dl-link">Download <span class="dl-chev" aria-hidden="true">&#9662;</span></summary>
               <div class="dl-dropdown-menu" role="menu" aria-label="Choose Mac architecture">
-                <a href="/downloads" role="menuitem" class="dl-dropdown-item" data-dl-key="mac_silicon">
-                  <strong>Apple Silicon</strong>
-                  <span>M1–M4 &middot; .dmg</span>
-                </a>
                 <a href="/downloads" role="menuitem" class="dl-dropdown-item" data-dl-key="mac_intel">
-                  <strong>Intel</strong>
-                  <span>x86_64 &middot; .dmg</span>
+                  <span>Intel</span><span class="dl-arr" aria-hidden="true">&rarr;</span>
+                </a>
+                <a href="/downloads" role="menuitem" class="dl-dropdown-item" data-dl-key="mac_silicon">
+                  <span>Silicon</span><span class="dl-arr" aria-hidden="true">&rarr;</span>
                 </a>
               </div>
             </details>
