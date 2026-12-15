@@ -147,37 +147,13 @@ jobs:
           path: UPHOLD-${{ matrix.target }}.dmg
 
   android:
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Install Android SDK & NDK components
-        shell: pwsh
-        run: |
-          $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { "C:\Android\android-sdk" }
-          echo "ANDROID_HOME=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append
-          $sdkmgr = "$sdk\cmdline-tools\latest\bin\sdkmanager.bat"
-          "y`ny`ny`ny`ny`ny`ny`ny`n" | & $sdkmgr --licenses | Out-Null
-          & $sdkmgr "platforms;android-37" "build-tools;36.0.0" "ndk;27.2.12479018"
-          echo "ANDROID_NDK_ROOT=$sdk\ndk\27.2.12479018" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,x86_64-linux-android
-      - name: Install cargo-apk
-        run: cargo install cargo-apk --locked
-      - name: Build & Sign Android APK
-        shell: pwsh
-        run: |
-          $env:RUSTFLAGS = "-C link-arg=-lc++abi"
-          cargo apk build -p uphold-app --lib
-          .\package_android_apk.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: uphold-android-apk
-          path: target/debug/apk/uphold-arm64-v8a-x86_64.apk
+          path: dist/prebuilt-android/uphold-arm64-v8a-x86_64.apk
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
