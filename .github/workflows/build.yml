@@ -42,7 +42,7 @@ jobs:
       - name: Install Linux system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libssl-dev libayatana-appindicator3-dev libxdo-dev libfribidi-dev libwayland-dev imagemagick
+          sudo apt-get install -y libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libssl-dev libayatana-appindicator3-dev libxdo-dev libfribidi-dev libwayland-dev imagemagick
       - uses: dtolnay/rust-toolchain@stable
       - name: Build Linux binary
         run: cargo build --release --bin uphold
@@ -154,13 +154,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - name: Install Android SDK & NDK components
         shell: pwsh
         run: |
-          yes | sdkmanager --licenses | Out-Null
-          sdkmanager "platforms;android-37" "build-tools;36.0.0" "ndk;27.2.12479018"
-          echo "ANDROID_NDK_ROOT=$env:ANDROID_HOME\ndk\27.2.12479018" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $sdk = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { "C:\Android\android-sdk" }
+          echo "ANDROID_HOME=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $sdkmgr = "$sdk\cmdline-tools\latest\bin\sdkmanager.bat"
+          "y`ny`ny`ny`ny`ny`ny`ny`n" | & $sdkmgr --licenses | Out-Null
+          & $sdkmgr "platforms;android-37" "build-tools;36.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_ROOT=$sdk\ndk\27.2.12479018" | Out-File -FilePath $env:GITHUB_ENV -Append
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
@@ -169,6 +171,7 @@ jobs:
       - name: Build & Sign Android APK
         shell: pwsh
         run: |
+          $env:RUSTFLAGS = "-C link-arg=-lc++abi"
           cargo apk build -p uphold-app --lib
           .\package_android_apk.ps1
       - uses: actions/upload-artifact@v4
