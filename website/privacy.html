@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..700;1,9..144,400..700&family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="landing.css">
+  <link rel="stylesheet" href="landing.css?v=2">
 </head>
 <body>
   <div class="glow" aria-hidden="true"></div>
@@ -130,6 +130,7 @@
   var modalOverlay = null;
   function closeDownloadNotice() {
     if (!modalOverlay) return;
+    modalOverlay.hidden = true;
     if (typeof modalOverlay.close === 'function' && modalOverlay.open) {
       modalOverlay.close();
     } else {
@@ -144,6 +145,9 @@
       modalOverlay.className = 'dl-modal-overlay';
       modalOverlay.setAttribute('closedby', 'any');
       modalOverlay.setAttribute('aria-labelledby', 'dl-modal-title');
+      modalOverlay.addEventListener('close', function () {
+        modalOverlay.hidden = true;
+      });
       if (!('closedBy' in HTMLDialogElement.prototype)) {
         var pressedOutside = false;
         var isOutside = function (ev) {
@@ -174,6 +178,7 @@
           '<a class="btn btn-primary dl-modal-ok" href="' + url + '" target="_blank" rel="noopener">Proceed to Download</a>' +
         '</div>' +
       '</div>';
+    modalOverlay.hidden = false;
     if (typeof modalOverlay.showModal === 'function') {
       if (!modalOverlay.open) modalOverlay.showModal();
     } else {
