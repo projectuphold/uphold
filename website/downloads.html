@@ -53,10 +53,19 @@
           <li class="dl-row" data-dl-row="mac">
             <span class="ico" aria-hidden="true"></span>
             <div><h2>Mac</h2><p>Apple Silicon &amp; Intel (.dmg)</p></div>
-            <div class="dl-actions">
-              <a href="/downloads" class="dl-link" data-dl-key="mac_silicon">Silicon <span aria-hidden="true">&rarr;</span></a>
-              <a href="/downloads" class="dl-link" data-dl-key="mac_intel">Intel <span aria-hidden="true">&rarr;</span></a>
-            </div>
+            <details class="dl-dropdown" id="macDlMenu">
+              <summary class="dl-link">Download <span class="dl-chev" aria-hidden="true">&#9662;</span></summary>
+              <div class="dl-dropdown-menu" role="menu" aria-label="Choose Mac architecture">
+                <a href="/downloads" role="menuitem" class="dl-dropdown-item" data-dl-key="mac_silicon">
+                  <strong>Apple Silicon</strong>
+                  <span>M1–M4 &middot; .dmg</span>
+                </a>
+                <a href="/downloads" role="menuitem" class="dl-dropdown-item" data-dl-key="mac_intel">
+                  <strong>Intel</strong>
+                  <span>x86_64 &middot; .dmg</span>
+                </a>
+              </div>
+            </details>
           </li>
           <li class="dl-row" data-dl-row="linux">
             <span class="ico" aria-hidden="true"></span>
@@ -264,6 +273,25 @@
       });
       if (!anyVisible) row.hidden = true;
     });
+
+    var macMenu = document.getElementById('macDlMenu');
+    if (macMenu) {
+      document.addEventListener('click', function (ev) {
+        if (macMenu.open && !macMenu.contains(ev.target)) macMenu.open = false;
+      });
+      document.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape' && macMenu.open) {
+          macMenu.open = false;
+          var sum = macMenu.querySelector('summary');
+          if (sum) sum.focus();
+        }
+      });
+      macMenu.querySelectorAll('a').forEach(function (item) {
+        item.addEventListener('click', function () {
+          setTimeout(function () { macMenu.open = false; }, 120);
+        });
+      });
+    }
   });
 })();</script>
 </body>
