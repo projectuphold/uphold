@@ -1384,7 +1384,7 @@ fn fetch_itunes_art_verified(
         url_encode(query),
         entity
     );
-    let resp = agent.get(&itunes_url).set("User-Agent", "UPHOLD/1.0.6").call().ok()?;
+    let resp = agent.get(&itunes_url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
     let json = resp.into_json::<serde_json::Value>().ok()?;
     let results = json.get("results").and_then(|r| r.as_array())?;
 
@@ -1521,8 +1521,85 @@ fn upgrade_artwork_url_hd(url: &str) -> String {
     url.to_string()
 }
 
+fn trim_letterbox_bars(dyn_img: image::DynamicImage) -> image::DynamicImage {
+    if dyn_img.color().has_alpha() {
+        return dyn_img;
+    }
+    let rgb = dyn_img.to_rgb8();
+    let (w, h) = rgb.dimensions();
+    if w < 32 || h < 32 {
+        return dyn_img;
+    }
+
+    let is_black_row = |y: u32| -> bool {
+        let mut dark = 0u32;
+        let step = (w / 32).max(1);
+        let mut total = 0u32;
+        let mut x = 0;
+        while x < w {
+            let p = rgb.get_pixel(x, y).0;
+            if p[0].max(p[1]).max(p[2]) <= 16 {
+                dark += 1;
+            }
+            total += 1;
+            x += step;
+        }
+        total > 0 && dark * 100 >= total * 95
+    };
+
+    let mut top = 0u32;
+    let mut bot = h;
+    let max_trim_y = (h * 45) / 100;
+    while top < max_trim_y && is_black_row(top) {
+        top += 1;
+    }
+    while bot > h - max_trim_y && bot > top + 16 && is_black_row(bot - 1) {
+        bot -= 1;
+    }
+
+    let ch = bot.saturating_sub(top);
+    let mut left = 0u32;
+    let mut right = w;
+    if top > 0 || bot < h || w > ch {
+        let is_uniform_col = |x: u32| -> bool {
+            let ref_px = rgb.get_pixel(x, top).0;
+            if ref_px[0].max(ref_px[1]).max(ref_px[2]) > 95 {
+                return false;
+            }
+            let step = (ch / 24).max(1);
+            let mut y = top;
+            while y < bot {
+                let p = rgb.get_pixel(x, y).0;
+                let diff = (p[0] as i32 - ref_px[0] as i32)
+                    .abs()
+                    .max((p[1] as i32 - ref_px[1] as i32).abs())
+                    .max((p[2] as i32 - ref_px[2] as i32).abs());
+                if diff > 14 {
+                    return false;
+                }
+                y += step;
+            }
+            true
+        };
+        let max_trim_x = (w * 35) / 100;
+        while left < max_trim_x && is_uniform_col(left) {
+            left += 1;
+        }
+        while right > w - max_trim_x && right > left + 16 && is_uniform_col(right - 1) {
+            right -= 1;
+        }
+    }
+
+    let cw = right.saturating_sub(left);
+    if (top > 0 || bot < h || left > 0 || right < w) && cw >= 16 && ch >= 16 {
+        dyn_img.crop_imm(left, top, cw, ch)
+    } else {
+        dyn_img
+    }
+}
+
 fn decode_hd_rgba(bytes: &[u8], max_dim: u32) -> Option<(Vec<u8>, usize, usize)> {
-    let dyn_img = image::load_from_memory(bytes).ok()?;
+    let dyn_img = trim_letterbox_bars(image::load_from_memory(bytes).ok()?);
     let scaled = if dyn_img.width() > max_dim || dyn_img.height() > max_dim {
         dyn_img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
     } else {
@@ -1535,7 +1612,12 @@ fn decode_hd_rgba(bytes: &[u8], max_dim: u32) -> Option<(Vec<u8>, usize, usize)>
 }
 
 fn decode_art_bytes(key: String, bytes: &[u8], source_url: Option<String>) -> Option<DecodedArt> {
-    let dyn_img = image::load_from_memory(bytes).ok()?;
+    let raw_img = image::load_from_memory(bytes).ok()?;
+    let dyn_img = if key == "logo" || raw_img.color().has_alpha() {
+        raw_img
+    } else {
+        trim_letterbox_bars(raw_img)
+    };
     let max_dim = 192;
     let scaled = if dyn_img.width() > max_dim || dyn_img.height() > max_dim {
         dyn_img.thumbnail(max_dim, max_dim)
@@ -1608,7 +1690,7 @@ fn fetch_deezer_art(
     }
     let enc = url_encode(q);
     let url = format!("https://api.deezer.com/search?q={}&limit=8", enc);
-    let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.6").call().ok()?;
+    let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
     let json: serde_json::Value = resp.into_json().ok()?;
     let data = json.get("data")?.as_array()?;
     let mut ranked: Vec<(i32, &str)> = Vec::new();
@@ -1650,7 +1732,7 @@ fn fetch_deezer_artist_art(agent: &ureq::Agent, artist: &str) -> Option<(Vec<u8>
         return None;
     }
     let dz_url = format!("https://api.deezer.com/search/artist?q={}&limit=1", url_encode(q));
-    let resp = agent.get(&dz_url).set("User-Agent", "UPHOLD/1.0.6").call().ok()?;
+    let resp = agent.get(&dz_url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
     let json: serde_json::Value = resp.into_json().ok()?;
     let pic = json
         .get("data")?
@@ -1700,7 +1782,7 @@ fn fetch_cover_art_archive(agent: &ureq::Agent, artist: &str, title: &str) -> Op
     let mb_url = format!("https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=2", enc);
     let resp = agent
         .get(&mb_url)
-        .set("User-Agent", "UPHOLD/1.0.6 ( https://upld.top )")
+        .set("User-Agent", "UPHOLD/1.0.7 ( https://upld.top )")
         .call()
         .ok()?;
     let json: serde_json::Value = resp.into_json().ok()?;

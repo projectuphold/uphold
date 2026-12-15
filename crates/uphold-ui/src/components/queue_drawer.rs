@@ -24,11 +24,13 @@ pub fn render_queue_drawer(
     let rect = ui.max_rect();
     if palette.is_liquid {
         let glass_rect = rect.shrink2(vec2(6.0, 8.0));
-        crate::liquid_glass::paint_liquid_group(
+        let pop_mat = crate::liquid_glass::LiquidGlassMaterial::popover();
+        crate::liquid_glass::paint_liquid_glass(
             ui.painter(),
             glass_rect,
             &[crate::liquid_glass::GlassPrim::rounded(glass_rect, 20.0)],
             0.0,
+            &pop_mat,
             false,
             0.0,
         );
@@ -371,18 +373,28 @@ pub fn render_audio_fx_window(
             }
 
             let p = ui.painter();
-            let rounding = if palette.is_liquid { 20.0 } else { 14.0 };
-            let fill = if palette.is_liquid {
-                Color32::from_rgba_unmultiplied(16, 24, 48, (235.0 * open_t) as u8)
+            let rounding = if palette.is_liquid { 22.0 } else { 16.0 };
+            if palette.is_liquid {
+                let mat = crate::liquid_glass::LiquidGlassMaterial::panel();
+                crate::liquid_glass::paint_liquid_glass(
+                    p,
+                    panel_rect,
+                    &[crate::liquid_glass::GlassPrim::rounded(panel_rect, rounding)],
+                    0.0,
+                    &mat,
+                    false,
+                    0.0,
+                );
+                p.rect_filled(panel_rect, rounding, Color32::from_rgba_unmultiplied(12, 18, 36, (150.0 * open_t) as u8));
             } else {
-                widgets::with_alpha(palette.bg_card, (248.0 * open_t) as u8)
-            };
-            p.rect_filled(panel_rect, rounding, fill);
-            p.rect_stroke(
-                panel_rect,
-                rounding,
-                Stroke::new(if palette.is_liquid { 1.2_f32 } else { 1.0_f32 }, widgets::with_alpha(palette.border_light, (255.0 * open_t) as u8)),
-            );
+                p.rect_filled(panel_rect.translate(vec2(0.0, 8.0)), rounding, Color32::from_black_alpha((110.0 * open_t) as u8));
+                p.rect_filled(panel_rect, rounding, widgets::with_alpha(palette.bg_card, (246.0 * open_t) as u8));
+                p.rect_stroke(
+                    panel_rect,
+                    rounding,
+                    Stroke::new(1.0_f32, widgets::with_alpha(palette.border_light, (140.0 * open_t) as u8)),
+                );
+            }
 
             let content_rect = panel_rect.shrink(pad);
             let mut child = ui.new_child(
@@ -430,92 +442,130 @@ pub fn render_audio_fx_window(
                     ui.set_max_width(scroll_w);
                     ui.spacing_mut().slider_width = (scroll_w - 8.0).max(150.0);
                     let cur_fx = audio.eq_snapshot().effect;
-                    ui.horizontal(|ui| {
-                        ui.set_width(scroll_w);
-                        ui.label(egui::RichText::new("Audio Effects").family(widgets::semibold()).size(13.0).color(palette.text_primary));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new(cur_fx.name()).size(11.5).color(palette.accent));
+                    let card_bg = Color32::from_white_alpha(8);
+                    let card_r = if palette.is_liquid { 14.0 } else { 10.0 };
+
+                    egui::Frame::none()
+                        .fill(card_bg)
+                        .stroke(Stroke::new(1.0_f32, palette.border))
+                        .rounding(card_r)
+                        .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+                        .show(ui, |ui| {
+                            let cw = (scroll_w - 24.0).max(160.0);
+                            ui.set_width(cw);
+                            ui.horizontal(|ui| {
+                                ui.set_width(cw);
+                                ui.label(egui::RichText::new("Audio Effects").family(widgets::semibold()).size(13.0).color(palette.text_primary));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(egui::RichText::new(cur_fx.name()).family(widgets::semibold()).size(11.5).color(palette.accent));
+                                });
+                            });
+                            ui.add_space(6.0);
+                            let fx_items: Vec<(AudioEffect, &str, bool)> = AudioEffect::ALL
+                                .iter()
+                                .map(|&fx| (fx, fx.name(), cur_fx == fx))
+                                .collect();
+                            if let Some(chosen_fx) = render_wrapped_chips(ui, cw, &fx_items, "fx_effect", palette) {
+                                audio.set_audio_effect(chosen_fx);
+                            }
                         });
-                    });
-                    ui.add_space(4.0);
-                    let fx_items: Vec<(AudioEffect, &str, bool)> = AudioEffect::ALL
-                        .iter()
-                        .map(|&fx| (fx, fx.name(), cur_fx == fx))
-                        .collect();
-                    if let Some(chosen_fx) = render_wrapped_chips(ui, scroll_w, &fx_items, "fx_effect", palette) {
-                        audio.set_audio_effect(chosen_fx);
-                    }
 
                     ui.add_space(10.0);
 
-                    ui.horizontal(|ui| {
-                        ui.set_width(scroll_w);
-                        ui.label(egui::RichText::new("Sleep Timer").family(widgets::semibold()).size(13.0).color(palette.text_primary));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let status_text = match *sleep_timer {
-                                SleepTimerMode::Off => "Off".to_string(),
-                                SleepTimerMode::EndOfTrack => "End of track".to_string(),
-                                SleepTimerMode::Until(t) => {
-                                    let rem = t.saturating_duration_since(Instant::now()).as_secs();
-                                    format!("{}:{:02}", rem / 60, rem % 60)
-                                }
-                            };
-                            ui.label(egui::RichText::new(status_text).size(11.5).color(palette.accent));
+                    egui::Frame::none()
+                        .fill(card_bg)
+                        .stroke(Stroke::new(1.0_f32, palette.border))
+                        .rounding(card_r)
+                        .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+                        .show(ui, |ui| {
+                            let cw = (scroll_w - 24.0).max(160.0);
+                            ui.set_width(cw);
+                            ui.horizontal(|ui| {
+                                ui.set_width(cw);
+                                ui.label(egui::RichText::new("Sleep Timer").family(widgets::semibold()).size(13.0).color(palette.text_primary));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let status_text = match *sleep_timer {
+                                        SleepTimerMode::Off => "Off".to_string(),
+                                        SleepTimerMode::EndOfTrack => "End of track".to_string(),
+                                        SleepTimerMode::Until(t) => {
+                                            let rem = t.saturating_duration_since(Instant::now()).as_secs();
+                                            format!("{}:{:02}", rem / 60, rem % 60)
+                                        }
+                                    };
+                                    ui.label(egui::RichText::new(status_text).family(widgets::semibold()).size(11.5).color(palette.accent));
+                                });
+                            });
+                            ui.add_space(6.0);
+                            let sleep_items = [
+                                (0u64, "Off", *sleep_timer == SleepTimerMode::Off),
+                                (15, "15m", false),
+                                (30, "30m", false),
+                                (45, "45m", false),
+                                (60, "60m", false),
+                                (999, "End", *sleep_timer == SleepTimerMode::EndOfTrack),
+                            ];
+                            if let Some(sel) = render_wrapped_chips(ui, cw, &sleep_items, "sleep_chip", palette) {
+                                *sleep_timer = match sel {
+                                    0 => SleepTimerMode::Off,
+                                    999 => SleepTimerMode::EndOfTrack,
+                                    mins => SleepTimerMode::Until(Instant::now() + std::time::Duration::from_secs(mins * 60)),
+                                };
+                            }
                         });
-                    });
-                    ui.add_space(4.0);
-                    let sleep_items = [
-                        (0u64, "Off", *sleep_timer == SleepTimerMode::Off),
-                        (15, "15m", false),
-                        (30, "30m", false),
-                        (45, "45m", false),
-                        (60, "60m", false),
-                        (999, "End", *sleep_timer == SleepTimerMode::EndOfTrack),
-                    ];
-                    if let Some(sel) = render_wrapped_chips(ui, scroll_w, &sleep_items, "sleep_chip", palette) {
-                        *sleep_timer = match sel {
-                            0 => SleepTimerMode::Off,
-                            999 => SleepTimerMode::EndOfTrack,
-                            mins => SleepTimerMode::Until(Instant::now() + std::time::Duration::from_secs(mins * 60)),
-                        };
-                    }
 
                     ui.add_space(10.0);
 
                     let mut spd = audio.speed();
-                    ui.horizontal(|ui| {
-                        ui.set_width(scroll_w);
-                        ui.label(egui::RichText::new("Speed").family(widgets::semibold()).size(13.0).color(palette.text_primary));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new(format!("{:.2}x", spd)).size(11.5).color(palette.accent));
+                    egui::Frame::none()
+                        .fill(card_bg)
+                        .stroke(Stroke::new(1.0_f32, palette.border))
+                        .rounding(card_r)
+                        .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+                        .show(ui, |ui| {
+                            let cw = (scroll_w - 24.0).max(160.0);
+                            ui.set_width(cw);
+                            ui.horizontal(|ui| {
+                                ui.set_width(cw);
+                                ui.label(egui::RichText::new("Playback Speed").family(widgets::semibold()).size(13.0).color(palette.text_primary));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(egui::RichText::new(format!("{:.2}x", spd)).family(widgets::semibold()).size(11.5).color(palette.accent));
+                                });
+                            });
+                            ui.add_space(6.0);
+                            let spd_items = [
+                                (0.85f32, "0.85x", (spd - 0.85).abs() < 0.01),
+                                (1.0, "1.0x", (spd - 1.0).abs() < 0.01),
+                                (1.15, "1.15x", (spd - 1.15).abs() < 0.01),
+                                (1.25, "1.25x", (spd - 1.25).abs() < 0.01),
+                                (1.5, "1.5x", (spd - 1.5).abs() < 0.01),
+                            ];
+                            if let Some(val) = render_wrapped_chips(ui, cw, &spd_items, "spd_chip", palette) {
+                                audio.set_speed(val);
+                                spd = val;
+                            }
+                            ui.add_space(4.0);
+                            let spd_frac = ((spd - 0.5) / 1.25).clamp(0.0, 1.0);
+                            if let Some(nf) = widgets::seek_bar(ui, cw, spd_frac, palette.accent, Color32::from_white_alpha(26)) {
+                                let new_spd = ((0.5 + nf * 1.25) * 20.0).round() / 20.0;
+                                audio.set_speed(new_spd.clamp(0.5, 1.75));
+                            }
                         });
-                    });
-                    ui.add_space(4.0);
-                    let spd_items = [
-                        (0.85f32, "0.85x", (spd - 0.85).abs() < 0.01),
-                        (1.0, "1.0x", (spd - 1.0).abs() < 0.01),
-                        (1.15, "1.15x", (spd - 1.15).abs() < 0.01),
-                        (1.25, "1.25x", (spd - 1.25).abs() < 0.01),
-                        (1.5, "1.5x", (spd - 1.5).abs() < 0.01),
-                    ];
-                    if let Some(val) = render_wrapped_chips(ui, scroll_w, &spd_items, "spd_chip", palette) {
-                        audio.set_speed(val);
-                        spd = val;
-                    }
-                    if ui.add(egui::Slider::new(&mut spd, 0.5..=1.75).step_by(0.05).show_value(false)).changed() {
-                        audio.set_speed(spd);
-                    }
 
                     ui.add_space(10.0);
 
                     let eq = audio.eq_snapshot();
-                    let mut eq_on = eq.enabled;
+                    let eq_on = eq.enabled;
                     ui.horizontal(|ui| {
                         ui.set_width(scroll_w);
                         ui.label(egui::RichText::new("Equalizer").family(widgets::semibold()).size(13.0).color(palette.text_primary));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.checkbox(&mut eq_on, "On").changed() {
-                                audio.set_eq_enabled(eq_on);
+                            let (tr, tresp) = ui.allocate_exact_size(vec2(38.0, 20.0), Sense::click());
+                            let t_anim = ui.ctx().animate_bool_with_time(tresp.id.with("eq_sw"), eq_on, 0.14);
+                            ui.painter().rect_filled(tr, 10.0, widgets::mix(Color32::from_white_alpha(26), palette.accent, t_anim));
+                            let kx = tr.min.x + 10.0 + 18.0 * t_anim;
+                            ui.painter().circle_filled(pos2(kx, tr.center().y), 7.5, Color32::WHITE);
+                            if tresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                audio.set_eq_enabled(!eq_on);
                             }
                         });
                     });

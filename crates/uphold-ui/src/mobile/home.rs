@@ -49,9 +49,13 @@ pub fn render_mobile_home(
 
                 let mut lx = hdr_r.min.x;
                 if let Some(logo) = covers.get_logo() {
-                    let lr = Rect::from_min_size(pos2(lx, hdr_r.center().y - 12.0), vec2(24.0, 24.0));
+                    let lsz = logo.size_vec2();
+                    let asp = (lsz.x / lsz.y.max(1.0)).max(0.2);
+                    let lh = 24.0;
+                    let lw = lh * asp;
+                    let lr = Rect::from_min_size(pos2(lx, hdr_r.center().y - lh * 0.5), vec2(lw, lh));
                     egui::Image::from_texture((logo.id(), lr.size())).paint_at(ui, lr);
-                    lx += 32.0;
+                    lx += lw + 8.0;
                 }
                 ui.painter().text(
                     pos2(lx, hdr_r.center().y),

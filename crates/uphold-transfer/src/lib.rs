@@ -168,6 +168,136 @@ impl TransferEngine {
             .filter(|s| s.starts_with("http"))
     }
 
+    fn extract_apple_music_web_token(html: &str) -> Option<String> {
+        let js_re = regex::Regex::new(r#"(/assets/index[~-][A-Za-z0-9_~\-\.]+\.js)"#).ok()?;
+        let jwt_re = regex::Regex::new(r#"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"#).ok()?;
+        let mut seen = std::collections::HashSet::new();
+        for cap in js_re.captures_iter(html) {
+            let Some(path) = cap.get(1).map(|m| m.as_str()) else { continue; };
+            if !seen.insert(path.to_string()) {
+                continue;
+            }
+            let js_url = format!("https://music.apple.com{}", path);
+            if let Ok((_, js_body)) = Self::http_get_text(&js_url) {
+                if let Some(m) = jwt_re.find(&js_body) {
+                    return Some(m.as_str().to_string());
+                }
+            }
+        }
+        None
+    }
+
+    fn fetch_apple_music_remaining_tracks(
+        url: &str,
+        html: &str,
+        start_offset: usize,
+    ) -> Vec<ImportedTrackEntry> {
+        let mut extra = Vec::new();
+        let sf_re = regex::Regex::new(r#"music\.apple\.com/([a-z]{2})/playlist/(?:[^/]+/)?(pl\.[A-Za-z0-9\-_]+)"#).ok();
+        let (storefront, playlist_id) = if let Some(caps) = sf_re.as_ref().and_then(|r| r.captures(url)) {
+            (
+                caps.get(1).map(|m| m.as_str().to_string()).unwrap_or_else(|| "us".to_string()),
+                caps.get(2).map(|m| m.as_str().to_string()).unwrap_or_default(),
+            )
+        } else {
+            let cid_re = regex::Regex::new(r#"name="apple:content_id"\s+content="(pl\.[^"]+)""#).ok();
+            let cid = cid_re
+                .and_then(|r| r.captures(html))
+                .and_then(|c| c.get(1))
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_default();
+            let sf = regex::Regex::new(r#"music\.apple\.com/([a-z]{2})/"#)
+                .ok()
+                .and_then(|r| r.captures(url))
+                .and_then(|c| c.get(1))
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_else(|| "us".to_string());
+            (sf, cid)
+        };
+
+        if playlist_id.is_empty() {
+            return extra;
+        }
+        let Some(token) = Self::extract_apple_music_web_token(html) else {
+            return extra;
+        };
+
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(10))
+            .timeout_read(std::time::Duration::from_secs(15))
+            .build();
+
+        let mut next_path = Some(format!(
+            "/v1/catalog/{}/playlists/{}/tracks?limit=100&offset={}",
+            storefront, playlist_id, start_offset
+        ));
+        let mut seen_urls = std::collections::HashSet::new();
+
+        while let Some(path) = next_path.take() {
+            let req_url = if path.starts_with("http") {
+                path
+            } else {
+                format!("https://amp-api.music.apple.com{}", path)
+            };
+            if !seen_urls.insert(req_url.clone()) {
+                break;
+            }
+            let resp = agent
+                .get(&req_url)
+                .set("User-Agent", BROWSER_UA)
+                .set("Authorization", &format!("Bearer {}", token))
+                .set("Origin", "https://music.apple.com")
+                .set("Referer", "https://music.apple.com/")
+                .call();
+            let Ok(r) = resp else { break; };
+            let Ok(json) = r.into_json::<serde_json::Value>() else { break; };
+            let Some(arr) = json.get("data").and_then(|d| d.as_array()) else { break; };
+            if arr.is_empty() {
+                break;
+            }
+            for item in arr {
+                let Some(attrs) = item.get("attributes") else { continue; };
+                let title = attrs
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if title.is_empty() {
+                    continue;
+                }
+                let artist = attrs
+                    .get("artistName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Unknown Artist")
+                    .trim()
+                    .to_string();
+                let album = attrs
+                    .get("albumName")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let duration_sec = attrs
+                    .get("durationInMillis")
+                    .and_then(|v| v.as_f64())
+                    .map(|ms| if ms > 1000.0 { ms / 1000.0 } else { ms });
+                extra.push(ImportedTrackEntry {
+                    title,
+                    artist,
+                    album,
+                    duration_sec,
+                });
+            }
+            next_path = json
+                .get("next")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+        }
+
+        extra
+    }
+
     fn parse_apple_music(url: &str) -> Result<(String, Option<String>, TransferPlatform, Vec<ImportedTrackEntry>)> {
         let html = ureq::get(url)
             .set(
@@ -259,6 +389,11 @@ impl TransferEngine {
             }
         }
 
+        if tracks.len() >= 100 || tracks.is_empty() {
+            let more = Self::fetch_apple_music_remaining_tracks(url, &html, tracks.len());
+            tracks.extend(more);
+        }
+
         if playlist_title.is_empty() {
             let og_re = regex::Regex::new(r#"<meta\s+property="og:title"\s+content="([^"]+)""#).ok();
             playlist_title = og_re
@@ -340,9 +475,10 @@ impl TransferEngine {
                 let mut offset: usize = 0;
                 let limit: usize = 100;
                 let mut total_count: Option<usize> = None;
+                let mut seen_offsets = std::collections::HashSet::new();
                 let exts = r#"{"persistedQuery":{"version":1,"sha256Hash":"b39f62e9b566aa849b1780927de1450f47e02c54abf1e66e513f96e849591e41"}}"#;
 
-                for _ in 0..100 {
+                while seen_offsets.insert(offset) {
                     let vars = format!(
                         r#"{{"uri":"spotify:playlist:{}","offset":{},"limit":{},"enableWatchFeedEntrypoint":false}}"#,
                         id, offset, limit
@@ -433,6 +569,66 @@ impl TransferEngine {
                         }
                     } else if batch_len < limit {
                         break;
+                    }
+                }
+                if tracks.is_empty() {
+                    let mut next_api = Some(format!(
+                        "https://api.spotify.com/v1/playlists/{}/tracks?limit=100&offset=0",
+                        id
+                    ));
+                    let mut seen_urls = std::collections::HashSet::new();
+                    while let Some(u) = next_api.take() {
+                        if !seen_urls.insert(u.clone()) {
+                            break;
+                        }
+                        let resp = ureq::get(&u)
+                            .set("Authorization", &format!("Bearer {}", token))
+                            .set("User-Agent", BROWSER_UA)
+                            .call();
+                        let Ok(r) = resp else { break; };
+                        let Ok(json) = r.into_json::<serde_json::Value>() else { break; };
+                        let Some(items) = json.get("items").and_then(|v| v.as_array()) else { break; };
+                        if items.is_empty() {
+                            break;
+                        }
+                        for entry in items {
+                            let Some(tr) = entry.get("track") else { continue; };
+                            let title = tr.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                            if title.is_empty() {
+                                continue;
+                            }
+                            let artists: Vec<&str> = tr
+                                .get("artists")
+                                .and_then(|a| a.as_array())
+                                .map(|arr| arr.iter().filter_map(|it| it.get("name").and_then(|n| n.as_str())).collect())
+                                .unwrap_or_default();
+                            let artist = if artists.is_empty() {
+                                "Unknown Artist".to_string()
+                            } else {
+                                artists.join(", ")
+                            };
+                            let album = tr
+                                .get("album")
+                                .and_then(|a| a.get("name"))
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty());
+                            let duration_sec = tr
+                                .get("duration_ms")
+                                .and_then(|v| v.as_f64())
+                                .map(|ms| if ms > 1000.0 { ms / 1000.0 } else { ms });
+                            tracks.push(ImportedTrackEntry {
+                                title,
+                                artist,
+                                album,
+                                duration_sec,
+                            });
+                        }
+                        next_api = json
+                            .get("next")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string());
                     }
                 }
             }
@@ -685,9 +881,12 @@ impl TransferEngine {
 
         let mut tracks = Vec::new();
         let mut next_url = Some(format!("https://api.deezer.com/{}/{}/tracks?limit=100", kind, id));
-        for _ in 0..30 {
-            let Some(ref u) = next_url else { break; };
-            let Ok((_, page_str)) = Self::http_get_text(u) else { break; };
+        let mut seen_urls = std::collections::HashSet::new();
+        while let Some(u) = next_url.take() {
+            if !seen_urls.insert(u.clone()) {
+                break;
+            }
+            let Ok((_, page_str)) = Self::http_get_text(&u) else { break; };
             let Ok(page) = serde_json::from_str::<serde_json::Value>(&page_str) else { break; };
             if let Some(arr) = page.get("data").and_then(|d| d.as_array()) {
                 for item in arr {
@@ -1015,7 +1214,13 @@ impl TransferEngine {
             }
         } else {
             let mut cursor: Option<String> = None;
-            for page in 0..10 {
+            let mut seen_cursors = std::collections::HashSet::new();
+            let mut page: usize = 0;
+            loop {
+                let cursor_key = cursor.clone().unwrap_or_default();
+                if !seen_cursors.insert(cursor_key) {
+                    break;
+                }
                 let cursor_arg = match cursor {
                     Some(ref c) => format!(", cursor: \"{}\"", c.replace('"', "\\\"")),
                     None => String::new(),
@@ -1098,6 +1303,7 @@ impl TransferEngine {
                 if !has_next || cursor.is_none() {
                     break;
                 }
+                page += 1;
             }
         }
 
@@ -1149,7 +1355,8 @@ impl TransferEngine {
                                         });
                                     }
                                 }
-                                if !tracks.is_empty() {
+                                let total_listed = data.get("tracks").and_then(|t| t.as_array()).map(|a| a.len()).unwrap_or(0);
+                                if !tracks.is_empty() && tracks.len() >= total_listed {
                                     return Ok((title, artwork.or_else(|| Self::extract_og_image(&html)), TransferPlatform::SoundCloud, tracks));
                                 }
                             }

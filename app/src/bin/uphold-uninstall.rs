@@ -95,17 +95,27 @@ impl UninstallApp {
 impl eframe::App for UninstallApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let palette = ThemePalette::for_mode(self.theme);
+        uphold_ui::theme::apply_style(ctx, &palette, false, true);
+        uphold_ui::liquid_glass::set_liquid_theme_active(palette.is_liquid);
+        let time = ctx.input(|i| i.time);
+        if palette.is_liquid {
+            ctx.request_repaint();
+        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(palette.bg_base).inner_margin(egui::Margin::symmetric(34.0, 28.0)))
             .show(ctx, |ui| {
                 let full = ui.max_rect();
-                widgets::radial_glow(
-                    ui.painter(),
-                    pos2(full.center().x, full.min.y + 36.0),
-                    full.width() * 0.55,
-                    widgets::with_alpha(palette.accent, 34),
-                );
+                if palette.is_liquid {
+                    uphold_ui::liquid_glass::paint_liquid_backdrop_gpu(ui.painter(), full, time, None);
+                } else {
+                    widgets::radial_glow(
+                        ui.painter(),
+                        pos2(full.center().x, full.min.y + 36.0),
+                        full.width() * 0.55,
+                        widgets::with_alpha(palette.accent, 34),
+                    );
+                }
 
                 ui.vertical_centered(|ui| {
                     if let Some(tex) = &self.logo_texture {
@@ -138,22 +148,33 @@ impl eframe::App for UninstallApp {
                 match self.step {
                     UninstallStep::Confirm => {
                         egui::Frame::none()
-                            .fill(palette.bg_surface)
-                            .rounding(12.0)
-                            .inner_margin(egui::Margin::symmetric(16.0, 14.0))
+                            .fill(Color32::from_white_alpha(10))
+                            .stroke(egui::Stroke::new(1.0_f32, palette.border))
+                            .rounding(14.0)
+                            .inner_margin(egui::Margin::symmetric(18.0, 16.0))
                             .show(ui, |ui| {
                                 ui.label(
                                     RichText::new("This will remove UPHOLD, its bundled tools (yt-dlp, ffmpeg, ffprobe, deno), shortcuts, and its Windows Installed Apps entry.")
                                         .size(12.5)
                                         .color(palette.text_secondary),
                                 );
-                                ui.add_space(12.0);
-                                ui.checkbox(
-                                    &mut self.delete_data,
-                                    RichText::new("Also delete my library, playlists, and cached music (data/)")
-                                        .size(12.0)
-                                        .color(palette.text_primary),
-                                );
+                                ui.add_space(14.0);
+                                ui.horizontal(|ui| {
+                                    let (tr, tresp) = ui.allocate_exact_size(vec2(38.0, 20.0), Sense::click());
+                                    let t_anim = ui.ctx().animate_bool_with_time(tresp.id.with("del_sw"), self.delete_data, 0.14);
+                                    let danger = Color32::from_rgb(220, 68, 70);
+                                    ui.painter().rect_filled(tr, 10.0, widgets::mix(Color32::from_white_alpha(26), danger, t_anim));
+                                    ui.painter().circle_filled(pos2(tr.min.x + 10.0 + 18.0 * t_anim, tr.center().y), 7.5, Color32::WHITE);
+                                    if tresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                        self.delete_data = !self.delete_data;
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new("Also delete my library, playlists, and cached music (data/)")
+                                            .size(12.0)
+                                            .color(palette.text_primary),
+                                    );
+                                });
                             });
 
                         ui.add_space(24.0);

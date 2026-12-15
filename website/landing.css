@@ -360,6 +360,18 @@ ul, ol { list-style: none; }
 .dl-link span { display: inline-block; transition: transform 0.25s var(--ease); }
 .dl-link:hover span { transform: translateX(4px); }
 .dl-link:hover { text-decoration: underline; text-underline-offset: 4px; }
+.dl-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.dl-actions .dl-link {
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+}
+.dl-actions .dl-link:hover {
+  text-decoration: none;
+  border-color: var(--accent);
+  background: rgba(255, 255, 255, 0.08);
+}
 
 @media (max-width: 480px) { .btn-nav .for { display: none; } }
 

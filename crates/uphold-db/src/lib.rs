@@ -161,13 +161,123 @@ impl Database {
         let _ = conn.execute("ALTER TABLE playlists ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0", []);
         let _ = conn.execute("ALTER TABLE playlists ADD COLUMN favorited INTEGER NOT NULL DEFAULT 0", []);
 
+        drop(conn);
+        let _ = self.deduplicate_local_tracks();
+
         info!("Database schema initialized");
         Ok(())
+    }
+
+    fn normalize_local_path_key(raw: &str) -> String {
+        let trimmed = raw.trim();
+        let stripped = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+        let slashes = stripped.replace('\\', "/");
+        if cfg!(windows) {
+            slashes.to_lowercase()
+        } else {
+            slashes
+        }
+    }
+
+    pub fn deduplicate_local_tracks(&self) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, local_path, liked, play_count, created_at FROM tracks WHERE is_local = 1 AND local_path IS NOT NULL AND TRIM(local_path) != '' ORDER BY liked DESC, play_count DESC, created_at ASC, id ASC",
+            )
+            .map_err(|e| UpholdError::Database(e.to_string()))?;
+
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i32>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(|e| UpholdError::Database(e.to_string()))?;
+
+        let mut groups: std::collections::HashMap<String, Vec<(String, i32, i64)>> =
+            std::collections::HashMap::new();
+        for row in rows {
+            let (id, lp, liked, pc) = row.map_err(|e| UpholdError::Database(e.to_string()))?;
+            let key = Self::normalize_local_path_key(&lp);
+            if !key.is_empty() {
+                groups.entry(key).or_default().push((id, liked, pc));
+            }
+        }
+        drop(stmt);
+
+        let mut removed = 0usize;
+        for entries in groups.values() {
+            if entries.len() <= 1 {
+                continue;
+            }
+            let keep_id = &entries[0].0;
+            let mut max_liked = entries[0].1;
+            let mut max_plays = entries[0].2;
+            for (dup_id, liked, pc) in &entries[1..] {
+                max_liked = max_liked.max(*liked);
+                max_plays = max_plays.max(*pc);
+                let _ = conn.execute(
+                    "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) SELECT playlist_id, ?1, position FROM playlist_tracks WHERE track_id = ?2",
+                    params![keep_id, dup_id],
+                );
+                let _ = conn.execute("DELETE FROM playlist_tracks WHERE track_id = ?1", params![dup_id]);
+                let _ = conn.execute(
+                    "UPDATE listening_history SET track_id = ?1 WHERE track_id = ?2",
+                    params![keep_id, dup_id],
+                );
+                let _ = conn.execute(
+                    "INSERT OR IGNORE INTO track_lyrics_prefs (track_id, lyrics_json, offset_sec, updated_at) SELECT ?1, lyrics_json, offset_sec, updated_at FROM track_lyrics_prefs WHERE track_id = ?2",
+                    params![keep_id, dup_id],
+                );
+                let _ = conn.execute("DELETE FROM track_lyrics_prefs WHERE track_id = ?1", params![dup_id]);
+                if conn.execute("DELETE FROM tracks WHERE id = ?1", params![dup_id]).is_ok() {
+                    removed += 1;
+                }
+            }
+            let _ = conn.execute(
+                "UPDATE tracks SET liked = ?1, play_count = ?2 WHERE id = ?3",
+                params![max_liked, max_plays, keep_id],
+            );
+        }
+
+        if removed > 0 {
+            info!("Removed {} duplicate local track rows", removed);
+        }
+        Ok(removed)
     }
 
     pub fn upsert_track(&self, track: &Track) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         let now = Utc::now().to_rfc3339();
+        let mut effective_id = track.id.clone();
+
+        if track.is_local {
+            if let Some(ref lp) = track.local_path {
+                let target_key = Self::normalize_local_path_key(lp);
+                if !target_key.is_empty() {
+                    let existing_id: Option<String> = conn
+                        .query_row(
+                            if cfg!(windows) {
+                                "SELECT id FROM tracks WHERE is_local = 1 AND lower(replace(replace(local_path, '\\\\?\\', ''), '\\', '/')) = ?1 LIMIT 1"
+                            } else {
+                                "SELECT id FROM tracks WHERE is_local = 1 AND replace(local_path, '\\', '/') = ?1 LIMIT 1"
+                            },
+                            params![target_key],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|e| UpholdError::Database(e.to_string()))?;
+                    if let Some(eid) = existing_id {
+                        effective_id = eid;
+                    }
+                }
+            }
+        }
+
         conn.execute(
             r#"
             INSERT INTO tracks (id, title, artist, album, duration, artwork_url, stream_url, local_path, is_local, liked, play_count, source, created_at)
@@ -185,7 +295,7 @@ impl Database {
                 source = excluded.source;
             "#,
             params![
-                track.id,
+                effective_id,
                 track.title,
                 track.artist,
                 track.album,
@@ -976,5 +1086,29 @@ mod tests {
         db.set_track_liked("t1", true).unwrap();
         let liked = db.get_liked_tracks().unwrap();
         assert!(liked.iter().any(|t| t.id == "t1"));
+    }
+
+    #[test]
+    fn test_local_rescan_does_not_duplicate() {
+        let db = Database::in_memory().unwrap();
+        let mut t1 = Track::new("local-old-uuid-1", "Song A", "Artist A");
+        t1.is_local = true;
+        t1.local_path = Some(r"C:\Music\Artist A - Song A.mp3".to_string());
+        t1.liked = true;
+        t1.play_count = 7;
+        t1.source = "local".to_string();
+        db.upsert_track(&t1).unwrap();
+
+        let mut t2 = Track::new("local-new-deterministic-id", "Song A", "Artist A");
+        t2.is_local = true;
+        t2.local_path = Some(r"c:/music/artist a - song a.mp3".to_string());
+        t2.source = "local".to_string();
+        db.upsert_track(&t2).unwrap();
+
+        let all = db.get_all_tracks().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].id, "local-old-uuid-1");
+        assert!(all[0].liked);
+        assert_eq!(all[0].play_count, 7);
     }
 }

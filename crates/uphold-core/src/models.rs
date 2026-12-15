@@ -113,6 +113,9 @@ pub enum ThemeMode {
     Synthwave,
     Pixel,
     Monochrome,
+    Daylight,
+    Ivory,
+    Blossom,
     Custom,
 }
 
@@ -127,6 +130,9 @@ impl ThemeMode {
             Self::Synthwave => "Synthwave",
             Self::Pixel => "Pixel",
             Self::Monochrome => "Monochrome",
+            Self::Daylight => "Daylight",
+            Self::Ivory => "Ivory",
+            Self::Blossom => "Blossom",
             Self::Custom => "Custom",
         }
     }
@@ -152,17 +158,19 @@ pub enum PlayerAppearance {
     Vinyl,
     Minimal,
     Waveform,
+    AuroraStage,
     Custom,
 }
 
 impl PlayerAppearance {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Classic,
         Self::CornerArc,
         Self::Poster,
         Self::Vinyl,
         Self::Minimal,
         Self::Waveform,
+        Self::AuroraStage,
         Self::Custom,
     ];
 
@@ -174,6 +182,7 @@ impl PlayerAppearance {
             Self::Vinyl => "Studio Vinyl",
             Self::Minimal => "Zen Minimal",
             Self::Waveform => "Hi-Fi Studio",
+            Self::AuroraStage => "Aurora Stage",
             Self::Custom => "Custom",
         }
     }
@@ -186,6 +195,7 @@ impl PlayerAppearance {
             Self::Vinyl => "Spinning turntable with reactive grooves",
             Self::Minimal => "Calm high-contrast typography focus",
             Self::Waveform => "Live spectrum deck & studio readout",
+            Self::AuroraStage => "Reactive dual-ring stage with centered lyrics",
             Self::Custom => "Build your own player layout & style",
         }
     }

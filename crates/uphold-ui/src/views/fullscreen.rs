@@ -110,6 +110,18 @@ impl ResolvedPlayerStyle {
                 center_lyrics: false,
                 waveform_deck: true,
             },
+            PlayerAppearance::AuroraStage => Self {
+                layout: CustomPlayerLayout::Classic,
+                cover_shape: CustomCoverShape::Circle,
+                background: CustomPlayerBg::AmbientGlow,
+                equalizer: CustomEqStyle::Radial,
+                bar_style: CustomBarStyle::FloatingPill,
+                bar_show_title: true,
+                lyric_blur_strength: base_blur,
+                cover_scale: 1.08,
+                center_lyrics: true,
+                waveform_deck: true,
+            },
             PlayerAppearance::Custom => Self {
                 layout: custom.layout,
                 cover_shape: custom.cover_shape,
@@ -629,9 +641,9 @@ pub fn lyric_anim_y_and_scale(
     match preset {
         LyricAnimPreset::Smooth => (0.0, 1.0),
         LyricAnimPreset::Bounce => {
-            let t = line_age_sec.clamp(0.0, 1.0);
-            let bounce = (t * std::f32::consts::PI * 2.2).sin() * (-t * 5.0).exp();
-            (-bounce * 9.0, 1.0 + bounce.abs() * 0.08)
+            let t = line_age_sec.clamp(0.0, 0.55);
+            let bounce = (t * std::f32::consts::PI * 3.0).sin() * (-t * 6.5).exp();
+            (-bounce * 9.5, 1.0)
         }
         LyricAnimPreset::Typewriter => (0.0, 1.02),
         LyricAnimPreset::Wave => {
@@ -671,7 +683,7 @@ pub fn lyric_tint_for_mode(
             let bb = (c.b() as f32 * boost).min(255.0);
             let boosted = Color32::from_rgb(br.round() as u8, bg.round() as u8, bb.round() as u8);
             let lum = color_luminance(boosted);
-            let white_mix = if lum < 0.35 { 0.28 } else { 0.10 };
+            let white_mix = if lum < 0.55 { 0.48 } else { 0.24 };
             widgets::mix(boosted, Color32::WHITE, white_mix)
         }
     };
@@ -728,7 +740,8 @@ pub fn build_word_synced_job(
     let color_at = |frac: f32, alpha: u8| -> Color32 {
         if let Some((ca, cb)) = tint {
             let m = widgets::mix(ca, cb, frac.clamp(0.0, 1.0));
-            Color32::from_rgba_unmultiplied(m.r(), m.g(), m.b(), alpha)
+            let lifted = if is_light_bg { m } else { widgets::mix(m, Color32::WHITE, 0.28) };
+            Color32::from_rgba_unmultiplied(lifted.r(), lifted.g(), lifted.b(), alpha)
         } else {
             adaptive_fg(is_light_bg, alpha)
         }
@@ -1141,6 +1154,7 @@ fn render_fullscreen_top_controls(
     let btn_sz = 28.0;
     let gap = 6.0;
     let pad = 4.0;
+    let show_monitor = show_monitor && crate::platform::monitor_count() > 1;
     let count = if show_monitor { 3.0 } else { 2.0 };
     let total_w = pad * 2.0 + count * btn_sz + (count - 1.0) * gap;
     let dock_r = Rect::from_min_size(
@@ -1149,16 +1163,16 @@ fn render_fullscreen_top_controls(
     );
 
     if palette.is_liquid {
-        crate::liquid_glass::paint_liquid_group(
+        let dock_mat = crate::liquid_glass::LiquidGlassMaterial::dock();
+        crate::liquid_glass::paint_liquid_glass(
             &p,
             dock_r,
             &[crate::liquid_glass::GlassPrim::pill(dock_r)],
             0.0,
+            &dock_mat,
             false,
             0.0,
         );
-        p.rect_filled(dock_r, h * 0.5, Color32::from_rgba_unmultiplied(12, 16, 30, 88));
-        p.rect_stroke(dock_r, h * 0.5, Stroke::new(1.0_f32, Color32::from_white_alpha(62)));
     } else {
         let dock_fill = if is_light_bg {
             widgets::with_alpha(palette.bg_surface, 210)
@@ -1661,7 +1675,14 @@ pub fn render_fullscreen_view(
                             time,
                         );
                     }
-                    widgets::artwork(ui, art_rect, cover_texture, cov_round, palette.bg_card);
+                    if let Some((m_id, m_sz)) = track_opt.and_then(|tr| {
+                        let alb = tr.album.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&tr.title);
+                        crate::apple_motion::current_album_motion(alb, &tr.artist)
+                    }) {
+                        widgets::artwork_tex_id(ui, art_rect, m_id, m_sz, cov_round);
+                    } else {
+                        widgets::artwork(ui, art_rect, cover_texture, cov_round, palette.bg_card);
+                    }
                 });
 
                 if resolved.waveform_deck {
@@ -2803,6 +2824,8 @@ fn render_desktop_synced_lyrics(
     let win_end = (center_i + 5).min(last_idx);
     let wrap_w = text_rect.width().max(160.0);
 
+    let anim_preset = active_lyric_anim();
+    let spotlight_scale = if anim_preset == uphold_core::models::LyricAnimPreset::Spotlight { 1.14 } else { 1.0 };
     let mut heights = Vec::with_capacity(win_end.saturating_sub(win_start) + 1);
     let mut wrapped_lines = Vec::with_capacity(win_end.saturating_sub(win_start) + 1);
     for idx in win_start..=win_end {
@@ -2815,9 +2838,9 @@ fn render_desktop_synced_lyrics(
             let max_sz = if is_comp {
                 ((base_lyric_sz + active_lyric_boost) * 0.44).clamp(11.5, 16.5)
             } else {
-                base_lyric_sz + active_lyric_boost
+                (base_lyric_sz + active_lyric_boost) * spotlight_scale
             };
-            let w_str = wrap_lyric_for_max_size(&sp, trimmed, max_sz, family.clone(), wrap_w);
+            let w_str = wrap_lyric_for_max_size(&sp, trimmed, max_sz, family.clone(), (wrap_w - 8.0).max(140.0));
             let rows = w_str.bytes().filter(|&b| b == b'\n').count() + 1;
             let row_h = sp.fonts(|f| f.row_height(&FontId::new(max_sz, family)));
             (rows as f32 * row_h, w_str)
@@ -2911,11 +2934,20 @@ fn render_desktop_synced_lyrics(
                 line_rect.min.x
             };
             if is_act_line {
+                if anim_preset == uphold_core::models::LyricAnimPreset::Bounce && line_age < 0.56 {
+                    ui.ctx().request_repaint();
+                }
                 ACTIVE_SUPPRESS_ROMANIZE.store(line_has_companion_next(lyrics, idx), std::sync::atomic::Ordering::Relaxed);
                 let next_t = lyrics.lines.get(idx + 1).map(|l| l.time_sec);
                 let galley = layout_word_synced_lyric(&sp, line, next_t, wrapped, f_id, is_light_bg, alpha, current_pos, halign);
                 ACTIVE_SUPPRESS_ROMANIZE.store(false, std::sync::atomic::Ordering::Relaxed);
-                let g_pos = pos2(gx, line_rect.min.y + ((h - galley.size().y) * 0.5).max(0.0) + anim_dy);
+                let g_x = if centered {
+                    let half = galley.size().x * 0.5;
+                    gx.clamp(text_rect.min.x + half, (text_rect.max.x - half).max(text_rect.min.x + half))
+                } else {
+                    gx.min((text_rect.max.x - galley.size().x).max(text_rect.min.x))
+                };
+                let g_pos = pos2(g_x, line_rect.min.y + ((h - galley.size().y) * 0.5).max(0.0) + anim_dy);
                 paint_active_lyric_galley(&sp, g_pos, galley, col);
             } else {
                 let blur_r = if resp.hovered() { 0.0 } else { lyric_blur_for_distance(dist, blur_strength) };
@@ -2975,11 +3007,13 @@ fn render_desktop_floating_player_bar(
     match bar_style {
         CustomBarStyle::FloatingPill => {
             if palette.is_liquid || !palette.is_apple {
-                crate::liquid_glass::paint_liquid_group(
+                let dock_mat = crate::liquid_glass::LiquidGlassMaterial::dock();
+                crate::liquid_glass::paint_liquid_glass(
                     &p,
                     bar_rect,
                     &[crate::liquid_glass::GlassPrim::rounded(bar_rect, rounding)],
                     0.0,
+                    &dock_mat,
                     false,
                     0.0,
                 );
@@ -2990,20 +3024,23 @@ fn render_desktop_floating_player_bar(
         }
         CustomBarStyle::Docked => {
             if palette.is_liquid {
-                crate::liquid_glass::paint_liquid_group(
+                let dock_mat = crate::liquid_glass::LiquidGlassMaterial::dock();
+                crate::liquid_glass::paint_liquid_glass(
                     &p,
                     bar_rect,
                     &[crate::liquid_glass::GlassPrim::rounded(bar_rect, rounding)],
                     0.0,
+                    &dock_mat,
                     false,
                     0.0,
                 );
+            } else {
+                p.rect_filled(bar_rect, rounding, Color32::from_rgba_unmultiplied(10, 12, 18, 228));
+                p.line_segment(
+                    [pos2(bar_rect.min.x, bar_rect.min.y), pos2(bar_rect.max.x, bar_rect.min.y)],
+                    Stroke::new(1.0_f32, Color32::from_white_alpha(34)),
+                );
             }
-            p.rect_filled(bar_rect, rounding, Color32::from_rgba_unmultiplied(10, 12, 18, if palette.is_liquid { 196 } else { 228 }));
-            p.line_segment(
-                [pos2(bar_rect.min.x, bar_rect.min.y), pos2(bar_rect.max.x, bar_rect.min.y)],
-                Stroke::new(1.0_f32, Color32::from_white_alpha(34)),
-            );
         }
         CustomBarStyle::Minimal => {
             p.line_segment(
@@ -3094,7 +3131,7 @@ fn render_desktop_floating_player_bar(
     let vol_rect = Rect::from_min_max(pos2(vol_x - vol_w, cy - 14.0), pos2(vol_x, cy + 14.0));
     let mut vol_ui = ui.new_child(egui::UiBuilder::new().max_rect(vol_rect));
     let vol = if status.is_muted { 0.0 } else { status.volume };
-    if let Some(v) = widgets::seek_bar(&mut vol_ui, vol_w, vol, fg_secondary, track_rail) {
+    if let Some(v) = widgets::volume_bar(&mut vol_ui, vol_w, vol, palette.accent, track_rail) {
         audio.set_volume(v);
     }
     let vol_icon = if status.is_muted || status.volume <= 0.01 { Icon::Mute } else { Icon::Volume };
@@ -3116,8 +3153,8 @@ fn render_desktop_floating_player_bar(
             (Icon::Lyrics, if active_romanize() { crate::i18n::t("Read-Along Romanization: ON") } else { crate::i18n::t("Read-Along Romanization: OFF") }, 3u8),
             (Icon::Play, crate::i18n::t("Video Snippet"), 4u8),
         ];
-        let pop_w = 258.0_f32;
-        let pop_h = (88.0 + actions.len() as f32 * 36.0 + 14.0).min((ui.ctx().screen_rect().height() - 130.0).max(180.0));
+        let pop_w = 268.0_f32;
+        let pop_h = (108.0 + actions.len() as f32 * 36.0 + 16.0).min((ui.ctx().screen_rect().height() - 130.0).max(220.0));
         let anchor_y = (bar_rect.min.y - pop_h - 12.0).max(ui.ctx().screen_rect().min.y + 16.0);
         let anchor = pos2(bar_rect.max.x - pop_w - 8.0, anchor_y);
         let pop_rect = Rect::from_min_size(anchor, vec2(pop_w, pop_h));
@@ -3243,7 +3280,7 @@ fn render_desktop_corner_arc(
     on_open_audio_picker: &mut bool,
 ) {
     let p = ui.painter().clone();
-    let radius = ((screen_rect.height() * 0.78).min(screen_rect.width() * 0.54) * resolved.cover_scale).clamp(320.0, screen_rect.height() * 0.90);
+    let radius = ((screen_rect.height() * 0.90).min(screen_rect.width() * 0.62) * resolved.cover_scale).clamp(360.0, screen_rect.height() * 0.96);
     let max_bar = (radius * 0.14).clamp(34.0, 74.0);
     paint_quarter_circle_cover_and_eq(
         &p,
@@ -3283,7 +3320,7 @@ fn render_desktop_corner_arc(
         pos2(screen_rect.max.x - bar_pad_x, screen_rect.max.y - 14.0),
     );
 
-    let lyr_x0 = (screen_rect.min.x + radius + max_bar * 0.42 + 12.0).min(screen_rect.max.x - bar_pad_x - 420.0);
+    let lyr_x0 = (screen_rect.min.x + radius + max_bar * 0.55 + 32.0).min(screen_rect.max.x - bar_pad_x - 420.0);
     let lyr_rect = Rect::from_min_max(
         pos2(lyr_x0, screen_rect.min.y + 60.0),
         pos2(screen_rect.max.x - bar_pad_x, bar_rect.min.y - 6.0),
@@ -3392,7 +3429,14 @@ fn render_desktop_editorial_layout(
         let top_block_h = cov_sz + 56.0;
         let cov_r = Rect::from_center_size(pos2(stage_r.center().x, stage_r.min.y + cov_sz * 0.5 + 8.0), vec2(cov_sz, cov_sz));
         let cov_round = resolved.cover_rounding(cov_sz);
-        widgets::artwork(ui, cov_r, cover_texture, cov_round, palette.bg_card);
+        if let Some((m_id, m_sz)) = track_opt.and_then(|tr| {
+            let alb = tr.album.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&tr.title);
+            crate::apple_motion::current_album_motion(alb, &tr.artist)
+        }) {
+            widgets::artwork_tex_id(ui, cov_r, m_id, m_sz, cov_round);
+        } else {
+            widgets::artwork(ui, cov_r, cover_texture, cov_round, palette.bg_card);
+        }
         if let Some(tr) = track_opt {
             p.text(pos2(stage_r.center().x, cov_r.max.y + 18.0), Align2::CENTER_CENTER, &tr.title, FontId::new(20.0, widgets::bold()), fg_primary);
             p.text(pos2(stage_r.center().x, cov_r.max.y + 40.0), Align2::CENTER_CENTER, &tr.artist, FontId::new(13.5, widgets::semibold()), fg_secondary);
@@ -3431,7 +3475,14 @@ fn render_desktop_editorial_layout(
         if resolved.equalizer == CustomEqStyle::Halo {
             widgets::cover_equalizer_halo(&p, art_r, cov_round, tint, &status.spectrum_bands, is_playing, time);
         }
-        widgets::artwork(ui, art_r, cover_texture, cov_round, palette.bg_card);
+        if let Some((m_id, m_sz)) = track_opt.and_then(|tr| {
+            let alb = tr.album.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&tr.title);
+            crate::apple_motion::current_album_motion(alb, &tr.artist)
+        }) {
+            widgets::artwork_tex_id(ui, art_r, m_id, m_sz, cov_round);
+        } else {
+            widgets::artwork(ui, art_r, cover_texture, cov_round, palette.bg_card);
+        }
         if let Some(tr) = track_opt {
             p.text(pos2(art_r.center().x, art_r.max.y + 24.0), Align2::CENTER_CENTER, &tr.title, FontId::new(24.0, widgets::bold()), fg_primary);
             p.text(pos2(art_r.center().x, art_r.max.y + 50.0), Align2::CENTER_CENTER, &tr.artist, FontId::new(15.0, widgets::semibold()), fg_secondary);
@@ -3565,7 +3616,14 @@ fn render_desktop_custom_freeform(
                 }
             }
             p.rect_filled(art_r.expand(8.0), cov_round + 5.0, Color32::from_black_alpha(60));
+            if let Some((m_id, m_sz)) = track_opt.and_then(|tr| {
+            let alb = tr.album.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(&tr.title);
+            crate::apple_motion::current_album_motion(alb, &tr.artist)
+        }) {
+            widgets::artwork_tex_id(ui, art_r, m_id, m_sz, cov_round);
+        } else {
             widgets::artwork(ui, art_r, cover_texture, cov_round, palette.bg_card);
+        }
             if custom.show_eq && resolved.equalizer == CustomEqStyle::Bars {
                 let spec_r = Rect::from_min_size(pos2(art_r.min.x, art_r.max.y + 12.0), vec2(art_sz, 24.0));
                 let mut spec_ui = ui.new_child(egui::UiBuilder::new().max_rect(spec_r));

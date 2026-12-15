@@ -3,6 +3,7 @@ pub mod artist;
 pub mod credits;
 pub mod explore;
 pub mod fullscreen;
+pub mod glass_lab;
 pub mod home;
 pub mod library;
 pub mod playlists;

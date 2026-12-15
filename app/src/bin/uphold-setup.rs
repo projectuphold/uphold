@@ -40,7 +40,7 @@ fn main() -> eframe::Result<()> {
     let icon_data = load_setup_icon();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("UPHOLD Setup")
-        .with_inner_size([660.0, 600.0])
+        .with_inner_size([720.0, 700.0])
         .with_resizable(false);
 
     if let Some(icon) = icon_data {
@@ -325,25 +325,34 @@ impl eframe::App for SetupWizardApp {
         }
 
         let palette = ThemePalette::for_mode(self.selected_theme);
+        uphold_ui::theme::apply_style(ctx, &palette, false, true);
+        uphold_ui::liquid_glass::set_liquid_theme_active(palette.is_liquid);
         let time = ctx.input(|i| i.time);
         let pulse = (time * 1.1).sin() as f32 * 0.14 + 0.86;
+        if palette.is_liquid {
+            ctx.request_repaint();
+        }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(palette.bg_base).inner_margin(egui::Margin::symmetric(38.0, 28.0)))
+            .frame(egui::Frame::none().fill(palette.bg_base).inner_margin(egui::Margin::symmetric(34.0, 24.0)))
             .show(ctx, |ui| {
-                let full = ui.max_rect();
-                widgets::radial_glow(
-                    ui.painter(),
-                    pos2(full.center().x, full.min.y + 40.0),
-                    full.width() * 0.62 * pulse,
-                    widgets::with_alpha(palette.accent, (42.0 * pulse) as u8),
-                );
-                widgets::radial_glow(
-                    ui.painter(),
-                    pos2(full.max.x - 40.0, full.max.y - 30.0),
-                    full.width() * 0.42,
-                    widgets::with_alpha(palette.accent, 20),
-                );
+                let full = ctx.screen_rect();
+                if palette.is_liquid {
+                    uphold_ui::liquid_glass::paint_liquid_backdrop_gpu(&ui.painter().with_clip_rect(full), full, time, None);
+                } else {
+                    widgets::radial_glow(
+                        ui.painter(),
+                        pos2(full.center().x, full.min.y + 40.0),
+                        full.width() * 0.62 * pulse,
+                        widgets::with_alpha(palette.accent, (42.0 * pulse) as u8),
+                    );
+                    widgets::radial_glow(
+                        ui.painter(),
+                        pos2(full.max.x - 40.0, full.max.y - 30.0),
+                        full.width() * 0.42,
+                        widgets::with_alpha(palette.accent, 20),
+                    );
+                }
 
                 ui.vertical_centered(|ui| {
                     if let Some(tex) = &self.logo_texture {
@@ -371,111 +380,157 @@ impl eframe::App for SetupWizardApp {
 
                 match self.step {
                     SetupStep::Welcome => {
-                        ui.label(RichText::new("Display Name").size(12.0).color(palette.text_secondary));
-                        ui.add_space(5.0);
-                        egui::Frame::none()
-                            .fill(palette.bg_surface)
-                            .rounding(10.0)
-                            .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                        let card_bg = palette.bg_card;
+                        let card_r = if palette.is_liquid { 16.0 } else { 14.0 };
+                        let card_w = ui.available_width();
+                        let c1_id = egui::Id::new("setup_c1_h");
+                        let c1_h = ui.ctx().data(|d| d.get_temp::<f32>(c1_id).unwrap_or(158.0));
+                        let c1_resp = egui::Frame::none()
+                            .inner_margin(egui::Margin::symmetric(18.0, 14.0))
                             .show(ui, |ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.user_name)
-                                        .desired_width(f32::INFINITY)
-                                        .font(FontId::new(13.5, widgets::semibold()))
-                                        .text_color(palette.text_primary)
-                                        .frame(false),
-                                );
-                            });
+                                let c1_r = Rect::from_min_size(ui.cursor().min - vec2(18.0, 14.0), vec2(card_w, c1_h));
+                                widgets::glass_surface(ui.painter(), c1_r, card_r, false, palette.is_liquid, card_bg, palette.border);
+                                let inner_w = (card_w - 36.0).max(200.0);
+                                ui.set_width(inner_w);
+                                ui.set_max_width(inner_w);
+                                ui.label(RichText::new("Display Name").family(widgets::semibold()).size(12.0).color(palette.text_secondary));
+                                ui.add_space(5.0);
+                                egui::Frame::none()
+                                    .fill(palette.bg_surface)
+                                    .stroke(Stroke::new(1.0_f32, palette.border))
+                                    .rounding(10.0)
+                                    .inner_margin(egui::Margin::symmetric(12.0, 7.0))
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.user_name)
+                                                .desired_width(f32::INFINITY)
+                                                .font(FontId::new(13.5, widgets::semibold()))
+                                                .text_color(palette.text_primary)
+                                                .frame(false),
+                                        );
+                                    });
 
-                        ui.add_space(14.0);
-                        ui.label(RichText::new("Install Location").size(12.0).color(palette.text_secondary));
-                        ui.add_space(5.0);
-                        ui.horizontal(|ui| {
-                            let input_w = (ui.available_width() - 96.0).max(200.0);
-                            egui::Frame::none()
-                                .fill(palette.bg_surface)
-                                .rounding(10.0)
-                                .inner_margin(egui::Margin::symmetric(12.0, 8.0))
-                                .show(ui, |ui| {
-                                    ui.set_width(input_w);
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.install_dir_str)
-                                            .desired_width(input_w - 8.0)
-                                            .font(FontId::proportional(12.5))
-                                            .text_color(palette.text_primary)
-                                            .frame(false),
-                                    );
-                                });
-                            ui.add_space(8.0);
-                            let (br_r, browse_btn) = ui.allocate_exact_size(vec2(84.0, 34.0), Sense::click());
-                            let br_hov = ui.ctx().animate_bool_with_time(browse_btn.id.with("h"), browse_btn.hovered(), 0.14);
-                            let br_prs = ui.ctx().animate_bool_with_time(browse_btn.id.with("p"), browse_btn.is_pointer_button_down_on(), 0.08);
-                            let br_rect = br_r.shrink(br_prs * 1.5);
-                            ui.painter().rect_filled(br_rect, 10.0, widgets::mix(palette.bg_card, Color32::WHITE, br_hov * 0.08));
-                            widgets::click_ripple(ui, browse_btn.id, br_r.center(), 20.0, palette.accent, browse_btn.clicked());
-                            ui.painter().text(br_rect.center(), Align2::CENTER_CENTER, "Browse", FontId::proportional(12.5), palette.text_primary);
-                            if browse_btn.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                if let Some(chosen) = pick_folder_dialog(&self.install_dir_str) {
-                                    self.install_dir_str = chosen;
-                                }
-                            }
-                        });
-
-                        ui.add_space(14.0);
-                        ui.label(RichText::new("Theme").size(12.0).color(palette.text_secondary));
-                        ui.add_space(6.0);
-                        let themes = [
-                            ThemeMode::Apple,
-                            ThemeMode::Graphite,
-                            ThemeMode::Liquid,
-                            ThemeMode::Aurora,
-                            ThemeMode::Amoled,
-                            ThemeMode::Synthwave,
-                            ThemeMode::Pixel,
-                            ThemeMode::Monochrome,
-                        ];
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                            for &t in &themes {
-                                let is_sel = self.selected_theme == t;
-                                let tp = ThemePalette::for_mode(t);
-                                let text_w = ui.fonts(|f| f.layout_no_wrap(t.label().to_string(), FontId::new(12.0, widgets::semibold()), palette.text_primary).size().x);
-                                let pill_w = (text_w + 42.0).max(106.0);
-                                let (pill_r, resp) = ui.allocate_exact_size(vec2(pill_w, 36.0), Sense::click());
-                                let fb = widgets::button_feedback(ui, &resp, pill_r.center(), 24.0, tp.accent);
-                                let draw_r = Rect::from_center_size(pill_r.center(), pill_r.size() * fb);
-                                let bg = if is_sel {
-                                    widgets::with_alpha(tp.accent, 42)
-                                } else if resp.hovered() {
-                                    palette.bg_hover
-                                } else {
-                                    palette.bg_surface
-                                };
-                                ui.painter().rect_filled(draw_r, 10.0 * fb, bg);
-                                if is_sel {
-                                    ui.painter().rect_stroke(draw_r, 10.0 * fb, Stroke::new(1.2_f32, tp.accent));
-                                }
-                                ui.painter().circle_filled(pos2(draw_r.min.x + 16.0 * fb, draw_r.center().y), 5.0 * fb, tp.accent);
-                                ui.painter().text(
-                                    pos2(draw_r.min.x + 28.0 * fb, draw_r.center().y),
-                                    Align2::LEFT_CENTER,
-                                    t.label(),
-                                    FontId::new(12.0 * fb, if is_sel { widgets::semibold() } else { egui::FontFamily::Proportional }),
-                                    palette.text_primary,
-                                );
-                                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                    self.selected_theme = t;
-                                    let is_pixel = t == ThemeMode::Pixel;
-                                    if is_pixel != self.last_pixel_font {
-                                        widgets::install_fonts_for_theme(ctx, is_pixel);
-                                        self.last_pixel_font = is_pixel;
+                                ui.add_space(10.0);
+                                ui.label(RichText::new("Install Location").family(widgets::semibold()).size(12.0).color(palette.text_secondary));
+                                ui.add_space(5.0);
+                                ui.horizontal(|ui| {
+                                    let input_w = (inner_w - 116.0).max(180.0);
+                                    egui::Frame::none()
+                                        .fill(palette.bg_surface)
+                                        .stroke(Stroke::new(1.0_f32, palette.border))
+                                        .rounding(10.0)
+                                        .inner_margin(egui::Margin::symmetric(12.0, 7.0))
+                                        .show(ui, |ui| {
+                                            ui.set_width(input_w);
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut self.install_dir_str)
+                                                    .desired_width(input_w - 8.0)
+                                                    .font(FontId::proportional(12.5))
+                                                    .text_color(palette.text_primary)
+                                                    .frame(false),
+                                            );
+                                        });
+                                    ui.add_space(8.0);
+                                    let (br_r, browse_btn) = ui.allocate_exact_size(vec2(84.0, 32.0), Sense::click());
+                                    let br_hov = ui.ctx().animate_bool_with_time(browse_btn.id.with("h"), browse_btn.hovered(), 0.14);
+                                    let br_prs = ui.ctx().animate_bool_with_time(browse_btn.id.with("p"), browse_btn.is_pointer_button_down_on(), 0.08);
+                                    let br_rect = br_r.shrink(br_prs * 1.5);
+                                    ui.painter().rect_filled(br_rect, 10.0, widgets::mix(palette.bg_card, palette.accent, br_hov * 0.16));
+                                    ui.painter().rect_stroke(br_rect, 10.0, Stroke::new(1.0_f32, palette.border));
+                                    widgets::click_ripple(ui, browse_btn.id, br_r.center(), 20.0, palette.accent, browse_btn.clicked());
+                                    ui.painter().text(br_rect.center(), Align2::CENTER_CENTER, "Browse", FontId::new(12.5, widgets::semibold()), palette.text_primary);
+                                    if browse_btn.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                        if let Some(chosen) = pick_folder_dialog(&self.install_dir_str) {
+                                            self.install_dir_str = chosen;
+                                        }
                                     }
-                                }
-                            }
-                        });
+                                });
+                            });
+                        ui.ctx().data_mut(|d| d.insert_temp(c1_id, c1_resp.response.rect.height()));
 
-                        ui.add_space(6.0);
-                        ui.checkbox(&mut self.create_desktop_shortcut, "Create Desktop shortcut & install yt-dlp + ffmpeg");
+                        ui.add_space(12.0);
+                        let c2_id = egui::Id::new("setup_c2_h");
+                        let c2_h = ui.ctx().data(|d| d.get_temp::<f32>(c2_id).unwrap_or(184.0));
+                        let c2_resp = egui::Frame::none()
+                            .inner_margin(egui::Margin::symmetric(18.0, 14.0))
+                            .show(ui, |ui| {
+                                let c2_r = Rect::from_min_size(ui.cursor().min - vec2(18.0, 14.0), vec2(card_w, c2_h));
+                                widgets::glass_surface(ui.painter(), c2_r, card_r, false, palette.is_liquid, card_bg, palette.border);
+                                let inner_w = (card_w - 36.0).max(200.0);
+                                ui.set_width(inner_w);
+                                ui.set_max_width(inner_w);
+                                ui.label(RichText::new("Appearance Theme").family(widgets::semibold()).size(12.0).color(palette.text_secondary));
+                                ui.add_space(8.0);
+                                let themes = [
+                                    ThemeMode::Liquid,
+                                    ThemeMode::Apple,
+                                    ThemeMode::Graphite,
+                                    ThemeMode::Aurora,
+                                    ThemeMode::Amoled,
+                                    ThemeMode::Synthwave,
+                                    ThemeMode::Pixel,
+                                    ThemeMode::Monochrome,
+                                    ThemeMode::Daylight,
+                                    ThemeMode::Ivory,
+                                    ThemeMode::Blossom,
+                                ];
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.set_max_width(inner_w);
+                                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                                    for &t in &themes {
+                                        let is_sel = self.selected_theme == t;
+                                        let tp = ThemePalette::for_mode(t);
+                                        let text_w = ui.fonts(|f| f.layout_no_wrap(t.label().to_string(), FontId::new(12.0, widgets::semibold()), palette.text_primary).size().x);
+                                        let pill_w = (text_w + 38.0).max(98.0);
+                                        let (pill_r, resp) = ui.allocate_exact_size(vec2(pill_w, 32.0), Sense::click());
+                                        let fb = widgets::button_feedback(ui, &resp, pill_r.center(), 24.0, tp.accent);
+                                        let draw_r = Rect::from_center_size(pill_r.center(), pill_r.size() * fb);
+                                        let bg = if is_sel {
+                                            widgets::with_alpha(tp.accent, 46)
+                                        } else if resp.hovered() {
+                                            palette.bg_hover
+                                        } else {
+                                            palette.bg_surface
+                                        };
+                                        ui.painter().rect_filled(draw_r, 11.0 * fb, bg);
+                                        ui.painter().rect_stroke(
+                                            draw_r,
+                                            11.0 * fb,
+                                            Stroke::new(if is_sel { 1.4_f32 } else { 1.0_f32 }, if is_sel { tp.accent } else { palette.border }),
+                                        );
+                                        ui.painter().circle_filled(pos2(draw_r.min.x + 14.0 * fb, draw_r.center().y), 4.5 * fb, tp.accent);
+                                        ui.painter().text(
+                                            pos2(draw_r.min.x + 25.0 * fb, draw_r.center().y),
+                                            Align2::LEFT_CENTER,
+                                            t.label(),
+                                            FontId::new(11.5 * fb, if is_sel { widgets::semibold() } else { egui::FontFamily::Proportional }),
+                                            palette.text_primary,
+                                        );
+                                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                            self.selected_theme = t;
+                                            let is_pixel = t == ThemeMode::Pixel;
+                                            if is_pixel != self.last_pixel_font {
+                                                widgets::install_fonts_for_theme(ctx, is_pixel);
+                                                self.last_pixel_font = is_pixel;
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                        ui.ctx().data_mut(|d| d.insert_temp(c2_id, c2_resp.response.rect.height()));
+
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            let (tr, tresp) = ui.allocate_exact_size(vec2(38.0, 20.0), Sense::click());
+                            let t_anim = ui.ctx().animate_bool_with_time(tresp.id.with("sc_sw"), self.create_desktop_shortcut, 0.14);
+                            ui.painter().rect_filled(tr, 10.0, widgets::mix(Color32::from_white_alpha(26), palette.accent, t_anim));
+                            ui.painter().circle_filled(pos2(tr.min.x + 10.0 + 18.0 * t_anim, tr.center().y), 7.5, Color32::WHITE);
+                            if tresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                self.create_desktop_shortcut = !self.create_desktop_shortcut;
+                            }
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Create Desktop shortcut & install yt-dlp + ffmpeg").size(12.5).color(palette.text_primary));
+                        });
 
                         if self.is_update_mode {
                             ui.add_space(4.0);
@@ -488,18 +543,19 @@ impl eframe::App for SetupWizardApp {
 
                         ui.add_space(14.0);
                         ui.vertical_centered(|ui| {
-                            let (btn_r, btn_resp) = ui.allocate_exact_size(vec2(240.0, 42.0), Sense::click());
+                            let (btn_r, btn_resp) = ui.allocate_exact_size(vec2(248.0, 44.0), Sense::click());
                             let hov = ui.ctx().animate_bool_with_time(btn_resp.id.with("h"), btn_resp.hovered(), 0.14);
                             let prs = ui.ctx().animate_bool_with_time(btn_resp.id.with("p"), btn_resp.is_pointer_button_down_on(), 0.08);
                             let scaled = btn_r.shrink(prs * 2.0);
+                            widgets::radial_glow(ui.painter(), scaled.center(), 46.0, widgets::with_alpha(palette.accent, (48.0 + 36.0 * hov) as u8));
                             let bg = widgets::mix(palette.accent, Color32::WHITE, hov * 0.14);
-                            ui.painter().rect_filled(scaled, 21.0, bg);
+                            ui.painter().rect_filled(scaled, 22.0, bg);
                             widgets::click_ripple(ui, btn_resp.id, btn_r.center(), 22.0, palette.accent, btn_resp.clicked());
                             ui.painter().text(
                                 scaled.center(),
                                 Align2::CENTER_CENTER,
                                 if self.is_update_mode { "Update UPHOLD" } else { "Install UPHOLD" },
-                                FontId::new(14.0, widgets::semibold()),
+                                FontId::new(14.5, widgets::bold()),
                                 Color32::WHITE,
                             );
                             if btn_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -514,14 +570,23 @@ impl eframe::App for SetupWizardApp {
                             .last()
                             .map(|(_, m)| m.as_str())
                             .unwrap_or("Preparing installation...");
-                        let pct = (self.progress.clamp(0.0, 1.0) * 100.0).round() as u32;
+                        let prog = self.progress.clamp(0.0, 1.0);
+                        let pct = (prog * 100.0).round() as u32;
                         ui.add_space(10.0);
                         ui.vertical_centered(|ui| {
                             ui.label(RichText::new(current_action).family(widgets::bold()).size(16.0).color(palette.text_primary));
                             ui.add_space(6.0);
-                            ui.label(RichText::new(format!("{}% complete", pct)).size(12.0).color(palette.text_secondary));
+                            ui.label(RichText::new(format!("{}% complete", pct)).family(widgets::semibold()).size(12.0).color(palette.accent));
                             ui.add_space(12.0);
-                            ui.add(egui::ProgressBar::new(self.progress.clamp(0.0, 1.0)).desired_width(460.0).fill(palette.accent));
+                            let bar_w = 460.0_f32;
+                            let (bar_r, _) = ui.allocate_exact_size(vec2(bar_w, 10.0), Sense::hover());
+                            ui.painter().rect_filled(bar_r, 5.0, Color32::from_white_alpha(20));
+                            let fill_w = (bar_w * prog).max(if prog > 0.0 { 10.0 } else { 0.0 });
+                            if fill_w > 0.0 {
+                                let fr = Rect::from_min_size(bar_r.min, vec2(fill_w, 10.0));
+                                ui.painter().rect_filled(fr.expand(2.0), 7.0, widgets::with_alpha(palette.accent, 42));
+                                ui.painter().rect_filled(fr, 5.0, palette.accent);
+                            }
                         });
                         ui.add_space(16.0);
                         egui::Frame::none()
@@ -740,6 +805,9 @@ fn close_running_uphold() {
     {
         let _ = hidden_cmd("taskkill")
             .args(["/F", "/IM", "uphold.exe"])
+            .status();
+        let _ = hidden_cmd("taskkill")
+            .args(["/F", "/IM", "uphold-win32.exe"])
             .status();
         std::thread::sleep(std::time::Duration::from_millis(350));
     }

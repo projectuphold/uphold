@@ -62,30 +62,27 @@ pub fn render_bottom_chrome(
 
             let p = ui.painter();
 
-            let solid_y = if has_track {
-                mini_rect.center().y
-            } else {
-                dock_rect.center().y
-            };
-            let fade_target = if t.is_liquid {
-                Color32::from_rgba_unmultiplied(10, 14, 28, 72)
-            } else {
-                t.canvas
-            };
-            tokens::paint_vertical_gradient(
-                p,
-                Rect::from_min_max(
-                    pos2(screen.min.x, full_band_top),
-                    pos2(screen.max.x, solid_y),
-                ),
-                Color32::TRANSPARENT,
-                fade_target,
-            );
-            p.rect_filled(
-                Rect::from_min_max(pos2(screen.min.x, solid_y), screen.max),
-                0.0,
-                fade_target,
-            );
+            if !t.is_liquid {
+                let solid_y = if has_track {
+                    mini_rect.center().y
+                } else {
+                    dock_rect.center().y
+                };
+                tokens::paint_vertical_gradient(
+                    p,
+                    Rect::from_min_max(
+                        pos2(screen.min.x, full_band_top),
+                        pos2(screen.max.x, solid_y),
+                    ),
+                    Color32::TRANSPARENT,
+                    t.canvas,
+                );
+                p.rect_filled(
+                    Rect::from_min_max(pos2(screen.min.x, solid_y), screen.max),
+                    0.0,
+                    t.canvas,
+                );
+            }
 
             if let Some(ref track) = status.current_track {
                 let art_col = covers.color_for_track(track);
@@ -97,26 +94,17 @@ pub fn render_bottom_chrome(
                 let draw_mini = mini_rect.translate(vec2(swipe_x * 0.42, (drag_vec.y * 0.25).clamp(-14.0, 0.0)));
 
                 if t.is_liquid {
-                    p.rect_filled(
-                        draw_mini.translate(vec2(0.0, 5.0)),
-                        19.0,
-                        Color32::from_rgba_unmultiplied(0, 0, 0, if t.is_light { 24 } else { 115 }),
-                    );
-                    crate::liquid_glass::paint_liquid_group(
+                    let mini_mat = crate::liquid_glass::LiquidGlassMaterial::dock();
+                    let mini_r = draw_mini.height() * 0.5;
+                    crate::liquid_glass::paint_liquid_glass(
                         p,
                         draw_mini,
-                        &[crate::liquid_glass::GlassPrim::rounded(draw_mini, 18.0)],
+                        &[crate::liquid_glass::GlassPrim::rounded(draw_mini, mini_r)],
                         0.0,
+                        &mini_mat,
                         false,
-                        0.0,
+                        (drag_vec.length() / 48.0).clamp(0.0, 0.6),
                     );
-                    let smoked = if t.is_light {
-                        Color32::from_rgba_unmultiplied(245, 247, 252, 188)
-                    } else {
-                        Color32::from_rgba_unmultiplied(16, 18, 26, 152)
-                    };
-                    p.rect_filled(draw_mini, 18.0, smoked);
-                    p.rect_stroke(draw_mini, 18.0, Stroke::new(0.95_f32, Color32::from_white_alpha(44)));
                 } else {
                     p.rect_filled(
                         draw_mini.translate(vec2(0.0, 5.0)),
@@ -227,26 +215,16 @@ pub fn render_bottom_chrome(
 
             let dock_r = dock_rect.height() * 0.5;
             if t.is_liquid {
-                p.rect_filled(
-                    dock_rect.translate(vec2(0.0, 5.0)),
-                    dock_r,
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 115),
-                );
-                crate::liquid_glass::paint_liquid_group(
+                let dock_mat = crate::liquid_glass::LiquidGlassMaterial::dock();
+                crate::liquid_glass::paint_liquid_glass(
                     p,
                     dock_rect,
                     &[crate::liquid_glass::GlassPrim::rounded(dock_rect, dock_r)],
                     0.0,
+                    &dock_mat,
                     false,
                     0.0,
                 );
-                let smoked = if t.is_light {
-                    Color32::from_rgba_unmultiplied(245, 247, 252, 188)
-                } else {
-                    Color32::from_rgba_unmultiplied(16, 18, 26, 152)
-                };
-                p.rect_filled(dock_rect, dock_r, smoked);
-                p.rect_stroke(dock_rect, dock_r, Stroke::new(0.95_f32, Color32::from_white_alpha(44)));
             } else {
                 p.rect_filled(
                     dock_rect.translate(vec2(0.0, 6.0)),
@@ -267,12 +245,15 @@ pub fn render_bottom_chrome(
             let active_idx = tabs.iter().position(|(tab, _, _, _)| *tab == active_tab).unwrap_or(0);
 
             let drag_resp = ui.interact(dock_rect, Id::new("mob3_dock_scrub"), Sense::click_and_drag());
-            let is_interacting = drag_resp.is_pointer_button_down_on() || drag_resp.dragged();
+            let is_dragging = drag_resp.dragged();
+            let is_interacting = drag_resp.is_pointer_button_down_on() || is_dragging;
             let mut desired_cx = dock_rect.min.x + (active_idx as f32 + 0.5) * slot_w;
             if is_interacting {
                 if let Some(px) = drag_resp.interact_pointer_pos() {
                     let clamped_x = px.x.clamp(dock_rect.min.x + slot_w * 0.5, dock_rect.max.x - slot_w * 0.5);
-                    desired_cx = clamped_x;
+                    if is_dragging {
+                        desired_cx = clamped_x;
+                    }
                     let hovered_idx = (((px.x - dock_rect.min.x) / slot_w).floor() as isize)
                         .clamp(0, (tabs.len() as isize) - 1) as usize;
                     if hovered_idx != active_idx {
@@ -287,34 +268,38 @@ pub fn render_bottom_chrome(
                 }
             }
 
-            let init_id = Id::new("mob3_dock_cx_init");
-            let was_init = ctx.data_mut(|d| {
-                let b = d.get_temp::<bool>(init_id).unwrap_or(false);
-                if !b {
-                    d.insert_temp(init_id, true);
-                }
-                b
-            });
-            let cx_raw = if is_interacting {
-                ctx.animate_value_with_time(Id::new("mob3_dock_cx"), desired_cx, 0.05)
-            } else {
-                ctx.animate_value_with_time(Id::new("mob3_dock_cx"), desired_cx, t.anim_time(0.24))
-            };
-            let anim_cx = if was_init { cx_raw } else { desired_cx };
-            let vel = if was_init { (desired_cx - anim_cx).abs() } else { 0.0 };
-            let sliding = is_interacting || vel > 1.2;
-            let morph_t = ctx.animate_bool_with_time(Id::new("mob3_dock_morph"), sliding, 0.14);
-            if vel > 0.4 || morph_t > 0.01 || is_interacting {
-                ctx.request_repaint();
-            }
-            let stretch = (morph_t.max((vel / (slot_w * 0.6)).clamp(0.0, 1.0))).clamp(0.0, 1.0);
+            let (anim_cx, cx_vel) = crate::liquid_glass::spring_step(
+                ui,
+                Id::new("mob3_dock_cx_spring"),
+                desired_cx,
+                if is_dragging { 560.0 } else { 420.0 },
+                if is_dragging { 40.0 } else { 36.0 },
+            );
+            let vel = cx_vel.abs();
+            let slot_cx = dock_rect.min.x + (active_idx as f32 + 0.5) * slot_w;
+            let dist_from_slot = (slot_cx - anim_cx).abs();
+            let dist_from_target = (desired_cx - anim_cx).abs();
+            let active_scrub = is_dragging && (drag_resp.drag_delta().x.abs() > 0.35 || dist_from_slot > 6.0);
+            let sliding = active_scrub || vel > 26.0 || dist_from_target > 4.0;
+            let (morph_raw, _) = crate::liquid_glass::spring_step(
+                ui,
+                Id::new("mob3_dock_morph_spring"),
+                if sliding { 1.0 } else { 0.0 },
+                500.0,
+                40.0,
+            );
+            let morph_t = morph_raw.clamp(0.0, 1.0);
+            let vel_stretch = (vel / (slot_w * 5.6)).clamp(0.0, 1.0);
+            let stretch = (morph_t * 0.65 + vel_stretch * 0.40).clamp(0.0, 1.0);
 
-            let pill_w = (slot_w - 6.0) + stretch * 16.0;
-            let pill_h = (dock_rect.height() - 6.0) + morph_t * 20.0;
+            let rest_w = (slot_w * 0.72).clamp(50.0, 66.0);
+            let rest_h = (dock_rect.height() - 12.0).max(38.0);
+            let pill_w = rest_w + stretch * 10.0;
+            let pill_h = rest_h + morph_t * 7.5 - vel_stretch * 1.5;
             let pill_rect = Rect::from_center_size(pos2(anim_cx, dock_rect.center().y), vec2(pill_w, pill_h));
-            let pill_amt = morph_t.max(stretch * 0.85);
-            if pill_amt <= 0.04 {
-                tokens::paint_gliding_glass_pill(p, pill_rect, t, pill_amt);
+            let pill_amt = morph_t.max(vel_stretch * 0.75);
+            if pill_amt <= 0.06 {
+                tokens::paint_gliding_glass_pill(p, pill_rect, t, 0.0);
             }
 
             for (i, &(tab, label, ic_off, ic_on)) in tabs.iter().enumerate() {
@@ -322,7 +307,7 @@ pub fn render_bottom_chrome(
                 let is_act = tab == active_tab;
                 let dist_to_pill = ((slot.center().x - anim_cx).abs() / slot_w.max(1.0)).clamp(0.0, 1.0);
                 let lens_focus = ((1.0 - dist_to_pill) * morph_t).clamp(0.0, 1.0);
-                let icon_scale = 1.0 + lens_focus * 0.24;
+                let icon_scale = 1.0 + lens_focus * 0.12;
                 let col = if is_act || lens_focus > 0.45 { t.accent } else { Color32::from_rgba_unmultiplied(t.text_primary.r(), t.text_primary.g(), t.text_primary.b(), 230) };
                 icons::draw(
                     p,
@@ -335,11 +320,11 @@ pub fn render_bottom_chrome(
                     pos2(slot.center().x, slot.min.y + 41.0),
                     Align2::CENTER_CENTER,
                     label,
-                    FontId::new(10.0 * (1.0 + lens_focus * 0.14), if is_act || lens_focus > 0.45 { widgets::semibold() } else { egui::FontFamily::Proportional }),
+                    FontId::new(10.0 * (1.0 + lens_focus * 0.06), if is_act || lens_focus > 0.45 { widgets::semibold() } else { egui::FontFamily::Proportional }),
                     col,
                 );
             }
-            if pill_amt > 0.04 {
+            if pill_amt > 0.06 {
                 tokens::paint_gliding_glass_pill(p, pill_rect, t, pill_amt);
             }
         });

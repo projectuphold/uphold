@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-const GITHUB_LATEST_API: &str = "https://api.github.com/repos/4blocksdown/uphold/releases/latest";
+const GITHUB_LATEST_API: &str = "https://api.github.com/repos/projectuphold/uphold/releases/latest";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdatePhase {
@@ -37,7 +37,7 @@ impl Default for UpdateState {
             phase: UpdatePhase::Idle,
             latest_version: None,
             release_notes: String::new(),
-            release_url: "https://github.com/4blocksdown/uphold/releases/latest".to_string(),
+            release_url: "https://github.com/projectuphold/uphold/releases/latest".to_string(),
             asset_url: None,
             asset_name: None,
             downloaded_path: None,
@@ -149,7 +149,7 @@ pub fn check_for_updates_async(
         let notes = release.body.unwrap_or_default();
         let url = release
             .html_url
-            .unwrap_or_else(|| "https://github.com/4blocksdown/uphold/releases/latest".to_string());
+            .unwrap_or_else(|| "https://github.com/projectuphold/uphold/releases/latest".to_string());
         let assets = release.assets.unwrap_or_default();
         let picked = select_platform_asset(&assets).map(|(n, u)| (n.to_string(), u.to_string()));
 

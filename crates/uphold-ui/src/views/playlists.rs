@@ -397,15 +397,15 @@ pub fn render_playlists_view(
                             Sense::click(),
                         );
                         if dots_resp.hovered() {
-                            p.rect_filled(dots_rect, 12.0, Color32::from_white_alpha(24));
+                            p.circle_filled(dots_rect.center(), 12.0, Color32::from_white_alpha(24));
                         }
-                        p.text(
-                            dots_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            "•••",
-                            FontId::new(11.0, widgets::bold()),
-                            palette.text_secondary,
-                        );
+                        for dx in [-4.5_f32, 0.0, 4.5] {
+                            p.circle_filled(
+                                Pos2::new(dots_rect.center().x + dx, dots_rect.center().y),
+                                1.6,
+                                palette.text_secondary,
+                            );
+                        }
                         if dots_resp.clicked() {
                             menu_pl_id = Some(pl.id.clone());
                         }
@@ -459,7 +459,7 @@ pub fn render_playlists_view(
                 d.insert_temp(press_fired_key, press_fired);
             });
 
-            ui.add_space(if is_mobile { 120.0 } else { 90.0 });
+            ui.add_space(if is_mobile { 120.0 } else if palette.is_liquid && !palette.is_apple { 108.0 } else { 90.0 });
         });
 
     render_playlist_modals(

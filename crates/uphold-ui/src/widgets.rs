@@ -1003,33 +1003,36 @@ pub fn text_fit(painter: &Painter, pos: Pos2, max_w: f32, text: &str, font: egui
     h
 }
 
+pub fn artwork_tex_id(ui: &Ui, rect: Rect, tex_id: egui::TextureId, t_sz: Vec2, rounding: f32) {
+    let uv = if t_sz.x > 0.0 && t_sz.y > 0.0 && rect.width() > 0.0 && rect.height() > 0.0 {
+        let tex_aspect = t_sz.x / t_sz.y;
+        let dst_aspect = rect.width() / rect.height();
+        if (tex_aspect - dst_aspect).abs() > 0.01 {
+            if tex_aspect > dst_aspect {
+                let w = dst_aspect / tex_aspect;
+                let x0 = (1.0 - w) * 0.5;
+                Rect::from_min_max(pos2(x0, 0.0), pos2(x0 + w, 1.0))
+            } else {
+                let h = tex_aspect / dst_aspect;
+                let y0 = (1.0 - h) * 0.5;
+                Rect::from_min_max(pos2(0.0, y0), pos2(1.0, y0 + h))
+            }
+        } else {
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+        }
+    } else {
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+    };
+    egui::Image::new(egui::load::SizedTexture::new(tex_id, t_sz))
+        .uv(uv)
+        .rounding(rounding)
+        .paint_at(ui, rect);
+}
+
 pub fn artwork(ui: &Ui, rect: Rect, tex: Option<&TextureHandle>, rounding: f32, placeholder: Color32) {
     match tex {
         Some(t) => {
-            let t_sz = t.size_vec2();
-            let uv = if t_sz.x > 0.0 && t_sz.y > 0.0 && rect.width() > 0.0 && rect.height() > 0.0 {
-                let tex_aspect = t_sz.x / t_sz.y;
-                let dst_aspect = rect.width() / rect.height();
-                if (tex_aspect - dst_aspect).abs() > 0.01 {
-                    if tex_aspect > dst_aspect {
-                        let w = dst_aspect / tex_aspect;
-                        let x0 = (1.0 - w) * 0.5;
-                        Rect::from_min_max(pos2(x0, 0.0), pos2(x0 + w, 1.0))
-                    } else {
-                        let h = tex_aspect / dst_aspect;
-                        let y0 = (1.0 - h) * 0.5;
-                        Rect::from_min_max(pos2(0.0, y0), pos2(1.0, y0 + h))
-                    }
-                } else {
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
-                }
-            } else {
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
-            };
-            egui::Image::new(egui::load::SizedTexture::from_handle(t))
-                .uv(uv)
-                .rounding(rounding)
-                .paint_at(ui, rect);
+            artwork_tex_id(ui, rect, t.id(), t.size_vec2(), rounding);
         }
         None => {
             ui.painter().rect_filled(rect, rounding, placeholder);
@@ -1139,6 +1142,17 @@ pub fn play_button(ui: &mut Ui, size: f32, playing: bool) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+static WAVY_PROGRESS_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_wavy_progress_enabled(v: bool) {
+    WAVY_PROGRESS_ENABLED.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn wavy_progress_enabled() -> bool {
+    WAVY_PROGRESS_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn wavy_seek_bar(ui: &mut Ui, width: f32, frac: f32, fill: Color32, track: Color32, is_playing: bool) -> Option<f32> {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click_and_drag());
     let active = resp.hovered() || resp.dragged();
@@ -1191,24 +1205,43 @@ pub fn wavy_seek_bar(ui: &mut Ui, width: f32, frac: f32, fill: Color32, track: C
     }
 
     if fill_w > 1.0 {
-        let time = ui.input(|i| i.time) as f32;
-        let amp = if is_playing { 2.2 + hov_t * 0.7 } else { 0.5 };
-        let phase = if is_playing { time * 1.6 } else { 0.0 };
-        let steps = ((fill_w / 3.0).ceil() as usize).clamp(2, 220);
-        let mut pts = Vec::with_capacity(steps + 1);
-        for i in 0..=steps {
-            let t = i as f32 / steps as f32;
-            let x = rect.min.x + fill_w * t;
-            let env = (t * PI).sin().powf(0.35);
-            let y = cy + (x * 0.09 - phase).sin() * amp * env;
-            pts.push(pos2(x, y));
+        if !wavy_progress_enabled() {
+            let filled_h = 3.5 + hov_t * 1.5;
+            let filled = Rect::from_min_size(pos2(rect.min.x, cy - filled_h * 0.5), vec2(fill_w, filled_h));
+            ui.painter().rect_filled(filled, filled_h * 0.5, fill);
+        } else {
+            let time = ui.input(|i| i.time) as f32;
+            let amp = if is_playing { 2.2 + hov_t * 0.7 } else { 0.5 };
+            let phase = if is_playing { time * 1.6 } else { 0.0 };
+            let steps = ((fill_w / 3.0).ceil() as usize).clamp(2, 220);
+            let mut pts = Vec::with_capacity(steps + 2);
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let x = rect.min.x + fill_w * t;
+                let env = (t * PI).sin().powf(0.35);
+                let y = cy + (x * 0.09 - phase).sin() * amp * env;
+                pts.push(pos2(x, y));
+            }
+            pts.push(pos2(rect.min.x + fill_w + 1.5, cy));
+            let stroke_w = 2.6 + hov_t * 1.0;
+            ui.painter().add(Shape::line(pts, Stroke::new(stroke_w, fill)));
         }
-        let stroke_w = 2.6 + hov_t * 1.0;
-        ui.painter().add(Shape::line(pts, Stroke::new(stroke_w, fill)));
     }
 
-    let knob_r = 3.5 + hov_t * 3.0;
-    ui.painter().circle_filled(pos2(rect.min.x + fill_w, cy), knob_r, Color32::WHITE);
+    if crate::liquid_glass::is_liquid_theme_active() && (active || hov_t > 0.05) {
+        let sc = 0.85 + 0.35 * hov_t + if resp.dragged() { 0.16 } else { 0.0 };
+        crate::liquid_glass::paint_glass_slider_thumb(
+            ui.painter(),
+            pos2(rect.min.x + fill_w, cy),
+            20.0 * sc,
+            13.0 * sc,
+            resp.hovered(),
+            resp.dragged(),
+        );
+    } else {
+        let knob_r = 3.5 + hov_t * 3.0;
+        ui.painter().circle_filled(pos2(rect.min.x + fill_w, cy), knob_r, Color32::WHITE);
+    }
 
     if active {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1261,10 +1294,103 @@ pub fn seek_bar(ui: &mut Ui, width: f32, frac: f32, fill: Color32, track: Color3
     let filled = Rect::from_min_size(bar.min, vec2(width * f, h));
     ui.painter().rect_filled(filled, h * 0.5, fill);
     if active {
-        ui.painter().circle_filled(pos2(bar.min.x + width * f, bar.center().y), 7.5, Color32::WHITE);
+        if crate::liquid_glass::is_liquid_theme_active() {
+            let sc = if resp.dragged() { 1.18 } else { 1.0 };
+            crate::liquid_glass::paint_glass_slider_thumb(
+                ui.painter(),
+                pos2(bar.min.x + width * f, bar.center().y),
+                20.0 * sc,
+                13.0 * sc,
+                resp.hovered(),
+                resp.dragged(),
+            );
+        } else {
+            ui.painter().circle_filled(pos2(bar.min.x + width * f, bar.center().y), 7.5, Color32::WHITE);
+        }
     }
     if active {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    out
+}
+
+pub fn volume_bar(ui: &mut Ui, width: f32, frac: f32, accent: Color32, track: Color32) -> Option<f32> {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click_and_drag());
+    let active = resp.hovered() || resp.dragged();
+    let drag_id = resp.id.with("vol_drag_f");
+    let mut f = frac.clamp(0.0, 1.0);
+    let mut out = None;
+    if resp.dragged() {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("uphold_slider_drag"), true));
+        if let Some(p) = resp.interact_pointer_pos() {
+            let df = ((p.x - rect.min.x) / width).clamp(0.0, 1.0);
+            let prev = ui.ctx().data_mut(|d| d.get_temp::<f32>(drag_id));
+            ui.ctx().data_mut(|d| d.insert_temp(drag_id, df));
+            f = df;
+            if prev.map(|pv| (pv - df).abs() > 0.002).unwrap_or(true) {
+                out = Some(df);
+            }
+        }
+    } else if resp.drag_stopped() {
+        let df = ui.ctx().data_mut(|d| d.get_temp::<f32>(drag_id));
+        ui.ctx().data_mut(|d| d.remove::<f32>(drag_id));
+        if let Some(df) = df {
+            out = Some(df);
+            f = df;
+        }
+    } else if resp.clicked() {
+        ui.ctx().data_mut(|d| d.remove::<f32>(drag_id));
+        if let Some(p) = resp.interact_pointer_pos() {
+            let cf = ((p.x - rect.min.x) / width).clamp(0.0, 1.0);
+            out = Some(cf);
+            f = cf;
+        }
+    } else {
+        ui.ctx().data_mut(|d| d.remove::<f32>(drag_id));
+    }
+
+    let hov_t = ui.ctx().animate_bool_with_time(resp.id.with("vol_hov_t"), active, 0.14);
+    let h = 5.0 + 2.5 * hov_t;
+    let bar = Rect::from_center_size(rect.center(), vec2(width, h));
+    let p = ui.painter();
+    p.rect_filled(bar, h * 0.5, track);
+    let fill_w = (width * f).max(0.0);
+    if fill_w > 0.5 {
+        let filled = Rect::from_min_size(bar.min, vec2(fill_w, h));
+        let fill_col = mix(with_alpha(accent, 215), accent, hov_t);
+        if hov_t > 0.1 {
+            p.rect_filled(filled.expand(1.5), h * 0.5 + 1.5, with_alpha(accent, (36.0 * hov_t) as u8));
+        }
+        p.rect_filled(filled, h * 0.5, fill_col);
+    }
+
+    let knob_x = bar.min.x + fill_w;
+    let knob_r = 4.5 + 2.2 * hov_t;
+    if hov_t > 0.02 || f > 0.0 {
+        if hov_t > 0.1 && crate::liquid_glass::is_liquid_theme_active() {
+            let sc = if resp.dragged() { 1.16 } else { 1.0 };
+            crate::liquid_glass::paint_glass_slider_thumb(
+                p,
+                pos2(knob_x, bar.center().y),
+                17.0 * sc,
+                12.0 * sc,
+                resp.hovered(),
+                resp.dragged(),
+            );
+        } else {
+            p.circle_filled(pos2(knob_x, bar.center().y), knob_r, Color32::WHITE);
+            p.circle_stroke(pos2(knob_x, bar.center().y), knob_r, Stroke::new(1.0_f32, with_alpha(accent, 140)));
+        }
+    }
+
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        let pct_txt = format!("{}%", (f * 100.0).round() as u32);
+        let badge_c = pos2(knob_x.clamp(bar.min.x + 16.0, bar.max.x - 16.0), bar.min.y - 14.0);
+        let badge_r = Rect::from_center_size(badge_c, vec2(34.0, 18.0));
+        p.rect_filled(badge_r, 9.0, Color32::from_rgba_unmultiplied(12, 16, 26, 225));
+        p.rect_stroke(badge_r, 9.0, Stroke::new(1.0_f32, with_alpha(accent, 120)));
+        p.text(badge_r.center(), egui::Align2::CENTER_CENTER, pct_txt, egui::FontId::new(10.0, semibold()), Color32::WHITE);
     }
     out
 }
@@ -1313,15 +1439,41 @@ fn arc(painter: &Painter, center: Pos2, radius: f32, a0: f32, a1: f32, stroke: S
     painter.add(Shape::line(pts, stroke));
 }
 
+fn cubic_pt(p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, t: f32) -> Pos2 {
+    let u = 1.0 - t;
+    let uu = u * u;
+    let tt = t * t;
+    let uuu = uu * u;
+    let ttt = tt * t;
+    pos2(
+        uuu * p0.x + 3.0 * uu * t * p1.x + 3.0 * u * tt * p2.x + ttt * p3.x,
+        uuu * p0.y + 3.0 * uu * t * p1.y + 3.0 * u * tt * p2.y + ttt * p3.y,
+    )
+}
+
 fn heart_points(r: Rect) -> Vec<Pos2> {
-    (0..48)
-        .map(|i| {
-            let t = i as f32 / 48.0 * TAU;
-            let x = 16.0 * t.sin().powi(3);
-            let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
-            pos2(r.center().x + x / 34.0 * r.width(), r.center().y - y / 34.0 * r.height() + r.height() * 0.04)
-        })
-        .collect()
+    let mut pts = Vec::with_capacity(48);
+    let top_c = p(r, 0.50, 0.28);
+    let r_top = p(r, 0.88, 0.14);
+    let r_mid = p(r, 0.94, 0.44);
+    let bot = p(r, 0.50, 0.88);
+    let l_mid = p(r, 0.06, 0.44);
+    let l_top = p(r, 0.12, 0.14);
+
+    let segs = 12;
+    let curves = [
+        (top_c, p(r, 0.58, 0.12), r_top, p(r, 0.94, 0.26)),
+        (p(r, 0.94, 0.26), r_mid, p(r, 0.82, 0.68), bot),
+        (bot, p(r, 0.18, 0.68), l_mid, p(r, 0.06, 0.26)),
+        (p(r, 0.06, 0.26), l_top, p(r, 0.42, 0.12), top_c),
+    ];
+    for (p0, p1, p2, p3) in curves {
+        for i in 0..segs {
+            let t = i as f32 / segs as f32;
+            pts.push(cubic_pt(p0, p1, p2, p3, t));
+        }
+    }
+    pts
 }
 
 pub fn paint_icon(painter: &Painter, r: Rect, icon: Icon, c: Color32) {
@@ -1359,7 +1511,7 @@ pub fn paint_icon(painter: &Painter, r: Rect, icon: Icon, c: Color32) {
         Icon::HeartFilled => {
             let pts = heart_points(r);
             let mut mesh = Mesh::default();
-            mesh.colored_vertex(pos2(r.center().x, r.center().y), c);
+            mesh.colored_vertex(p(r, 0.50, 0.50), c);
             for pt in &pts {
                 mesh.colored_vertex(*pt, c);
             }
@@ -1368,6 +1520,7 @@ pub fn paint_icon(painter: &Painter, r: Rect, icon: Icon, c: Color32) {
                 mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
             }
             painter.add(Shape::mesh(mesh));
+            painter.add(Shape::closed_line(pts, Stroke::new((w * 0.45).max(0.75), c)));
         }
         Icon::Volume | Icon::Mute => {
             painter.rect_filled(Rect::from_min_max(p(r, 0.06, 0.36), p(r, 0.26, 0.64)), 1.0, c);
@@ -1942,18 +2095,15 @@ pub fn animated_dropdown<T: Copy + PartialEq>(
             .show(ui.ctx(), |ui| {
                 ui.set_clip_rect(popup_rect.expand(18.0));
                 if palette.is_liquid {
-                    crate::liquid_glass::paint_liquid_group(
+                    let pop_mat = crate::liquid_glass::LiquidGlassMaterial::popover();
+                    crate::liquid_glass::paint_liquid_glass(
                         ui.painter(),
                         popup_rect,
                         &[crate::liquid_glass::GlassPrim::rounded(popup_rect, 14.0)],
                         0.0,
+                        &pop_mat,
                         true,
                         0.0,
-                    );
-                    ui.painter().rect_filled(
-                        popup_rect,
-                        14.0,
-                        Color32::from_rgba_unmultiplied(10, 14, 28, (148.0 * alpha_mul) as u8),
                     );
                     ui.set_clip_rect(popup_rect);
                 } else {
@@ -1993,15 +2143,7 @@ pub fn animated_dropdown<T: Copy + PartialEq>(
                                 vec2((width - 12.0).max(40.0), row_h),
                             );
                             if palette.is_liquid {
-                                crate::liquid_glass::paint_liquid_group(
-                                    ui.painter(),
-                                    glide_r,
-                                    &[crate::liquid_glass::GlassPrim::rounded(glide_r, 9.0)],
-                                    0.0,
-                                    true,
-                                    0.0,
-                                );
-                                ui.painter().rect_filled(glide_r, 9.0, with_alpha(palette.accent, (62.0 * alpha_mul) as u8));
+                                ui.painter().rect_filled(glide_r, 9.0, with_alpha(palette.accent, (48.0 * alpha_mul) as u8));
                             } else {
                                 ui.painter().rect_filled(glide_r, 9.0, with_alpha(palette.accent, (64.0 * alpha_mul) as u8));
                             }

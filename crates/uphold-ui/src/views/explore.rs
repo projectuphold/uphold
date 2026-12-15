@@ -484,6 +484,6 @@ pub fn render_explore_view(
             ui.ctx().data_mut(|d| d.insert_temp(ai_rect_id, frame_resp.response.rect));
         });
 
-        ui.add_space(48.0);
+        ui.add_space(if palette.is_liquid && !palette.is_apple { 108.0 } else { 48.0 });
     });
 }

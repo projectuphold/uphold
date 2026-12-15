@@ -25,37 +25,100 @@ pub fn render_mobile_artist_detail(
     on_shuffle_all: &mut Option<Vec<Track>>,
     on_open_album: &mut Option<Album>,
 ) {
-    let ambient = artist
-        .top_tracks
-        .first()
-        .map(|tr| covers.color_for_track(tr))
-        .unwrap_or(t.accent);
+    let (motion_banner, motion_logo) = crate::apple_motion::current_artist_motion(&artist.name);
+    let (motion_ambient, motion_accent) = crate::apple_motion::current_artist_colors(&artist.name);
+    let ambient = motion_ambient.unwrap_or_else(|| {
+        artist
+            .top_tracks
+            .first()
+            .map(|tr| covers.color_for_track(tr))
+            .unwrap_or(t.accent)
+    });
+    let hero_accent = motion_accent.unwrap_or(t.accent);
+    let mut hero_t = t.clone();
+    hero_t.accent = hero_accent;
+    let page_bg = if t.is_light {
+        widgets::mix(t.canvas, ambient, 0.14)
+    } else {
+        widgets::mix(t.canvas, ambient, 0.24)
+    };
+    let full = ui.max_rect();
+    ui.painter().rect_filled(full, 0.0, page_bg);
+    widgets::radial_glow(
+        ui.painter(),
+        pos2(full.min.x + full.width() * 0.25, full.min.y + full.height() * 0.18),
+        full.width().max(380.0) * 0.72,
+        widgets::with_alpha(hero_accent, if t.is_light { 38 } else { 62 }),
+    );
+    widgets::radial_glow(
+        ui.painter(),
+        pos2(full.max.x - full.width() * 0.20, full.max.y - full.height() * 0.15),
+        full.width().max(380.0) * 0.65,
+        widgets::with_alpha(ambient, if t.is_light { 28 } else { 44 }),
+    );
 
     egui::ScrollArea::vertical()
         .id_salt(("mob3_art_scroll", &artist.id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let w = (ui.available_width() - PAD_X * 2.0).max(220.0);
-            let top_r = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 240.0));
-            tokens::paint_vertical_gradient(
-                ui.painter(),
-                top_r,
-                widgets::with_alpha(ambient, if t.is_light { 34 } else { 58 }),
-                Color32::TRANSPARENT,
-            );
+            if let Some((b_id, b_sz)) = motion_banner {
+                let hero_w = ui.available_width().max(260.0);
+                let hero_h = 280.0;
+                let (rect, _) = ui.allocate_exact_size(vec2(hero_w, hero_h), Sense::hover());
+                let uv = tokens::aspect_fill_uv(b_sz, rect.size());
+                egui::Image::from_texture((b_id, rect.size())).uv(uv).paint_at(ui, rect);
+                let p = ui.painter();
+                let fade_start = rect.min.y + hero_h * 0.36;
+                let stops: [(f32, u8); 4] = [
+                    (fade_start, 0),
+                    (fade_start + (rect.max.y - fade_start) * 0.35, 58),
+                    (fade_start + (rect.max.y - fade_start) * 0.72, 175),
+                    (rect.max.y + 1.0, 250),
+                ];
+                let mut mesh = egui::Mesh::default();
+                for (idx, &(y, a)) in stops.iter().enumerate() {
+                    let c = Color32::from_rgba_unmultiplied(page_bg.r(), page_bg.g(), page_bg.b(), a);
+                    mesh.colored_vertex(pos2(rect.min.x, y), c);
+                    mesh.colored_vertex(pos2(rect.max.x, y), c);
+                    if idx > 0 {
+                        let b = (idx as u32 - 1) * 2;
+                        mesh.add_triangle(b, b + 1, b + 2);
+                        mesh.add_triangle(b + 1, b + 3, b + 2);
+                    }
+                }
+                p.add(egui::Shape::mesh(mesh));
 
-            let (back, _) = tokens::page_header_back(ui, "Back", None, t);
-            if back {
-                *on_back = true;
-            }
+                let back_r = Rect::from_min_size(pos2(rect.min.x + PAD_X, rect.min.y + tokens::top_safe_inset() + 6.0), vec2(74.0, 30.0));
+                let back_resp = ui.interact(back_r, ui.id().with("m3_art_back"), Sense::click());
+                p.rect_filled(back_r, 15.0, Color32::from_rgba_unmultiplied(12, 14, 22, if back_resp.hovered() { 185 } else { 135 }));
+                p.rect_stroke(back_r, 15.0, Stroke::new(1.0_f32, Color32::from_white_alpha(40)));
+                p.text(back_r.center(), Align2::CENTER_CENTER, "<  Back", FontId::new(12.5, widgets::semibold()), Color32::WHITE);
+                if back_resp.clicked() {
+                    *on_back = true;
+                }
 
-            ui.vertical_centered(|ui| {
-                let sz = 148.0;
-                let (ar, _) = ui.allocate_exact_size(vec2(sz, sz), Sense::hover());
-                tokens::paint_artwork(ui, ar, covers.get_for_artist(artist), sz * 0.5, MobIcon::Mic, t);
-                ui.add_space(14.0);
-                ui.label(egui::RichText::new(&artist.name).family(widgets::bold()).size(26.0).color(t.text_primary));
-                ui.add_space(4.0);
+                let cx = rect.center().x;
+                if let Some((l_id, l_sz)) = motion_logo {
+                    let max_lw = (hero_w * 0.64).clamp(150.0, 290.0);
+                    let max_lh = 74.0;
+                    let aspect = (l_sz.x / l_sz.y.max(1.0)).max(0.2);
+                    let (lw, lh) = if max_lw / max_lh > aspect {
+                        (max_lh * aspect, max_lh)
+                    } else {
+                        (max_lw, max_lw / aspect)
+                    };
+                    let logo_r = Rect::from_center_size(pos2(cx, rect.max.y - 34.0 - lh * 0.5), vec2(lw, lh));
+                    egui::Image::from_texture((l_id, l_sz)).paint_at(ui, logo_r);
+                } else {
+                    p.text(
+                        pos2(cx, rect.max.y - 44.0),
+                        Align2::CENTER_CENTER,
+                        &artist.name,
+                        FontId::new(28.0, widgets::bold()),
+                        Color32::WHITE,
+                    );
+                }
                 let sub_txt = if let Some(ml) = artist.monthly_listeners {
                     format!(
                         "{}  ·  {} · {}",
@@ -66,19 +129,59 @@ pub fn render_mobile_artist_detail(
                 } else {
                     format!("{} · {}", artist.top_tracks.len(), artist.albums.len())
                 };
-                ui.label(
-                    egui::RichText::new(sub_txt)
-                        .size(13.0)
-                        .color(t.text_secondary),
-                );
-            });
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new(sub_txt).size(13.0).color(t.text_secondary));
+                });
+            } else {
+                let (back, _) = tokens::page_header_back(ui, "Back", None, t);
+                if back {
+                    *on_back = true;
+                }
+
+                ui.vertical_centered(|ui| {
+                    let sz = 148.0;
+                    let (ar, _) = ui.allocate_exact_size(vec2(sz, sz), Sense::hover());
+                    tokens::paint_artwork(ui, ar, covers.get_for_artist(artist), sz * 0.5, MobIcon::Mic, t);
+                    ui.add_space(14.0);
+                    if let Some((l_id, l_sz)) = motion_logo {
+                        let max_lw = (w * 0.68).clamp(150.0, 280.0);
+                        let max_lh = 66.0;
+                        let aspect = (l_sz.x / l_sz.y.max(1.0)).max(0.2);
+                        let (lw, lh) = if max_lw / max_lh > aspect {
+                            (max_lh * aspect, max_lh)
+                        } else {
+                            (max_lw, max_lw / aspect)
+                        };
+                        let (lr, _) = ui.allocate_exact_size(vec2(lw, lh), Sense::hover());
+                        egui::Image::from_texture((l_id, l_sz)).paint_at(ui, lr);
+                    } else {
+                        ui.label(egui::RichText::new(&artist.name).family(widgets::bold()).size(26.0).color(t.text_primary));
+                    }
+                    ui.add_space(4.0);
+                    let sub_txt = if let Some(ml) = artist.monthly_listeners {
+                        format!(
+                            "{}  ·  {} · {}",
+                            crate::views::artist::format_monthly_listeners(ml),
+                            artist.top_tracks.len(),
+                            artist.albums.len()
+                        )
+                    } else {
+                        format!("{} · {}", artist.top_tracks.len(), artist.albums.len())
+                    };
+                    ui.label(
+                        egui::RichText::new(sub_txt)
+                            .size(13.0)
+                            .color(t.text_secondary),
+                    );
+                });
+            }
 
             if !artist.top_tracks.is_empty() {
                 ui.add_space(18.0);
                 ui.horizontal(|ui| {
                     ui.add_space(PAD_X);
                     let bw = ((w - 10.0) * 0.5).max(110.0);
-                    if tokens::primary_button(ui, "m3ad_play", crate::i18n::t("Play All"), Some(MobIcon::Play), bw, 44.0, t).clicked() {
+                    if tokens::primary_button(ui, "m3ad_play", crate::i18n::t("Play All"), Some(MobIcon::Play), bw, 44.0, &hero_t).clicked() {
                         *on_play_all = Some(artist.top_tracks.clone());
                     }
                     ui.add_space(10.0);
@@ -495,7 +598,11 @@ pub fn render_mobile_credits(
             ui.vertical_centered(|ui| {
                 ui.add_space(10.0);
                 if let Some(logo) = covers.get_logo() {
-                    let (lr, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+                    let lsz = logo.size_vec2();
+                    let asp = (lsz.x / lsz.y.max(1.0)).max(0.2);
+                    let lw = (64.0 * asp).min(64.0);
+                    let lh = lw / asp;
+                    let (lr, _) = ui.allocate_exact_size(vec2(lw, lh), Sense::hover());
                     egui::Image::from_texture((logo.id(), lr.size())).paint_at(ui, lr);
                 }
                 ui.add_space(10.0);

@@ -3,10 +3,10 @@
 </p>
 
 <p align="center">
-  <a href="https://upld.top"><b>Website</b></a> ·
-  <a href="https://upld.top/downloads"><b>Downloads</b></a> ·
-  <a href="https://upld.top/terms"><b>Terms of Service</b></a> ·
-  <a href="https://upld.top/privacy"><b>Privacy Policy</b></a>
+  <a href="https://music.upld.top"><b>Website</b></a> ·
+  <a href="https://music.upld.top/downloads"><b>Downloads</b></a> ·
+  <a href="https://music.upld.top/terms"><b>Terms of Service</b></a> ·
+  <a href="https://music.upld.top/privacy"><b>Privacy Policy</b></a>
 </p>
 
 <p align="center">
@@ -55,7 +55,7 @@ uphold-repo/
 ├── app/                          # Desktop, Setup Wizard, Uninstaller & Android NativeActivity
 ├── assets/                       # Banner, logos, Windows .ico, and cover assets
 ├── crates/                       # Core, Audio, SQLite DB, yt-dlp/InnerTube, Transfer, Metadata, UI
-├── website/                      # upld.top landing page, Terms, Privacy & Downloads
+├── website/                      # music.upld.top landing page, Terms, Privacy & Downloads
 └── package_android_apk.ps1       # Android APK packaging script
 ```
 
@@ -96,7 +96,8 @@ cargo build --release --bin uphold
 
 ## 🔗 Links
 
-- 🌐 Website: [`upld.top`](https://upld.top)
-- ⬇️ Downloads: [`upld.top/downloads`](https://upld.top/downloads)
-- 📜 Terms of Service: [`upld.top/terms`](https://upld.top/terms)
-- 🔒 Privacy Policy: [`upld.top/privacy`](https://upld.top/privacy)
+- 🌐 Website: [`music.upld.top`](https://music.upld.top)
+- ⬇️ Downloads: [`music.upld.top/downloads`](https://music.upld.top/downloads)
+- 📜 Terms of Service: [`music.upld.top/terms`](https://music.upld.top/terms)
+- 🔒 Privacy Policy: [`music.upld.top/privacy`](https://music.upld.top/privacy)
+- 🐙 GitHub: [`projectuphold/uphold`](https://github.com/projectuphold/uphold)

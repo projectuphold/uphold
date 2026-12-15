@@ -487,6 +487,39 @@ pub fn render_encore_view(
         let orb2_y = card_rect.min.y + card_rect.height() * (0.72 + 0.08 * (time as f32 * 0.7).sin());
         widgets::radial_glow(&p, pos2(orb2_x, orb2_y), card_w * 0.32, widgets::with_alpha(orb2_col, orb_alpha));
 
+        if !exporting_card && !stats.top_tracks.is_empty() {
+            ui.ctx().request_repaint();
+            let mosaic_p = p.with_clip_rect(card_rect);
+            let slots = [
+                (0.14_f32, 0.22_f32, 0.45_f32, 54.0_f32),
+                (0.86_f32, 0.24_f32, -0.38_f32, 48.0_f32),
+                (0.16_f32, 0.78_f32, 0.52_f32, 50.0_f32),
+                (0.84_f32, 0.76_f32, -0.44_f32, 56.0_f32),
+            ];
+            for (i, (fx, fy, spd, base_sz)) in slots.iter().enumerate() {
+                if let Some(tr) = stats.top_tracks.get(i % stats.top_tracks.len()) {
+                    if let Some(tex) = covers.get_for_track(tr) {
+                        let sz = base_sz * scale * (0.85 + 0.15 * ease);
+                        let dx = (time as f32 * *spd + i as f32 * 1.4).sin() * 14.0 * scale;
+                        let dy = (time as f32 * (*spd * 0.8) + i as f32 * 0.9).cos() * 12.0 * scale;
+                        let cr = Rect::from_center_size(
+                            pos2(card_rect.min.x + card_rect.width() * fx + dx, card_rect.min.y + card_rect.height() * fy + dy),
+                            vec2(sz, sz),
+                        );
+                        mosaic_p.image(
+                            tex.id(),
+                            cr,
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::from_white_alpha(if light { 26 } else { 34 }),
+                        );
+                    }
+                }
+            }
+            let ring_r = card_w.min(card_h) * (0.34 + 0.03 * (time as f32 * 1.4).sin());
+            mosaic_p.circle_stroke(card_rect.center(), ring_r, Stroke::new(1.0_f32, widgets::with_alpha(palette.accent, 22)));
+            mosaic_p.circle_stroke(card_rect.center(), ring_r * 1.24, Stroke::new(1.0_f32, widgets::with_alpha(orb2_col, 16)));
+        }
+
         p.rect_stroke(card_rect, rounding, Stroke::new(1.2_f32, palette.border_light));
 
         if !exporting_card {
@@ -542,7 +575,7 @@ pub fn render_encore_view(
                 .layout(egui::Layout::top_down(egui::Align::LEFT)),
         );
         match slide_idx {
-            0 => render_slide_totals(&mut child, palette, stats, ease, scale, light),
+            0 => render_slide_totals(&mut child, palette, stats, covers, ease, scale, light),
             1 => render_slide_top_one(&mut child, palette, stats, covers, ease, scale, light, on_play_track),
             2 => render_slide_artists(&mut child, palette, stats, library_tracks, covers, ease, scale, light, on_open_artist),
             3 => render_slide_tracks(&mut child, palette, stats, covers, ease, scale, light, on_play_track),
@@ -613,6 +646,7 @@ fn render_slide_totals(
     ui: &mut Ui,
     palette: &ThemePalette,
     stats: &ListeningStats,
+    covers: &CoverManager,
     ease: f32,
     scale: f32,
     light: bool,
@@ -620,13 +654,32 @@ fn render_slide_totals(
     let target_mins = stats.total_minutes.round().max(1.0);
     let mins = (target_mins * ease as f64).round() as u64;
     let plays = ((stats.total_plays as f32) * ease).round() as u64;
+    let time = ui.input(|i| i.time) as f32;
     let avail_h = ui.available_height();
-    ui.add_space(((avail_h - 240.0 * scale) * 0.40).max(12.0));
+    ui.add_space(((avail_h - 290.0 * scale) * 0.36).max(8.0));
     ui.vertical_centered(|ui| {
+        let strip_count = stats.top_tracks.len().min(4);
+        if strip_count > 0 {
+            let cov_sz = (40.0 * scale).clamp(28.0, 52.0);
+            let step = cov_sz * 0.72;
+            let total_strip_w = cov_sz + step * (strip_count.saturating_sub(1) as f32);
+            let (strip_r, _) = ui.allocate_exact_size(vec2(total_strip_w, cov_sz + 8.0), Sense::hover());
+            for (idx, tr) in stats.top_tracks.iter().take(strip_count).enumerate() {
+                let bob = ((time * 2.2 + idx as f32 * 0.9).sin()) * 3.0 * scale;
+                let cr = Rect::from_min_size(
+                    pos2(strip_r.min.x + idx as f32 * step, strip_r.min.y + 4.0 + bob),
+                    vec2(cov_sz, cov_sz),
+                );
+                ui.painter().rect_filled(cr.expand(1.5), 9.0, palette.bg_base);
+                widgets::artwork(ui, cr, covers.get_for_track(tr), 8.0, palette.bg_card);
+            }
+            ui.add_space(10.0 * scale);
+        }
+        let (persona_title, _) = listening_identity(stats);
         ui.label(
-            egui::RichText::new("YOUR LISTENING ERA")
+            egui::RichText::new(format!("YOUR LISTENING ERA  ·  {}", persona_title.to_uppercase()))
                 .family(widgets::semibold())
-                .size((13.0 * scale).clamp(11.0, 16.0))
+                .size((12.5 * scale).clamp(10.5, 15.5))
                 .color(palette.accent),
         );
         ui.add_space(10.0 * scale);
@@ -662,9 +715,25 @@ fn render_slide_totals(
         } else {
             widgets::with_alpha(palette.bg_base, 125)
         };
+        let discovery_pct = if stats.total_plays > 0 {
+            ((stats.unique_tracks as f32 / stats.total_plays as f32) * 100.0).clamp(1.0, 100.0).round() as u32
+        } else {
+            100
+        };
+        let top_art_share = stats
+            .top_artists
+            .first()
+            .filter(|_| stats.total_plays > 0)
+            .map(|a| ((a.1 as f32 / stats.total_plays as f32) * 100.0).round() as u32)
+            .unwrap_or(0);
         let pills = [
             format!("Replay {:.1}x", stats.avg_plays_per_track.max(1.0)),
-            format!("Avg {}", format_duration_mmss(stats.avg_track_duration_sec)),
+            format!("Discovery {}%", discovery_pct),
+            if top_art_share > 0 {
+                format!("Top Artist {}%", top_art_share)
+            } else {
+                format!("Avg {}", format_duration_mmss(stats.avg_track_duration_sec))
+            },
             format!("{} liked", stats.liked_count),
         ];
         let font_sz = (11.5 * scale).clamp(10.0, 14.0);
@@ -722,6 +791,16 @@ fn render_slide_top_one(
         );
         ui.add_space(10.0 * scale);
         let (art_r, _) = ui.allocate_exact_size(vec2(art_sz, art_sz), Sense::hover());
+        let time = ui.input(|i| i.time) as f32;
+        let vinyl_c = pos2(art_r.max.x + art_sz * 0.14 * ease, art_r.center().y);
+        let vinyl_r = art_sz * 0.44;
+        ui.painter().circle_filled(vinyl_c, vinyl_r, Color32::from_rgb(16, 17, 22));
+        ui.painter().circle_stroke(vinyl_c, vinyl_r, Stroke::new(1.5_f32, Color32::from_white_alpha(38)));
+        ui.painter().circle_stroke(vinyl_c, vinyl_r * 0.70, Stroke::new(1.0_f32, Color32::from_white_alpha(20)));
+        ui.painter().circle_filled(vinyl_c, vinyl_r * 0.24, palette.accent);
+        let spin_ang = time * 1.4;
+        let groove_pt = pos2(vinyl_c.x + vinyl_r * 0.82 * spin_ang.cos(), vinyl_c.y + vinyl_r * 0.82 * spin_ang.sin());
+        ui.painter().circle_filled(groove_pt, 2.2, Color32::from_white_alpha(130));
         widgets::radial_glow(
             ui.painter(),
             art_r.center(),
@@ -761,8 +840,13 @@ fn render_slide_top_one(
         );
         ui.add_space(5.0 * scale);
         let top_mins = (top.duration.max(30.0) * top.play_count as f64 / 60.0).round().max(1.0);
+        let share_pct = if stats.total_plays > 0 {
+            ((top.play_count as f32 / stats.total_plays as f32) * 100.0).round() as u32
+        } else {
+            0
+        };
         ui.label(
-            egui::RichText::new(format!("Played {} times  ·  {:.0}m listened", top.play_count, top_mins))
+            egui::RichText::new(format!("Played {} times  ·  {:.0}m listened  ·  {}% of plays", top.play_count, top_mins, share_pct))
                 .family(widgets::semibold())
                 .size((13.5 * scale).clamp(11.5, 17.0))
                 .color(palette.accent),

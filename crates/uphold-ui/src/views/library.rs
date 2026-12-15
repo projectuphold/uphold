@@ -917,6 +917,6 @@ pub fn render_library_view(
             }
         }
 
-        ui.add_space(48.0);
+        ui.add_space(if palette.is_liquid && !palette.is_apple { 108.0 } else { 48.0 });
     });
 }

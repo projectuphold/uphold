@@ -262,49 +262,34 @@ pub fn paint_gliding_glass_pill(
     let r = (rect.height() * 0.5).min(rect.width() * 0.5).max(4.0);
     let m = stretch_amt.clamp(0.0, 1.0);
     if t.is_liquid {
-        if m > 0.04 {
-            p.rect_filled(
-                rect.translate(vec2(0.0, 3.0)),
-                r + 2.0,
-                Color32::from_rgba_unmultiplied(0, 0, 0, (95.0 * m) as u8),
-            );
-            crate::liquid_glass::paint_liquid_group(
+        if m > 0.06 {
+            let mut lens_mat = crate::liquid_glass::LiquidGlassMaterial::lens();
+            lens_mat.thickness = 9.0 + 6.0 * m;
+            lens_mat.refraction_strength = 0.65 + 0.50 * m;
+            lens_mat.chromatic_dispersion = 0.18 + 0.24 * m;
+            lens_mat.magnification = 0.04 + 0.07 * m;
+            lens_mat.roughness = 0.0;
+            lens_mat.tint = [0.0, 0.0, 0.0, 0.0];
+            crate::liquid_glass::paint_liquid_glass(
                 p,
                 rect,
                 &[crate::liquid_glass::GlassPrim::pill(rect)],
                 0.0,
+                &lens_mat,
                 true,
                 m,
-            );
-            p.rect_filled(rect, r, Color32::from_rgba_unmultiplied(255, 255, 255, (14.0 * m) as u8));
-            let inner_top = rect.shrink(1.6).translate(vec2(0.0, -0.4));
-            let inner_bot = rect.shrink(1.6).translate(vec2(0.0, 0.4));
-            p.rect_stroke(
-                inner_top,
-                (r - 1.6).max(2.0),
-                Stroke::new(1.3_f32, Color32::from_rgba_unmultiplied(92, 224, 255, (140.0 * m) as u8)),
-            );
-            p.rect_stroke(
-                inner_bot,
-                (r - 1.6).max(2.0),
-                Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(255, 175, 115, (115.0 * m) as u8)),
-            );
-            p.rect_stroke(
-                rect,
-                r,
-                Stroke::new(1.4_f32, Color32::from_white_alpha((195.0 * m) as u8)),
             );
         } else {
             let idle_fill = if t.is_light {
                 Color32::from_rgba_unmultiplied(0, 0, 0, 14)
             } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 24)
+                Color32::from_rgba_unmultiplied(255, 255, 255, 20)
             };
             p.rect_filled(rect, r, idle_fill);
             p.rect_stroke(
-                rect.shrink(0.6),
-                (r - 0.6).max(2.0),
-                Stroke::new(0.85_f32, Color32::from_white_alpha(38)),
+                rect.shrink(0.5),
+                (r - 0.5).max(2.0),
+                Stroke::new(0.65_f32, Color32::from_white_alpha(18)),
             );
         }
     } else {

@@ -171,8 +171,145 @@ pub fn render_artists_directory_view(
             ui.add_space(gap);
         }
 
-        ui.add_space(48.0);
+        ui.add_space(if palette.is_liquid && !palette.is_apple { 108.0 } else { 48.0 });
     });
+}
+
+fn paint_hero_back(
+    ui: &mut Ui,
+    rect: Rect,
+    pad: f32,
+    is_loading: bool,
+    time: f64,
+    palette: &ThemePalette,
+    on_back: &mut bool,
+) {
+    let back_r = Rect::from_min_size(pos2(rect.min.x + pad, rect.min.y + 16.0), vec2(78.0, 30.0));
+    let back_resp = ui.interact(back_r, ui.id().with("artist_hero_back"), Sense::click());
+    let p = ui.painter();
+    if palette.is_liquid {
+        crate::liquid_glass::paint_liquid_group(
+            p,
+            back_r,
+            &[crate::liquid_glass::GlassPrim::pill(back_r)],
+            0.0,
+            false,
+            if back_resp.hovered() { 0.35 } else { 0.0 },
+        );
+    } else {
+        p.rect_filled(
+            back_r,
+            15.0,
+            Color32::from_rgba_unmultiplied(12, 14, 22, if back_resp.hovered() { 180 } else { 135 }),
+        );
+        p.rect_stroke(back_r, 15.0, Stroke::new(1.0_f32, Color32::from_white_alpha(38)));
+    }
+    p.text(
+        back_r.center(),
+        Align2::CENTER_CENTER,
+        "<  Back",
+        FontId::new(13.0, widgets::semibold()),
+        Color32::WHITE,
+    );
+    if back_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        *on_back = true;
+    }
+    if is_loading {
+        let vr = Rect::from_min_size(pos2(back_r.max.x + 12.0, back_r.min.y + 2.0), vec2(62.0, 26.0));
+        widgets::render_visualizer_loader(p, vr.center(), palette.accent, time, 0.42);
+        ui.ctx().request_repaint();
+    }
+}
+
+fn paint_hero_actions(
+    ui: &mut Ui,
+    cx: f32,
+    btn_y: f32,
+    artist: &Artist,
+    palette: &ThemePalette,
+    hero_accent: Color32,
+    on_play_all: &mut Option<Vec<Track>>,
+    on_shuffle_all: &mut Option<Vec<Track>>,
+) {
+    let play_c = pos2(cx - 26.0, btn_y);
+    let play_r = Rect::from_center_size(play_c, vec2(48.0, 48.0));
+    let play = ui.interact(play_r, ui.id().with("artist_hero_play"), Sense::click());
+    let play_rad = if play.hovered() { 24.5 } else { 23.0 };
+
+    let shuf_c = pos2(cx + 26.0, btn_y);
+    let shuf_r = Rect::from_center_size(shuf_c, vec2(38.0, 38.0));
+    let shuf = ui.interact(shuf_r, ui.id().with("artist_hero_shuffle"), Sense::click());
+    let shuf_rad = if shuf.hovered() { 19.0 } else { 18.0 };
+
+    let p = ui.painter();
+    if palette.is_liquid {
+        let group_r = Rect::from_min_max(
+            pos2(play_c.x - 28.0, play_c.y - 28.0),
+            pos2(shuf_c.x + 24.0, play_c.y + 28.0),
+        );
+        crate::liquid_glass::paint_liquid_group(
+            p,
+            group_r,
+            &[
+                crate::liquid_glass::GlassPrim::circle(play_c, play_rad),
+                crate::liquid_glass::GlassPrim::circle(shuf_c, shuf_rad),
+            ],
+            0.0,
+            false,
+            if play.hovered() || shuf.hovered() { 0.35 } else { 0.0 },
+        );
+        p.circle_filled(
+            play_c,
+            play_rad,
+            widgets::with_alpha(hero_accent, if play.hovered() { 185 } else { 145 }),
+        );
+        widgets::paint_icon(
+            p,
+            Rect::from_center_size(play_c + vec2(1.5, 0.0), vec2(17.0, 17.0)),
+            Icon::Play,
+            Color32::WHITE,
+        );
+        widgets::paint_icon(p, Rect::from_center_size(shuf_c, vec2(14.0, 14.0)), Icon::Shuffle, Color32::WHITE);
+    } else {
+        p.circle_filled(
+            play_c,
+            play_rad,
+            if play.hovered() {
+                widgets::mix(hero_accent, Color32::WHITE, 0.14)
+            } else {
+                hero_accent
+            },
+        );
+        widgets::paint_icon(
+            p,
+            Rect::from_center_size(play_c + vec2(1.5, 0.0), vec2(17.0, 17.0)),
+            Icon::Play,
+            Color32::WHITE,
+        );
+        p.circle_filled(
+            shuf_c,
+            shuf_rad,
+            Color32::from_white_alpha(if shuf.hovered() { 54 } else { 30 }),
+        );
+        p.circle_stroke(shuf_c, shuf_rad, Stroke::new(1.0_f32, Color32::from_white_alpha(48)));
+        widgets::paint_icon(p, Rect::from_center_size(shuf_c, vec2(14.0, 14.0)), Icon::Shuffle, Color32::WHITE);
+    }
+
+    if play.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !artist.top_tracks.is_empty() {
+        *on_play_all = Some(artist.top_tracks.clone());
+    }
+    if shuf.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !artist.top_tracks.is_empty() {
+        *on_shuffle_all = Some(artist.top_tracks.clone());
+    }
+    if let Some(ml) = artist.monthly_listeners {
+        p.text(
+            pos2(cx, btn_y + 34.0),
+            Align2::CENTER_CENTER,
+            format_monthly_listeners(ml),
+            FontId::new(12.0, widgets::semibold()),
+            Color32::from_white_alpha(190),
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -195,141 +332,143 @@ pub fn render_artist_detail_view(
 ) {
     let time = ui.input(|i| i.time);
     let full = ui.max_rect();
-    widgets::radial_glow(
-        ui.painter(),
-        pos2(full.min.x + full.width() * 0.35, full.min.y - 30.0),
-        full.width().max(520.0) * 0.52,
-        widgets::with_alpha(palette.accent, 36),
-    );
+    let (motion_banner, motion_logo) = crate::apple_motion::current_artist_motion(&artist.name);
+    let (motion_ambient, motion_accent) = crate::apple_motion::current_artist_colors(&artist.name);
+    let hero_accent = motion_accent.unwrap_or(palette.accent);
+    let page_bg = motion_ambient.map(|amb| widgets::mix(Color32::from_rgb(8, 10, 14), amb, 0.18));
+    if let (Some(amb), Some(bg)) = (motion_ambient, page_bg) {
+        ui.painter().rect_filled(
+            full,
+            0.0,
+            Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 236),
+        );
+        widgets::radial_glow(
+            ui.painter(),
+            pos2(full.min.x + full.width() * 0.28, full.min.y + full.height() * 0.18),
+            full.width().max(520.0) * 0.62,
+            widgets::with_alpha(motion_accent.unwrap_or(amb), 56),
+        );
+        widgets::radial_glow(
+            ui.painter(),
+            pos2(full.max.x - full.width() * 0.18, full.max.y - full.height() * 0.12),
+            full.width().max(520.0) * 0.54,
+            widgets::with_alpha(amb, 38),
+        );
+    } else {
+        widgets::radial_glow(
+            ui.painter(),
+            pos2(full.min.x + full.width() * 0.35, full.min.y - 30.0),
+            full.width().max(520.0) * 0.52,
+            widgets::with_alpha(palette.accent, 36),
+        );
+    }
 
     egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
         let compact = ui.available_width() < 540.0;
         let pad = if compact { 16.0 } else { PAD };
         let w = (ui.available_width() - pad * 2.0).max(200.0);
 
-        ui.add_space(if compact { 12.0 } else { 20.0 });
-
-        ui.horizontal(|ui| {
-            ui.add_space(pad);
-            let back_btn = ui.add(
-                egui::Button::new(
-                    egui::RichText::new("<  Back")
-                        .family(widgets::semibold())
-                        .size(13.0)
-                        .color(palette.text_primary),
-                )
-                .fill(palette.bg_card)
-                .stroke(Stroke::new(1.0_f32, palette.border_light))
-                .rounding(16.0)
-                .min_size(vec2(78.0, 30.0)),
-            );
-            if back_btn.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                *on_back = true;
+        if let Some((b_id, b_sz)) = motion_banner {
+            let hero_w = ui.available_width().max(260.0);
+            let hero_h = if compact { 270.0 } else { 390.0 };
+            let (rect, _) = ui.allocate_exact_size(vec2(hero_w, hero_h), Sense::hover());
+            widgets::artwork_tex_id(ui, rect, b_id, b_sz, 0.0);
+            let p = ui.painter();
+            let fade_start = rect.min.y + hero_h * 0.36;
+            let bg = page_bg.unwrap_or(palette.bg_base);
+            let stops: [(f32, u8); 4] = [
+                (fade_start, 0),
+                (fade_start + (rect.max.y - fade_start) * 0.35, 58),
+                (fade_start + (rect.max.y - fade_start) * 0.72, 175),
+                (rect.max.y + 1.0, 250),
+            ];
+            let mut mesh = egui::Mesh::default();
+            for (idx, &(y, a)) in stops.iter().enumerate() {
+                let c = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), a);
+                mesh.colored_vertex(pos2(rect.min.x, y), c);
+                mesh.colored_vertex(pos2(rect.max.x, y), c);
+                if idx > 0 {
+                    let b = (idx as u32 - 1) * 2;
+                    mesh.add_triangle(b, b + 1, b + 2);
+                    mesh.add_triangle(b + 1, b + 3, b + 2);
+                }
             }
-            if is_loading {
-                ui.add_space(12.0);
-                let (vr, _) = ui.allocate_exact_size(egui::vec2(62.0, 26.0), Sense::hover());
-                widgets::render_visualizer_loader(
-                    ui.painter(),
-                    vr.center(),
-                    palette.accent,
-                    ui.input(|i| i.time),
-                    0.42,
-                );
-                ui.ctx().request_repaint();
-            }
-        });
+            p.add(egui::Shape::mesh(mesh));
 
-        ui.add_space(if compact { 14.0 } else { 20.0 });
+            paint_hero_back(ui, rect, pad, is_loading, time, palette, on_back);
 
-        // Hero Banner
-        ui.horizontal(|ui| {
-            ui.add_space(pad);
-            let hero_h = if compact { 176.0 } else { 190.0 };
-            let (rect, _) = ui.allocate_exact_size(vec2(w, hero_h), Sense::hover());
-            let painter = ui.painter();
-            let left = widgets::mix(palette.bg_card, palette.accent, 0.32);
-            widgets::rounded_gradient(painter, rect, 18.0, left, palette.bg_card);
-            painter.rect_stroke(rect, 18.0, Stroke::new(1.0_f32, palette.border_light));
-
-            if compact {
-                let av_sz = 84.0;
-                let av_rect = Rect::from_min_size(pos2(rect.min.x + 16.0, rect.min.y + 18.0), vec2(av_sz, av_sz));
-                widgets::artwork(ui, av_rect, covers.get_for_artist(artist), av_sz * 0.5, palette.bg_hover);
-
-                let painter = ui.painter();
-                let tx = av_rect.max.x + 14.0;
-                let max_w = (rect.max.x - tx - 14.0).max(80.0);
-                painter.text(pos2(tx, rect.min.y + 28.0), Align2::LEFT_CENTER, "ARTIST", FontId::new(10.5, widgets::semibold()), palette.accent);
-                widgets::text_fit(painter, pos2(tx, rect.min.y + 44.0), max_w, &artist.name, FontId::new(22.0, widgets::bold()), palette.text_primary);
-                let listeners_str = artist.monthly_listeners.map(format_monthly_listeners);
-                let bio = match (&listeners_str, &artist.bio) {
-                    (Some(ml), Some(b)) => format!("{}  •  {}", ml, b),
-                    (Some(ml), None) => ml.clone(),
-                    (None, Some(b)) => b.clone(),
-                    (None, None) => crate::i18n::t("Artists").to_string(),
+            let cx = rect.center().x;
+            let has_ml = artist.monthly_listeners.is_some();
+            let btn_y = rect.max.y - if has_ml { 56.0 } else { 40.0 };
+            if let Some((l_id, l_sz)) = motion_logo {
+                let max_lw = (hero_w * 0.50).clamp(180.0, 380.0);
+                let max_lh = if compact { 76.0 } else { 112.0 };
+                let aspect = (l_sz.x / l_sz.y.max(1.0)).max(0.2);
+                let (lw, lh) = if max_lw / max_lh > aspect {
+                    (max_lh * aspect, max_lh)
+                } else {
+                    (max_lw, max_lw / aspect)
                 };
-                widgets::text_fit(painter, pos2(tx, rect.min.y + 74.0), max_w, &bio, FontId::proportional(12.0), palette.text_secondary);
-
-                let btn_y = rect.max.y - 50.0;
-                let play_rect = Rect::from_min_size(pos2(rect.min.x + 16.0, btn_y), vec2(118.0, 34.0));
-                let play = ui.interact(play_rect, ui.id().with("artist_hero_play"), Sense::click());
-                painter.rect_filled(play_rect, 17.0, if play.hovered() { widgets::mix(palette.accent, Color32::WHITE, 0.12) } else { palette.accent });
-                widgets::paint_icon(painter, Rect::from_center_size(pos2(play_rect.min.x + 22.0, play_rect.center().y), vec2(11.0, 11.0)), Icon::Play, Color32::WHITE);
-                painter.text(pos2(play_rect.min.x + 36.0, play_rect.center().y), Align2::LEFT_CENTER, crate::i18n::t("Play All"), FontId::new(12.5, widgets::semibold()), Color32::WHITE);
-                if play.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !artist.top_tracks.is_empty() {
-                    *on_play_all = Some(artist.top_tracks.clone());
-                }
-
-                let shuf_rect = Rect::from_min_size(pos2(play_rect.max.x + 10.0, btn_y), vec2(106.0, 34.0));
-                let shuf = ui.interact(shuf_rect, ui.id().with("artist_hero_shuffle"), Sense::click());
-                painter.rect_filled(shuf_rect, 17.0, if shuf.hovered() { palette.bg_hover } else { Color32::from_white_alpha(14) });
-                painter.rect_stroke(shuf_rect, 17.0, Stroke::new(1.0_f32, palette.border_light));
-                widgets::paint_icon(painter, Rect::from_center_size(pos2(shuf_rect.min.x + 22.0, shuf_rect.center().y), vec2(12.0, 12.0)), Icon::Shuffle, palette.text_primary);
-                painter.text(pos2(shuf_rect.min.x + 36.0, shuf_rect.center().y), Align2::LEFT_CENTER, crate::i18n::t("Shuffle"), FontId::new(12.5, widgets::semibold()), palette.text_primary);
-                if shuf.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !artist.top_tracks.is_empty() {
-                    *on_shuffle_all = Some(artist.top_tracks.clone());
-                }
+                let logo_r = Rect::from_center_size(pos2(cx, btn_y - 38.0 - lh * 0.5), vec2(lw, lh));
+                egui::Image::new(egui::load::SizedTexture::new(l_id, l_sz)).paint_at(ui, logo_r);
             } else {
-                let av_sz = 136.0;
-                let av_rect = Rect::from_min_size(pos2(rect.min.x + 24.0, rect.center().y - av_sz * 0.5), vec2(av_sz, av_sz));
-                widgets::artwork(ui, av_rect, covers.get_for_artist(artist), av_sz * 0.5, palette.bg_hover);
-
-                let painter = ui.painter();
-                let tx = av_rect.max.x + 26.0;
-                let max_w = (rect.max.x - tx - 24.0).max(120.0);
-                painter.text(pos2(tx, rect.min.y + 34.0), Align2::LEFT_CENTER, "VERIFIED ARTIST", FontId::new(11.0, widgets::semibold()), palette.accent);
-                widgets::text_fit(painter, pos2(tx, rect.min.y + 52.0), max_w, &artist.name, FontId::new(30.0, widgets::bold()), palette.text_primary);
-                let listeners_str = artist.monthly_listeners.map(format_monthly_listeners);
-                let bio = match (&listeners_str, &artist.bio) {
-                    (Some(ml), Some(b)) => format!("{}  •  {}", ml, b),
-                    (Some(ml), None) => ml.clone(),
-                    (None, Some(b)) => b.clone(),
-                    (None, None) => crate::i18n::t("Artists").to_string(),
-                };
-                widgets::text_fit(painter, pos2(tx, rect.min.y + 92.0), max_w, &bio, FontId::proportional(13.5), palette.text_secondary);
-
-                let btn_y = rect.max.y - 54.0;
-                let play_rect = Rect::from_min_size(pos2(tx, btn_y), vec2(126.0, 36.0));
-                let play = ui.interact(play_rect, ui.id().with("artist_hero_play"), Sense::click());
-                painter.rect_filled(play_rect, 18.0, if play.hovered() { widgets::mix(palette.accent, Color32::WHITE, 0.12) } else { palette.accent });
-                widgets::paint_icon(painter, Rect::from_center_size(pos2(play_rect.min.x + 24.0, play_rect.center().y), vec2(12.0, 12.0)), Icon::Play, Color32::WHITE);
-                painter.text(pos2(play_rect.min.x + 40.0, play_rect.center().y), Align2::LEFT_CENTER, crate::i18n::t("Play All"), FontId::new(13.0, widgets::semibold()), Color32::WHITE);
-                if play.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !artist.top_tracks.is_empty() {
-                    *on_play_all = Some(artist.top_tracks.clone());
-                }
-
-                let shuf_rect = Rect::from_min_size(pos2(play_rect.max.x + 12.0, btn_y), vec2(114.0, 36.0));
-                let shuf = ui.interact(shuf_rect, ui.id().with("artist_hero_shuffle"), Sense::click());
-                painter.rect_filled(shuf_rect, 18.0, if shuf.hovered() { palette.bg_hover } else { Color32::from_white_alpha(14) });
-                painter.rect_stroke(shuf_rect, 18.0, Stroke::new(1.0_f32, palette.border_light));
-                widgets::paint_icon(painter, Rect::from_center_size(pos2(shuf_rect.min.x + 24.0, shuf_rect.center().y), vec2(13.0, 13.0)), Icon::Shuffle, palette.text_primary);
-                painter.text(pos2(shuf_rect.min.x + 40.0, shuf_rect.center().y), Align2::LEFT_CENTER, "Shuffle", FontId::new(13.0, widgets::semibold()), palette.text_primary);
-                if shuf.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !artist.top_tracks.is_empty() {
-                    *on_shuffle_all = Some(artist.top_tracks.clone());
-                }
+                ui.painter().text(
+                    pos2(cx, btn_y - 54.0),
+                    Align2::CENTER_CENTER,
+                    &artist.name,
+                    FontId::new(if compact { 28.0 } else { 40.0 }, widgets::bold()),
+                    Color32::WHITE,
+                );
             }
-        });
+
+            paint_hero_actions(ui, cx, btn_y, artist, palette, hero_accent, on_play_all, on_shuffle_all);
+        } else {
+            let hero_w = ui.available_width().max(260.0);
+            let av_sz = if compact { 126.0 } else { 156.0 };
+            let title_h = if let Some((_, l_sz)) = motion_logo {
+                let max_lw = (hero_w * 0.48).clamp(180.0, 360.0);
+                let max_lh = if compact { 70.0 } else { 98.0 };
+                let aspect = (l_sz.x / l_sz.y.max(1.0)).max(0.2);
+                if max_lw / max_lh > aspect { max_lh } else { max_lw / aspect }
+            } else if compact {
+                34.0
+            } else {
+                46.0
+            };
+            let has_ml = artist.monthly_listeners.is_some();
+            let hero_h = 26.0 + av_sz + 18.0 + title_h + 20.0 + 48.0 + if has_ml { 34.0 } else { 14.0 };
+            let (rect, _) = ui.allocate_exact_size(vec2(hero_w, hero_h), Sense::hover());
+
+            paint_hero_back(ui, rect, pad, is_loading, time, palette, on_back);
+
+            let cx = rect.center().x;
+            let av_rect = Rect::from_center_size(pos2(cx, rect.min.y + 26.0 + av_sz * 0.5), vec2(av_sz, av_sz));
+            widgets::artwork(ui, av_rect, covers.get_for_artist(artist), av_sz * 0.5, palette.bg_hover);
+
+            if let Some((l_id, l_sz)) = motion_logo {
+                let max_lw = (hero_w * 0.48).clamp(180.0, 360.0);
+                let max_lh = if compact { 70.0 } else { 98.0 };
+                let aspect = (l_sz.x / l_sz.y.max(1.0)).max(0.2);
+                let (lw, lh) = if max_lw / max_lh > aspect {
+                    (max_lh * aspect, max_lh)
+                } else {
+                    (max_lw, max_lw / aspect)
+                };
+                let logo_r = Rect::from_center_size(pos2(cx, av_rect.max.y + 18.0 + lh * 0.5), vec2(lw, lh));
+                egui::Image::new(egui::load::SizedTexture::new(l_id, l_sz)).paint_at(ui, logo_r);
+            } else {
+                ui.painter().text(
+                    pos2(cx, av_rect.max.y + 18.0 + title_h * 0.5),
+                    Align2::CENTER_CENTER,
+                    &artist.name,
+                    FontId::new(if compact { 26.0 } else { 36.0 }, widgets::bold()),
+                    palette.text_primary,
+                );
+            }
+
+            let btn_y = av_rect.max.y + 18.0 + title_h + 42.0;
+            paint_hero_actions(ui, cx, btn_y, artist, palette, hero_accent, on_play_all, on_shuffle_all);
+        }
 
         ui.add_space(if compact { 22.0 } else { 30.0 });
 
@@ -497,6 +636,6 @@ pub fn render_artist_detail_view(
             }
         }
 
-        ui.add_space(48.0);
+        ui.add_space(if palette.is_liquid && !palette.is_apple { 108.0 } else { 48.0 });
     });
 }

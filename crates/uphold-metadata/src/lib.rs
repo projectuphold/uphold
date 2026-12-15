@@ -47,6 +47,31 @@ impl MetadataScanner {
         Ok(tracks)
     }
 
+    fn normalize_path_key(path: &Path) -> String {
+        let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let raw = resolved.to_string_lossy();
+        let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+        let slashes = stripped.replace('\\', "/");
+        if cfg!(windows) {
+            slashes.to_lowercase()
+        } else {
+            slashes
+        }
+    }
+
+    pub fn deterministic_local_id(path: &Path) -> String {
+        let key = Self::normalize_path_key(path);
+        let mut h1: u64 = 0xcbf29ce484222325;
+        let mut h2: u64 = 0x84222325cbf29ce4;
+        for b in key.as_bytes() {
+            h1 ^= *b as u64;
+            h1 = h1.wrapping_mul(0x100000001b3);
+            h2 ^= (*b as u64).wrapping_add(0x9e);
+            h2 = h2.wrapping_mul(0x100000001b3);
+        }
+        format!("local-{:016x}{:016x}", h1, h2)
+    }
+
     pub fn parse_local_file(path: &Path) -> Option<Track> {
         let file_stem = path.file_stem()?.to_str()?;
         let abs_path = path.to_str()?.to_string();
@@ -62,7 +87,7 @@ impl MetadataScanner {
             ("Local Artist", file_stem.trim(), None)
         };
 
-        let id = format!("local-{}", uuid::Uuid::new_v4().simple());
+        let id = Self::deterministic_local_id(path);
 
         Some(Track {
             id,
@@ -615,7 +640,7 @@ impl MetadataScanner {
                     url.push_str(&format!("&duration={}", d.round() as u64));
                 }
             }
-            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.6").call() {
+            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.7").call() {
                 if let Ok(json) = resp.into_json::<serde_json::Value>() {
                     let raw_t = json.get("trackName").and_then(|v| v.as_str()).unwrap_or("");
                     let raw_a = json.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
@@ -681,7 +706,7 @@ impl MetadataScanner {
         let mut seen_ids = std::collections::HashSet::new();
         for search_url in search_urls {
             if let Ok(resp) = agent.get(&search_url)
-                .set("User-Agent", "UPHOLD/1.0.6")
+                .set("User-Agent", "UPHOLD/1.0.7")
                 .call()
             {
                 if let Ok(arr) = resp.into_json::<Vec<serde_json::Value>>() {
@@ -883,7 +908,7 @@ impl MetadataScanner {
             Self::url_encode(title),
             Self::url_encode(artist)
         );
-        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.6").call().ok()?;
+        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
         let json: serde_json::Value = resp.into_json().ok()?;
         let ttml = json.get("ttml").and_then(|v| v.as_str())?;
         let parsed = Self::parse_ttml(ttml, "BetterLyrics");
@@ -896,14 +921,14 @@ impl MetadataScanner {
             Self::url_encode(title),
             Self::url_encode(artist)
         );
-        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.6").call().ok()?;
+        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
         let json: serde_json::Value = resp.into_json().ok()?;
         let results = json.get("results").and_then(|v| v.as_array())?;
         let lyrics_url = results
             .first()
             .and_then(|r| r.get("lyricsUrl"))
             .and_then(|v| v.as_str())?;
-        let ttml_resp = agent.get(lyrics_url).set("User-Agent", "UPHOLD/1.0.6").call().ok()?;
+        let ttml_resp = agent.get(lyrics_url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
         let ttml_body = ttml_resp.into_string().ok()?;
         let parsed = Self::parse_ttml(&ttml_body, "BiniLyrics");
         if parsed.found { Some(parsed) } else { None }
@@ -915,7 +940,7 @@ impl MetadataScanner {
             Self::url_encode(artist),
             Self::url_encode(title)
         );
-        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.6").call().ok()?;
+        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.7").call().ok()?;
         let json: serde_json::Value = resp.into_json().ok()?;
         let plain = json.get("lyrics").and_then(|v| v.as_str())?.trim();
         if plain.is_empty() {
@@ -984,7 +1009,7 @@ impl MetadataScanner {
         for search_url in search_urls {
             let Ok(resp) = agent
                 .get(&search_url)
-                .set("User-Agent", "UPHOLD/1.0.6")
+                .set("User-Agent", "UPHOLD/1.0.7")
                 .call()
             else {
                 continue;

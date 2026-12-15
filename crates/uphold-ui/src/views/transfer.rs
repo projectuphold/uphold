@@ -461,7 +461,7 @@ pub fn render_transfer_view(
             });
         }
 
-        ui.add_space(48.0);
+        ui.add_space(if palette.is_liquid && !palette.is_apple { 108.0 } else { 48.0 });
     });
 
     ui.ctx().data_mut(|d| d.insert_temp(selected_file_id, selected_file));
@@ -650,10 +650,15 @@ fn render_paste_link_card(
     // Bottom action button
     let btn_rect = Rect::from_min_size(pos2(rect.min.x + 22.0, rect.max.y - 54.0), vec2(cw - 44.0, 38.0));
     let has_url = !transfer_url.trim().is_empty();
-    let can_act = !*is_fetching && (transfer_session.is_some() || has_url);
+    let url_changed = transfer_session
+        .as_ref()
+        .map(|s| s.source_url.trim() != transfer_url.trim())
+        .unwrap_or(false);
+    let ready_to_save = transfer_session.is_some() && !url_changed;
+    let can_act = !*is_fetching && (ready_to_save || has_url);
     let btn_label = if *is_fetching {
         "Fetching..."
-    } else if transfer_session.is_some() {
+    } else if ready_to_save {
         "Continue · Save Playlist"
     } else {
         "Fetch Playlist"
@@ -661,8 +666,10 @@ fn render_paste_link_card(
     let btn = ui.interact(btn_rect, ui.id().with("transfer_link_add_btn"), Sense::click());
     paint_card_action_btn(ui, btn_rect, &btn, btn_label, can_act, palette);
     if can_act && btn.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        if let Some(session) = transfer_session.as_ref() {
-            commit_session(session, on_commit_transfer);
+        if ready_to_save {
+            if let Some(session) = transfer_session.as_ref() {
+                commit_session(session, on_commit_transfer);
+            }
         } else {
             trigger_import(transfer_url, transfer_session, is_fetching, status_message, existing_library);
         }

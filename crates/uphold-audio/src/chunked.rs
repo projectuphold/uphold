@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-const CHUNK_SIZE: u64 = 256 * 1024;
+const CHUNK_SIZE: u64 = 64 * 1024;
 
 pub struct ChunkedDownloadState {
     pub part_path: PathBuf,
@@ -144,7 +144,7 @@ impl Seek for ChunkedAudioStream {
 
 impl symphonia::core::io::MediaSource for ChunkedAudioStream {
     fn is_seekable(&self) -> bool {
-        true
+        self.state.total_size.lock().is_some()
     }
 
     fn byte_len(&self) -> Option<u64> {
@@ -376,42 +376,23 @@ use std::process::{Command, Stdio};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-pub fn start_ytdlp_chunked_stream(
+fn probe_tool(bin: &str, arg: &str) -> bool {
+    let mut cmd = Command::new(bin);
+    cmd.arg(arg).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    cmd.status().map(|s| s.success()).unwrap_or(false)
+}
+
+fn spawn_ytdlp_stream_attempt(
     ytdlp_bin: &str,
     ffmpeg_bin: &str,
     target: &str,
-    part_path: PathBuf,
-    final_path: PathBuf,
-) -> Result<(Arc<ChunkedDownloadState>, ChunkedAudioStream), String> {
-    if let Some(parent) = part_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-
-    let mut writer = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&part_path)
-        .map_err(|e| format!("Failed to create part file {:?}: {}", part_path, e))?;
-
-    let mut ff_probe = Command::new(ffmpeg_bin);
-    ff_probe
-        .arg("-version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    ff_probe.creation_flags(0x08000000);
-    let has_ffmpeg = ff_probe.status().map(|s| s.success()).unwrap_or(false);
-
-    let mut qjs_probe = Command::new("qjs");
-    qjs_probe
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    qjs_probe.creation_flags(0x08000000);
-    let has_qjs = qjs_probe.status().map(|s| s.success()).unwrap_or(false);
-
+    has_ffmpeg: bool,
+    js_runtime: Option<&str>,
+    cookies_path: Option<&str>,
+    is_sc_fallback: bool,
+) -> Result<(std::process::Child, Option<std::process::Child>, Box<dyn Read + Send>, Vec<u8>), String> {
     let fmt = if has_ffmpeg {
         "bestaudio/best"
     } else {
@@ -426,10 +407,17 @@ pub fn start_ytdlp_chunked_stream(
         "-",
         "--no-warnings",
     ];
-    if has_qjs {
-        ytdlp_args.extend(["--js-runtimes", "quickjs"]);
+    if let Some(rt) = js_runtime {
+        ytdlp_args.extend(["--js-runtimes", rt]);
     }
-    if target.starts_with("ytsearch") || target.contains("music.youtube.com/search") {
+    if !is_sc_fallback {
+        if let Some(cp) = cookies_path {
+            ytdlp_args.extend(["--cookies", cp]);
+        }
+    }
+    if is_sc_fallback {
+        ytdlp_args.extend(["--ignore-errors", "--max-downloads", "1"]);
+    } else if target.starts_with("ytsearch") || target.contains("music.youtube.com/search") {
         ytdlp_args.extend(["--playlist-items", "1:1"]);
     } else {
         ytdlp_args.push("--no-playlist");
@@ -493,7 +481,7 @@ pub fn start_ytdlp_chunked_stream(
     std::thread::spawn(move || {
         let mut initial_buf = Vec::with_capacity(64 * 1024);
         let mut tmp = [0u8; 16 * 1024];
-        while initial_buf.len() < 48 * 1024 {
+        while initial_buf.len() < 16 * 1024 {
             match audio_reader.read(&mut tmp) {
                 Ok(0) => break,
                 Ok(n) => initial_buf.extend_from_slice(&tmp[..n]),
@@ -506,7 +494,7 @@ pub fn start_ytdlp_chunked_stream(
         let _ = init_tx.send(Ok((audio_reader, initial_buf)));
     });
 
-    let (mut audio_reader, initial_buf) = match init_rx.recv_timeout(Duration::from_secs(15)) {
+    let (audio_reader, initial_buf) = match init_rx.recv_timeout(Duration::from_secs(15)) {
         Ok(Ok(pair)) => pair,
         Ok(Err(e)) => {
             if let Some(ref mut ff) = ffmpeg_child {
@@ -531,6 +519,70 @@ pub fn start_ytdlp_chunked_stream(
         let _ = ytdlp_child.kill();
         return Err("yt-dlp produced empty audio stream".to_string());
     }
+
+    Ok((ytdlp_child, ffmpeg_child, audio_reader, initial_buf))
+}
+
+pub fn start_ytdlp_chunked_stream(
+    ytdlp_bin: &str,
+    ffmpeg_bin: &str,
+    target: &str,
+    part_path: PathBuf,
+    final_path: PathBuf,
+) -> Result<(Arc<ChunkedDownloadState>, ChunkedAudioStream), String> {
+    if let Some(parent) = part_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let mut writer = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&part_path)
+        .map_err(|e| format!("Failed to create part file {:?}: {}", part_path, e))?;
+
+    let has_ffmpeg = probe_tool(ffmpeg_bin, "-version");
+    let js_runtime = if probe_tool("deno", "--version") {
+        Some("deno")
+    } else if probe_tool("node", "--version") {
+        Some("node")
+    } else if cfg!(windows) && std::path::Path::new(r"C:\Program Files\nodejs\node.exe").exists() {
+        Some(r"node:C:\Program Files\nodejs\node.exe")
+    } else if probe_tool("qjs", "--version") {
+        Some("quickjs")
+    } else {
+        None
+    };
+
+    let cookies_path = final_path
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|d| d.join("cookies.txt"))
+        .filter(|p| p.exists() && std::fs::metadata(p).map(|m| m.len() > 20).unwrap_or(false))
+        .map(|p| p.to_string_lossy().to_string());
+
+    let primary = spawn_ytdlp_stream_attempt(
+        ytdlp_bin,
+        ffmpeg_bin,
+        target,
+        has_ffmpeg,
+        js_runtime,
+        cookies_path.as_deref(),
+        false,
+    );
+    let (mut ytdlp_child, mut ffmpeg_child, mut audio_reader, initial_buf) = match primary {
+        Ok(v) => v,
+        Err(first_err) => {
+            if let Some(rest) = target.strip_prefix("ytsearch1:").or_else(|| target.strip_prefix("ytsearch:")) {
+                let q = rest.trim().trim_end_matches(" audio").trim();
+                let sc_target = format!("scsearch5:{}", q);
+                spawn_ytdlp_stream_attempt(ytdlp_bin, ffmpeg_bin, &sc_target, has_ffmpeg, js_runtime, None, true)
+                    .map_err(|_| first_err)?
+            } else {
+                return Err(first_err);
+            }
+        }
+    };
 
     writer.write_all(&initial_buf).map_err(|e| e.to_string())?;
     writer.flush().map_err(|e| e.to_string())?;

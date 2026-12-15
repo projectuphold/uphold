@@ -215,6 +215,58 @@ impl ThemePalette {
                 is_apple: false,
             };
         }
+        if matches!(mode, ThemeMode::Daylight | ThemeMode::Ivory | ThemeMode::Blossom) {
+            let (accent, base, surface, card, hover, text_pri, text_sec, text_d) = match mode {
+                ThemeMode::Daylight => (
+                    Color32::from_rgb(10, 132, 255),
+                    Color32::from_rgb(245, 246, 250),
+                    Color32::from_rgb(238, 240, 246),
+                    Color32::from_rgb(255, 255, 255),
+                    Color32::from_rgb(228, 232, 242),
+                    Color32::from_rgb(17, 24, 39),
+                    Color32::from_rgb(75, 85, 99),
+                    Color32::from_rgb(138, 146, 160),
+                ),
+                ThemeMode::Ivory => (
+                    Color32::from_rgb(217, 119, 6),
+                    Color32::from_rgb(250, 246, 238),
+                    Color32::from_rgb(244, 238, 227),
+                    Color32::from_rgb(255, 253, 249),
+                    Color32::from_rgb(236, 228, 214),
+                    Color32::from_rgb(31, 26, 20),
+                    Color32::from_rgb(92, 83, 70),
+                    Color32::from_rgb(148, 138, 124),
+                ),
+                _ => (
+                    Color32::from_rgb(225, 29, 72),
+                    Color32::from_rgb(253, 242, 245),
+                    Color32::from_rgb(249, 232, 238),
+                    Color32::from_rgb(255, 255, 255),
+                    Color32::from_rgb(244, 222, 230),
+                    Color32::from_rgb(31, 18, 24),
+                    Color32::from_rgb(107, 76, 89),
+                    Color32::from_rgb(158, 128, 141),
+                ),
+            };
+            let [ar, ag, ab, _] = accent.to_array();
+            return Self {
+                bg_base: base,
+                bg_surface: surface,
+                bg_card: card,
+                bg_hover: hover,
+                border: rgba(0, 0, 0, 18),
+                border_light: rgba(0, 0, 0, 34),
+                accent,
+                accent_glow: rgba(ar, ag, ab, 48),
+                text_primary: text_pri,
+                text_secondary: text_sec,
+                text_dim: text_d,
+                player_bg: mix_color(base, card, 0.7),
+                corner_radius: 14.0,
+                is_liquid: false,
+                is_apple: false,
+            };
+        }
         let (accent, base, surface, card, hover) = match mode {
             ThemeMode::Aurora => (
                 Color32::from_rgb(45, 212, 191),
@@ -301,7 +353,8 @@ pub fn apply_style(ctx: &egui::Context, p: &ThemePalette, compact: bool, animati
     style.spacing.scroll = egui::style::ScrollStyle::floating();
 
     let v = &mut style.visuals;
-    v.dark_mode = true;
+    let is_light = (0.299 * p.bg_base.r() as f32 + 0.587 * p.bg_base.g() as f32 + 0.114 * p.bg_base.b() as f32) > 140.0;
+    v.dark_mode = !is_light;
     v.panel_fill = p.bg_base;
     v.window_fill = p.bg_card;
     v.window_stroke = Stroke::new(if p.is_liquid { 1.2_f32 } else { 1.0_f32 }, if p.is_liquid { p.border_light } else { p.border });
@@ -332,14 +385,14 @@ pub fn apply_style(ctx: &egui::Context, p: &ThemePalette, compact: bool, animati
     v.widgets.hovered.bg_fill = p.bg_hover;
     v.widgets.hovered.weak_bg_fill = p.bg_hover;
     v.widgets.hovered.bg_stroke = Stroke::NONE;
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.hovered.rounding = r;
     v.widgets.hovered.expansion = 0.0;
 
     v.widgets.active.bg_fill = p.bg_hover;
     v.widgets.active.weak_bg_fill = p.bg_hover;
     v.widgets.active.bg_stroke = Stroke::NONE;
-    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, p.text_primary);
     v.widgets.active.rounding = r;
     v.widgets.active.expansion = 0.0;
 

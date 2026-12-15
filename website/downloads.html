@@ -52,8 +52,11 @@
           </li>
           <li class="dl-row" data-dl-row="mac">
             <span class="ico" aria-hidden="true"></span>
-            <div><h2>Mac</h2><p>Download</p></div>
-            <a href="/downloads" class="dl-link">Download <span aria-hidden="true">&rarr;</span></a>
+            <div><h2>Mac</h2><p>Apple Silicon &amp; Intel (.dmg)</p></div>
+            <div class="dl-actions">
+              <a href="/downloads" class="dl-link" data-dl-key="mac_silicon">Silicon <span aria-hidden="true">&rarr;</span></a>
+              <a href="/downloads" class="dl-link" data-dl-key="mac_intel">Intel <span aria-hidden="true">&rarr;</span></a>
+            </div>
           </li>
           <li class="dl-row" data-dl-row="linux">
             <span class="ico" aria-hidden="true"></span>
@@ -86,11 +89,13 @@
     </div>
   </footer>
   <script>window.UPHOLD_DOWNLOADS = {
-  windows: 'https://github.com/4blocksdown/uphold/releases/latest/download/uphold-setup-x86_64.exe',
-  android: 'https://github.com/4blocksdown/uphold/releases/latest/download/uphold-arm64-v8a-x86_64.apk',
-  mac: 'https://github.com/4blocksdown/uphold/releases/latest/download/UPHOLD-aarch64-apple-darwin.dmg',
-  linux: 'https://github.com/4blocksdown/uphold/releases/latest/download/UPHOLD-x86_64.AppImage',
-  source: 'https://github.com/4blocksdown/uphold',
+  windows: 'https://github.com/projectuphold/uphold/releases/latest/download/uphold-setup-x86_64.exe',
+  android: 'https://github.com/projectuphold/uphold/releases/latest/download/uphold-arm64-v8a-x86_64.apk',
+  mac: 'https://github.com/projectuphold/uphold/releases/latest/download/UPHOLD-aarch64-apple-darwin.dmg',
+  mac_silicon: 'https://github.com/projectuphold/uphold/releases/latest/download/UPHOLD-aarch64-apple-darwin.dmg',
+  mac_intel: 'https://github.com/projectuphold/uphold/releases/latest/download/UPHOLD-x86_64-apple-darwin.dmg',
+  linux: 'https://github.com/projectuphold/uphold/releases/latest/download/UPHOLD-x86_64.AppImage',
+  source: 'https://github.com/projectuphold/uphold',
   all: '/downloads'
 };
 
@@ -225,11 +230,16 @@
 
     document.querySelectorAll('[data-dl-row]').forEach(function (row) {
       var k = row.getAttribute('data-dl-row');
-      var a = row.querySelector('a');
+      var links = row.querySelectorAll('a');
       var ico = row.querySelector('.ico');
       if (ico) ico.innerHTML = ICONS[k] || '';
-      var url = (k === 'github') ? D.source : D[k];
-      if (usable(url)) { external(a, url); bindNotice(a, k, url); } else { row.hidden = true; }
+      var anyVisible = false;
+      links.forEach(function (a) {
+        var lk = a.getAttribute('data-dl-key') || k;
+        var url = (lk === 'github') ? D.source : D[lk];
+        if (usable(url)) { external(a, url); bindNotice(a, lk, url); anyVisible = true; } else { a.hidden = true; }
+      });
+      if (!anyVisible) row.hidden = true;
     });
   });
 })();</script>

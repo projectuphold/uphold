@@ -12,6 +12,16 @@ pub static NvOptimusEnablement: u32 = 0;
 pub static AmdPowerXpressRequestHighPerformance: i32 = 0;
 
 fn main() -> eframe::Result<()> {
+    let mut args_iter = std::env::args().skip(1);
+    while let Some(arg) = args_iter.next() {
+        if arg == "--yt-signin" {
+            if let Some(out) = args_iter.next() {
+                let _ = uphold_ui::yt_signin::run_yt_signin_window(std::path::Path::new(&out));
+                return Ok(());
+            }
+        }
+    }
+
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))

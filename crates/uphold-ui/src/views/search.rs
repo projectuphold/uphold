@@ -75,7 +75,9 @@ pub fn render_search_view(
                 palette.accent,
             );
 
-            let edit_w = (bar_w - 156.0).max(110.0);
+            let btn_w = 42.0;
+            let btn_rect = Rect::from_min_size(pos2(rect.max.x - btn_w - 6.0, rect.min.y + 6.0), vec2(btn_w, 34.0));
+            let edit_w = (bar_w - (42.0 + btn_w + 40.0)).max(110.0);
             let font = FontId::proportional(14.0);
             let row_h = ui.fonts(|f| f.row_height(&font));
             let edit_rect = Rect::from_min_max(
@@ -100,11 +102,11 @@ pub fn render_search_view(
             }
 
             if !query.is_empty() {
-                let clear_rect = Rect::from_center_size(pos2(rect.min.x + 42.0 + edit_w + 14.0, rect.center().y), vec2(20.0, 20.0));
+                let clear_rect = Rect::from_center_size(pos2(btn_rect.min.x - 20.0, rect.center().y), vec2(22.0, 22.0));
                 let clear = ui.interact(clear_rect, ui.id().with("search_clear"), Sense::click());
                 let c_fb = widgets::button_feedback(ui, &clear, clear_rect.center(), 14.0, palette.text_primary);
                 if clear.hovered() {
-                    ui.painter().circle_filled(clear_rect.center(), 10.0 * c_fb, Color32::from_white_alpha(18));
+                    ui.painter().circle_filled(clear_rect.center(), 10.5 * c_fb, Color32::from_white_alpha(18));
                 }
                 widgets::paint_icon(ui.painter(), Rect::from_center_size(clear_rect.center(), vec2(11.0, 11.0) * c_fb), Icon::Close, palette.text_secondary);
                 if clear.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -112,20 +114,24 @@ pub fn render_search_view(
                 }
             }
 
-            let btn_rect = Rect::from_min_size(pos2(rect.max.x - 94.0, rect.min.y + 6.0), vec2(88.0, 34.0));
             let btn = ui.interact(btn_rect, ui.id().with("search_submit"), Sense::click());
             let b_fb = widgets::button_feedback(ui, &btn, btn_rect.center(), 28.0, Color32::WHITE);
             let dbtn = Rect::from_center_size(btn_rect.center(), btn_rect.size() * b_fb);
             let btn_bg = if btn.hovered() { widgets::mix(palette.accent, Color32::WHITE, 0.12) } else { palette.accent };
             let btn_tc = if palette.is_liquid { Color32::from_rgb(8, 14, 28) } else { Color32::WHITE };
-            ui.painter().rect_filled(dbtn, if palette.is_liquid { 14.0 * b_fb } else { 8.0 * b_fb }, btn_bg);
-            ui.painter().text(dbtn.center(), Align2::CENTER_CENTER, crate::i18n::t("Search"), FontId::new(13.5 * b_fb, widgets::semibold()), btn_tc);
-            if btn.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            ui.painter().rect_filled(dbtn, if palette.is_liquid { 17.0 * b_fb } else { 8.0 * b_fb }, btn_bg);
+            widgets::paint_icon(
+                ui.painter(),
+                Rect::from_center_size(dbtn.center(), vec2(16.0, 16.0) * b_fb),
+                Icon::Search,
+                btn_tc,
+            );
+            if btn.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::i18n::t("Search")).clicked() {
                 *on_search = true;
             }
         });
 
-        if !trending_queries.is_empty() {
+        if query.trim().is_empty() && !trending_queries.is_empty() {
             ui.add_space(14.0);
 
             ui.horizontal(|ui| {
@@ -154,6 +160,7 @@ pub fn render_search_view(
                                 ui.painter().text(draw_pr.center(), Align2::CENTER_CENTER, s, FontId::proportional(12.0), palette.text_primary);
                                 if pill.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     *query = s.clone();
+                                    *active_tab = SearchTab::All;
                                     *on_search = true;
                                 }
                             } else {
@@ -168,6 +175,7 @@ pub fn render_search_view(
                                 widgets::button_feedback(ui, &pill, pill.rect.center(), 24.0, palette.accent);
                                 if pill.clicked() {
                                     *query = s.clone();
+                                    *active_tab = SearchTab::All;
                                     *on_search = true;
                                 }
                             }
@@ -209,7 +217,13 @@ pub fn render_search_view(
 
         if (*active_tab == SearchTab::All || *active_tab == SearchTab::Artists) && !results_artists.is_empty() {
             let artist = &results_artists[0];
-            render_artist_hero_card(ui, artist, palette, covers.get_for_artist(artist), pad, w, compact, on_play_track, on_open_artist);
+            let avail_songs = artist.top_tracks.len().max(
+                results_tracks
+                    .iter()
+                    .filter(|t| t.artist.eq_ignore_ascii_case(&artist.name))
+                    .count(),
+            );
+            render_artist_hero_card(ui, artist, avail_songs, palette, covers.get_for_artist(artist), pad, w, compact, on_play_track, on_open_artist);
             if *active_tab == SearchTab::Artists && results_artists.len() > 1 {
                 ui.add_space(16.0);
                 let gap = if compact { 10.0 } else { 14.0 };
@@ -439,7 +453,7 @@ pub fn render_search_view(
             }
         }
 
-        ui.add_space(48.0);
+        ui.add_space(if palette.is_liquid && !palette.is_apple { 108.0 } else { 48.0 });
     });
 }
 
@@ -491,6 +505,7 @@ fn tab_button(ui: &mut Ui, label: &str, tab: SearchTab, active_tab: &mut SearchT
 fn render_artist_hero_card(
     ui: &mut Ui,
     artist: &Artist,
+    avail_songs: usize,
     palette: &ThemePalette,
     cover_texture: Option<&TextureHandle>,
     pad: f32,
@@ -501,27 +516,45 @@ fn render_artist_hero_card(
 ) {
     ui.horizontal(|ui| {
         ui.add_space(pad);
-        let h = if compact { 122.0 } else { 130.0 };
+        let h = if compact { 144.0 } else { 164.0 };
         let (rect, card_resp) = ui.allocate_exact_size(vec2(width, h), Sense::click());
         let painter = ui.painter();
 
-        let left = widgets::mix(palette.bg_card, palette.accent, if card_resp.hovered() { 0.42 } else { 0.35 });
+        let left = widgets::mix(palette.bg_card, palette.accent, if card_resp.hovered() { 0.44 } else { 0.36 });
         let right = palette.bg_card;
-        widgets::rounded_gradient(painter, rect, 16.0, left, right);
-        painter.rect_stroke(rect, 16.0, Stroke::new(1.0_f32, palette.border_light));
+        widgets::rounded_gradient(painter, rect, 18.0, left, right);
+        painter.rect_stroke(rect, 18.0, Stroke::new(1.0_f32, palette.border_light));
 
-        let av_size = if compact { 72.0 } else { 94.0 };
-        let av_rect = Rect::from_min_size(pos2(rect.min.x + 16.0, rect.center().y - av_size / 2.0), vec2(av_size, av_size));
+        let av_size = if compact { 82.0 } else { 112.0 };
+        let av_rect = Rect::from_min_size(pos2(rect.min.x + 18.0, rect.center().y - av_size / 2.0), vec2(av_size, av_size));
         widgets::artwork(ui, av_rect, cover_texture, av_size / 2.0, palette.bg_hover);
 
         let painter = ui.painter();
-        let tx = av_rect.max.x + if compact { 14.0 } else { 22.0 };
-        let btn_w = if compact { 100.0 } else { 130.0 };
+        let tx = av_rect.max.x + if compact { 14.0 } else { 24.0 };
+        let btn_w = if compact { 104.0 } else { 134.0 };
         let max_w = (rect.max.x - tx - btn_w - 24.0).max(80.0);
-        painter.text(pos2(tx, rect.min.y + 24.0), Align2::LEFT_CENTER, "ARTIST • TAP TO VIEW", FontId::new(10.0, widgets::semibold()), palette.accent);
-        widgets::text_fit(painter, pos2(tx, rect.min.y + 42.0), max_w, &artist.name, FontId::new(if compact { 20.0 } else { 26.0 }, widgets::bold()), palette.text_primary);
-        let bio = artist.bio.as_deref().unwrap_or("View discography, top tracks & albums");
-        widgets::text_fit(painter, pos2(tx, rect.min.y + if compact { 76.0 } else { 82.0 }), max_w, bio, FontId::proportional(12.5), palette.text_secondary);
+        painter.text(pos2(tx, rect.min.y + 26.0), Align2::LEFT_CENTER, "ARTIST • TAP TO VIEW", FontId::new(10.0, widgets::semibold()), palette.accent);
+        widgets::text_fit(painter, pos2(tx, rect.min.y + 48.0), max_w, &artist.name, FontId::new(if compact { 22.0 } else { 30.0 }, widgets::bold()), palette.text_primary);
+        let mut stats_parts: Vec<String> = Vec::new();
+        if let Some(ml) = artist.monthly_listeners.filter(|&v| v > 0) {
+            let ml_str = if ml >= 1_000_000 {
+                format!("{:.1}M monthly listeners", ml as f64 / 1_000_000.0)
+            } else if ml >= 1_000 {
+                format!("{:.1}K monthly listeners", ml as f64 / 1_000.0)
+            } else {
+                format!("{} monthly listeners", ml)
+            };
+            stats_parts.push(ml_str);
+        }
+        if avail_songs > 0 {
+            stats_parts.push(format!("{} songs available", avail_songs));
+        }
+        let stats_line = if stats_parts.is_empty() {
+            artist.bio.as_deref().unwrap_or("View discography, top tracks & albums").to_string()
+        } else {
+            stats_parts.join("  ·  ")
+        };
+        widgets::text_fit(painter, pos2(tx, rect.min.y + if compact { 88.0 } else { 98.0 }), max_w, &stats_line, FontId::new(13.0, widgets::semibold()), palette.text_secondary);
 
         let play_rect = Rect::from_min_size(pos2(rect.max.x - btn_w - 14.0, rect.center().y - 18.0), vec2(btn_w, 36.0));
         let play = ui.interact(play_rect, ui.id().with("artist_play"), Sense::click());

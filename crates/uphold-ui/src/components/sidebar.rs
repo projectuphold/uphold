@@ -39,16 +39,27 @@ pub fn render_sidebar(
     on_submit_search: &mut bool,
 ) {
     let full = ui.max_rect();
+    let artist_amb = ui.ctx().data(|d| d.get_temp::<Option<Color32>>(egui::Id::new("uphold_active_artist_ambient"))).flatten();
     if palette.is_liquid {
         let glass_shell = full.shrink2(vec2(6.0, 8.0));
-        crate::liquid_glass::paint_liquid_group(
+        let sb_mat = crate::liquid_glass::LiquidGlassMaterial::panel();
+        crate::liquid_glass::paint_liquid_glass(
             ui.painter(),
             glass_shell,
             &[crate::liquid_glass::GlassPrim::rounded(glass_shell, 20.0)],
             0.0,
+            &sb_mat,
             false,
             0.0,
         );
+        if let Some(amb) = artist_amb {
+            let tint = widgets::mix(Color32::from_rgb(8, 10, 14), amb, 0.22);
+            ui.painter().rect_filled(
+                glass_shell,
+                20.0,
+                Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), 205),
+            );
+        }
     } else {
         if palette.is_apple {
             ui.painter().rect_filled(full, 0.0, palette.bg_surface);
@@ -159,14 +170,18 @@ pub fn render_sidebar(
             let in_scroll_nav = !matches!(*current_view, NavView::Settings | NavView::Credits);
             if in_scroll_nav {
             if let Some(target_rel) = target_rel_opt {
-                let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
-                let cur_rel = ui.ctx().data_mut(|d| d.get_temp::<f32>(pill_id).unwrap_or(target_rel));
-                let next_rel = cur_rel + (target_rel - cur_rel) * (1.0 - (-16.0 * dt).exp());
-                ui.ctx().data_mut(|d| d.insert_temp(pill_id, next_rel));
-                if (target_rel - next_rel).abs() > 0.3 {
-                    ui.ctx().request_repaint();
-                }
-                let pill_rect = Rect::from_min_size(pos2(full.min.x + pad, origin_y + next_rel), vec2(inner_w, 35.0));
+                let (next_rel, rel_vel) = crate::liquid_glass::spring_step(
+                    ui,
+                    pill_id,
+                    target_rel,
+                    360.0,
+                    26.0,
+                );
+                let stretch_y = (rel_vel.abs() / 520.0).clamp(0.0, 1.0) * 6.0;
+                let pill_rect = Rect::from_min_size(
+                    pos2(full.min.x + pad, origin_y + next_rel - stretch_y * 0.5),
+                    vec2(inner_w, 35.0 + stretch_y),
+                );
                 let pill_r = if palette.is_liquid { 14.0 } else { 10.0 };
                 if palette.is_liquid {
                     let mut prims = vec![crate::liquid_glass::GlassPrim::rounded(pill_rect, pill_r)];
@@ -181,13 +196,18 @@ pub fn render_sidebar(
                             any_hov = true;
                         }
                     }
-                    crate::liquid_glass::paint_liquid_group(
+                    let mut ind_mat = crate::liquid_glass::LiquidGlassMaterial::control();
+                    ind_mat.chromatic_dispersion = 0.32;
+                    ind_mat.roughness = 0.24;
+                    ind_mat.tint = [1.0, 1.0, 1.0, 0.06];
+                    crate::liquid_glass::paint_liquid_glass(
                         ui.painter(),
                         bounds,
                         &prims,
                         18.0,
+                        &ind_mat,
                         any_hov,
-                        0.0,
+                        (stretch_y / 6.0).clamp(0.0, 0.8),
                     );
                 } else {
                     ui.painter().rect_filled(pill_rect, pill_r, widgets::with_alpha(palette.accent, 42));
@@ -326,10 +346,10 @@ pub fn render_sidebar(
             ui.add_space(10.0);
         });
 
-    let profile_rect = Rect::from_min_max(pos2(full.min.x + pad, full.max.y - 166.0), pos2(full.max.x - pad, full.max.y - 130.0));
-    let bottom = Rect::from_min_max(pos2(full.min.x + pad, full.max.y - 124.0), pos2(full.max.x - pad, full.max.y - 88.0));
-    let credits_rect = Rect::from_min_max(pos2(full.min.x + pad, full.max.y - 84.0), pos2(full.max.x - pad, full.max.y - 48.0));
-    let donate_rect = Rect::from_min_max(pos2(full.min.x + pad, full.max.y - 44.0), pos2(full.max.x - pad, full.max.y - 8.0));
+    let profile_rect = Rect::from_min_max(pos2(full.min.x + pad, full.max.y - 176.0), pos2(full.max.x - pad, full.max.y - 140.0));
+    let bottom = Rect::from_min_max(pos2(full.min.x + pad, full.max.y - 134.0), pos2(full.max.x - pad, full.max.y - 98.0));
+    let credits_rect = Rect::from_min_max(pos2(full.min.x + pad, full.max.y - 94.0), pos2(full.max.x - pad, full.max.y - 58.0));
+    let donate_rect = Rect::from_min_max(pos2(full.min.x + pad, full.max.y - 54.0), pos2(full.max.x - pad, full.max.y - 18.0));
     if !palette.is_liquid {
         ui.painter().line_segment(
             [pos2(full.min.x, profile_rect.min.y - 6.0), pos2(full.max.x - 1.0, profile_rect.min.y - 6.0)],

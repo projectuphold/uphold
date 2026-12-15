@@ -1,5 +1,5 @@
 {
-  "version": "1.0.6",
+  "version": "1.0.7",
   "download_url": "https://upld.top/downloads",
   "notes": "Introduced UPHOLD Encore (cinematic listening stats, shareable PNG card, redesigned bento Full Summary, artist avatars, and cross-platform Firestore playCount sync); Audio Studio DSP effects (Nightcore, Slowed + Reverb, Phonk, 8D Audio, Sped Up, Bass Boosted) with responsive mobile sheet & animated feedback; Wrong Lyrics picker + sync offset nudges and Wrong Audio source re-picker; Data & Privacy opt-out controls; hold-to-reorder playlists & custom playlist covers; cold-start Android Auto playback; always-on-top mini-player; verified song matching & LRCLIB accuracy fixes; and startup artwork preloading."
 }

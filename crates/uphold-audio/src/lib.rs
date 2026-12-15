@@ -185,6 +185,15 @@ impl AudioEngineInner {
         Ok(sink)
     }
 
+    fn perceptual_gain(v: f32) -> f32 {
+        let v = v.clamp(0.0, 1.0);
+        if v <= 0.001 {
+            0.0
+        } else {
+            v.powf(2.6)
+        }
+    }
+
     fn effective_initial_volume(&mut self) -> f32 {
         if let Some((started, dur)) = self.fade_in_start {
             if self.fading_sink.is_some() && started.elapsed().as_secs_f64() < dur.max(0.1) {
@@ -192,7 +201,7 @@ impl AudioEngineInner {
             }
             self.fade_in_start = None;
         }
-        self.volume
+        Self::perceptual_gain(self.volume)
     }
 
     pub fn prepare_buffering(&mut self, mut track: Track) {
@@ -617,7 +626,7 @@ impl AudioEngineInner {
         let clamped = volume.clamp(0.0, 1.0);
         self.volume = clamped;
         if let Some(sink) = &self.sink {
-            sink.set_volume(clamped);
+            sink.set_volume(Self::perceptual_gain(clamped));
         }
         if was_audible && clamped <= 0.001 {
             if self.pause_on_mute && self.state == PlaybackState::Playing {
@@ -916,7 +925,7 @@ impl AudioEngineInner {
     pub fn update(&mut self) -> Option<Track> {
         if let Some((ref old_sink, started, dur)) = self.fading_sink {
             let t = (started.elapsed().as_secs_f64() / dur.max(0.1)).clamp(0.0, 1.0);
-            old_sink.set_volume(self.volume * (1.0 - t as f32));
+            old_sink.set_volume(Self::perceptual_gain(self.volume) * (1.0 - t as f32));
             if t >= 1.0 {
                 if let Some((s, _, _)) = self.fading_sink.take() {
                     s.stop();
@@ -927,7 +936,7 @@ impl AudioEngineInner {
         if let Some((started, dur)) = self.fade_in_start {
             let t = (started.elapsed().as_secs_f64() / dur.max(0.1)).clamp(0.0, 1.0);
             if let Some(sink) = &self.sink {
-                sink.set_volume(self.volume * t as f32);
+                sink.set_volume(Self::perceptual_gain(self.volume) * t as f32);
             }
             if t >= 1.0 {
                 self.fade_in_start = None;

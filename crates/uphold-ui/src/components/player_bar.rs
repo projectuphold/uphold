@@ -66,11 +66,14 @@ pub fn render_player_bar(
     }
     if palette.is_liquid {
         let dock = bar.shrink2(vec2(10.0, 6.0));
-        crate::liquid_glass::paint_liquid_group(
+        let dock_r = dock.height() * 0.5;
+        let dock_mat = crate::liquid_glass::LiquidGlassMaterial::dock();
+        crate::liquid_glass::paint_liquid_glass(
             &painter,
             dock,
-            &[crate::liquid_glass::GlassPrim::rounded(dock, 22.0)],
+            &[crate::liquid_glass::GlassPrim::rounded(dock, dock_r)],
             0.0,
+            &dock_mat,
             false,
             0.0,
         );
@@ -84,23 +87,28 @@ pub fn render_player_bar(
         (bar.width() * 0.28).clamp(220.0, 320.0)
     };
 
-    let art = Rect::from_center_size(pos2(bar.min.x + 18.0 + 27.0, cy), vec2(52.0, 52.0));
+    let art_sz = if palette.is_liquid { 48.0 } else { 52.0 };
+    let art_x = if palette.is_liquid { bar.min.x + 28.0 + art_sz * 0.5 } else { bar.min.x + 18.0 + 27.0 };
+    let art_r = if palette.is_liquid { 12.0 } else { 8.0 };
+    let art = Rect::from_center_size(pos2(art_x, cy), vec2(art_sz, art_sz));
     let text_x = art.max.x + 12.0;
     let text_w = (side_w - (text_x - bar.min.x) - 38.0).clamp(64.0, 186.0);
 
     match &status.current_track {
         Some(track) => {
-            widgets::cover_equalizer_halo(
-                &painter,
-                art,
-                8.0,
-                covers.color_for_track(track),
-                &status.spectrum_bands,
-                is_playing,
-                ui.input(|i| i.time),
-            );
-            widgets::artwork(ui, art, covers.get_for_track(track), 8.0, palette.bg_card);
-            painter.rect_stroke(art, 8.0, Stroke::new(1.0_f32, Color32::from_white_alpha(28)));
+            if !palette.is_liquid {
+                widgets::cover_equalizer_halo(
+                    &painter,
+                    art,
+                    art_r,
+                    covers.color_for_track(track),
+                    &status.spectrum_bands,
+                    is_playing,
+                    ui.input(|i| i.time),
+                );
+            }
+            widgets::artwork(ui, art, covers.get_for_track(track), art_r, palette.bg_card);
+            painter.rect_stroke(art, art_r, Stroke::new(1.0_f32, Color32::from_white_alpha(if palette.is_liquid { 16 } else { 28 })));
             let art_resp = ui.interact(art, ui.id().with("pb_art_fs"), Sense::click());
             if art_resp.hovered() {
                 painter.rect_filled(art, 8.0, Color32::from_black_alpha(80));
@@ -117,7 +125,13 @@ pub fn render_player_bar(
             clipped_text(ui, pos2(text_x, cy - 19.0), text_w, &track.title, FontId::new(14.0, widgets::semibold()), palette.text_primary);
             let artist_rect = Rect::from_min_size(pos2(text_x, cy + 1.0), vec2(text_w, 18.0));
             let artist_resp = ui.interact(artist_rect, ui.id().with("pb_artist_open"), Sense::click());
-            let artist_col = if artist_resp.hovered() { palette.accent } else { palette.text_secondary };
+            let artist_col = if artist_resp.hovered() {
+                palette.accent
+            } else if palette.is_liquid {
+                Color32::from_white_alpha(208)
+            } else {
+                palette.text_secondary
+            };
             clipped_text(ui, pos2(text_x, cy + 2.0), text_w, &track.artist, FontId::proportional(12.5), artist_col);
             if artist_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("View Artist").clicked() {
                 *on_open_artist = Some(track.artist.clone());
@@ -187,32 +201,12 @@ pub fn render_player_bar(
     let next_sq = crate::liquid_glass::spring_squash(ui, next_resp.id.with("sq"), next_resp.is_pointer_button_down_on(), next_resp.hovered());
     let rep_sq = crate::liquid_glass::spring_squash(ui, rep_resp.id.with("sq"), rep_resp.is_pointer_button_down_on(), rep_resp.hovered());
 
-    if palette.is_liquid {
-        let caps_bounds = Rect::from_center_size(play_c, vec2(224.0, 44.0));
-        let any_hov = shuf_resp.hovered() || prev_resp.hovered() || play_resp.hovered() || next_resp.hovered() || rep_resp.hovered();
-        let max_prs = shuf_sq.max(prev_sq).max(play_sq).max(next_sq).max(rep_sq).max(0.0);
-        crate::liquid_glass::paint_liquid_group(
-            &painter,
-            caps_bounds,
-            &[
-                crate::liquid_glass::GlassPrim::circle(shuf_c, 15.0 * (1.0 - 0.08 * shuf_sq)),
-                crate::liquid_glass::GlassPrim::circle(prev_c, 16.0 * (1.0 - 0.08 * prev_sq)),
-                crate::liquid_glass::GlassPrim::circle(play_c, 20.0 * (1.0 - 0.08 * play_sq)),
-                crate::liquid_glass::GlassPrim::circle(next_c, 16.0 * (1.0 - 0.08 * next_sq)),
-                crate::liquid_glass::GlassPrim::circle(rep_c, 15.0 * (1.0 - 0.08 * rep_sq)),
-            ],
-            14.0,
-            any_hov,
-            max_prs,
-        );
-    }
-
     let shuf_on = audio.is_shuffle();
     let shuffle_col = if shuf_on { palette.accent } else { palette.text_secondary };
     let shuf_hov = ui.ctx().animate_bool_with_time(shuf_resp.id.with("hov"), shuf_resp.hovered(), 0.14);
     let shuf_s = 1.0 + 0.08 * shuf_hov - 0.12 * shuf_sq.max(0.0);
-    if !palette.is_liquid && shuf_hov > 0.01 {
-        painter.circle_filled(shuf_c, 16.0 * shuf_s, Color32::from_white_alpha((16.0 * shuf_hov) as u8));
+    if shuf_hov > 0.01 {
+        painter.circle_filled(shuf_c, 16.0 * shuf_s, Color32::from_white_alpha((18.0 * shuf_hov) as u8));
     }
     widgets::click_ripple(ui, shuf_resp.id, shuf_c, 14.0, palette.accent, shuf_resp.clicked());
     widgets::paint_icon(&painter, Rect::from_center_size(shuf_c, vec2(16.6 * shuf_s, 16.6 * shuf_s)), Icon::Shuffle, widgets::mix(shuffle_col, palette.text_primary, shuf_hov));
@@ -226,8 +220,8 @@ pub fn render_player_bar(
 
     let prev_hov = ui.ctx().animate_bool_with_time(prev_resp.id.with("hov"), prev_resp.hovered(), 0.14);
     let prev_s = 1.0 + 0.08 * prev_hov - 0.12 * prev_sq.max(0.0);
-    if !palette.is_liquid && prev_hov > 0.01 {
-        painter.circle_filled(prev_c, 17.0 * prev_s, Color32::from_white_alpha((16.0 * prev_hov) as u8));
+    if prev_hov > 0.01 {
+        painter.circle_filled(prev_c, 17.0 * prev_s, Color32::from_white_alpha((18.0 * prev_hov) as u8));
     }
     widgets::click_ripple(ui, prev_resp.id, prev_c, 15.0, Color32::WHITE, prev_resp.clicked());
     widgets::paint_icon(&painter, Rect::from_center_size(prev_c, vec2(17.7 * prev_s, 17.7 * prev_s)), Icon::Prev, widgets::mix(palette.text_primary, Color32::WHITE, prev_hov));
@@ -238,7 +232,7 @@ pub fn render_player_bar(
     {
         let hov_t = ui.ctx().animate_bool_with_time(play_resp.id.with("pb_hov"), play_resp.hovered(), 0.14);
         let r = if palette.is_liquid { 16.5 } else { 18.5 } * (1.0 + 0.07 * hov_t - 0.12 * play_sq.max(0.0));
-        if !palette.is_apple {
+        if !palette.is_apple && !palette.is_liquid {
             widgets::radial_glow(&painter, play_c, 28.0 + 6.0 * hov_t, widgets::with_alpha(palette.accent, (32.0 + 28.0 * hov_t) as u8));
         }
         painter.circle_filled(play_c, r, Color32::WHITE);
@@ -254,8 +248,8 @@ pub fn render_player_bar(
 
     let next_hov = ui.ctx().animate_bool_with_time(next_resp.id.with("hov"), next_resp.hovered(), 0.14);
     let next_s = 1.0 + 0.08 * next_hov - 0.12 * next_sq.max(0.0);
-    if !palette.is_liquid && next_hov > 0.01 {
-        painter.circle_filled(next_c, 17.0 * next_s, Color32::from_white_alpha((16.0 * next_hov) as u8));
+    if next_hov > 0.01 {
+        painter.circle_filled(next_c, 17.0 * next_s, Color32::from_white_alpha((18.0 * next_hov) as u8));
     }
     widgets::click_ripple(ui, next_resp.id, next_c, 15.0, Color32::WHITE, next_resp.clicked());
     widgets::paint_icon(&painter, Rect::from_center_size(next_c, vec2(17.7 * next_s, 17.7 * next_s)), Icon::Next, widgets::mix(palette.text_primary, Color32::WHITE, next_hov));
@@ -267,8 +261,8 @@ pub fn render_player_bar(
     let rep_col = if rep_on { palette.accent } else { palette.text_secondary };
     let rep_hov = ui.ctx().animate_bool_with_time(rep_resp.id.with("hov"), rep_resp.hovered(), 0.14);
     let rep_s = 1.0 + 0.08 * rep_hov - 0.12 * rep_sq.max(0.0);
-    if !palette.is_liquid && rep_hov > 0.01 {
-        painter.circle_filled(rep_c, 16.0 * rep_s, Color32::from_white_alpha((16.0 * rep_hov) as u8));
+    if rep_hov > 0.01 {
+        painter.circle_filled(rep_c, 16.0 * rep_s, Color32::from_white_alpha((18.0 * rep_hov) as u8));
     }
     widgets::click_ripple(ui, rep_resp.id, rep_c, 14.0, palette.accent, rep_resp.clicked());
     widgets::paint_icon(&painter, Rect::from_center_size(rep_c, vec2(16.6 * rep_s, 16.6 * rep_s)), Icon::Repeat, widgets::mix(rep_col, palette.text_primary, rep_hov));
@@ -286,7 +280,8 @@ pub fn render_player_bar(
     let time_w = 44.0;
     let seek_w = (center_w - time_w * 2.0 - 16.0).max(80.0);
     let seek_rect = Rect::from_center_size(pos2(cx, seek_y), vec2(seek_w, 28.0));
-    painter.text(pos2(seek_rect.min.x - 10.0, seek_y), Align2::RIGHT_CENTER, format_time(pos), FontId::proportional(11.5), palette.text_dim);
+    let time_col = if palette.is_liquid { Color32::from_white_alpha(190) } else { palette.text_dim };
+    painter.text(pos2(seek_rect.min.x - 10.0, seek_y), Align2::RIGHT_CENTER, format_time(pos), FontId::proportional(11.5), time_col);
     let right_label = if *show_remaining_time {
         format!("-{}", format_time((dur - pos).max(0.0)))
     } else {
@@ -294,7 +289,7 @@ pub fn render_player_bar(
     };
     let right_time_rect = Rect::from_min_size(pos2(seek_rect.max.x + 6.0, seek_y - 10.0), vec2(46.0, 20.0));
     let right_time_resp = ui.interact(right_time_rect, ui.id().with("pb_time_toggle"), Sense::click());
-    let right_time_col = if right_time_resp.hovered() { palette.text_primary } else { palette.text_dim };
+    let right_time_col = if right_time_resp.hovered() { palette.text_primary } else { time_col };
     painter.text(pos2(seek_rect.max.x + 10.0, seek_y), Align2::LEFT_CENTER, right_label, FontId::proportional(11.5), right_time_col);
     if right_time_resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -319,9 +314,11 @@ pub fn render_player_bar(
         *fullscreen_open = true;
     }
     if !is_compact_bar {
-        x -= icon_step;
-        if icon_at(ui, pos2(x, cy), 32.0, Icon::Monitor, palette.text_secondary, palette.text_primary, "pb_mon").on_hover_text("Move to next monitor (Ctrl+M)").clicked() {
-            *on_swap_monitor = true;
+        if crate::platform::monitor_count() > 1 {
+            x -= icon_step;
+            if icon_at(ui, pos2(x, cy), 32.0, Icon::Monitor, palette.text_secondary, palette.text_primary, "pb_mon").on_hover_text("Move to next monitor (Ctrl+M)").clicked() {
+                *on_swap_monitor = true;
+            }
         }
         x -= icon_step;
         if *mini_player_open {
@@ -337,7 +334,7 @@ pub fn render_player_bar(
         let mut vol_ui = ui.new_child(egui::UiBuilder::new().max_rect(vol_rect));
         let vol = if status.is_muted { 0.0 } else { status.volume };
         let vol_col = if status.is_muted || status.volume <= 0.01 { palette.text_dim } else { palette.accent };
-        if let Some(v) = widgets::seek_bar(&mut vol_ui, vol_w, vol, vol_col, Color32::from_white_alpha(28)) {
+        if let Some(v) = widgets::volume_bar(&mut vol_ui, vol_w, vol, vol_col, Color32::from_white_alpha(28)) {
             audio.set_volume(v);
         }
         x -= vol_w + 20.0;
@@ -602,7 +599,7 @@ pub fn render_apple_top_player_bar(
         let mut vol_ui = ui.new_child(egui::UiBuilder::new().max_rect(vol_rect));
         let vol = if status.is_muted { 0.0 } else { status.volume };
         let vol_col = if status.is_muted || status.volume <= 0.01 { palette.text_dim } else { palette.text_secondary };
-        if let Some(v) = widgets::seek_bar(&mut vol_ui, vol_w, vol, vol_col, Color32::from_white_alpha(28)) {
+        if let Some(v) = widgets::volume_bar(&mut vol_ui, vol_w, vol, vol_col, Color32::from_white_alpha(28)) {
             audio.set_volume(v);
         }
         x -= vol_w + 18.0;

@@ -42,6 +42,10 @@ pub struct GeneralConfig {
     #[serde(default)]
     pub last_track_id: String,
     #[serde(default)]
+    pub last_playlist_id: String,
+    #[serde(default)]
+    pub autoplay_local_files: bool,
+    #[serde(default)]
     pub settings_updated_at: String,
     #[serde(default = "default_language")]
     pub language: String,
@@ -161,6 +165,46 @@ pub struct AppearanceConfig {
     pub island_fps: u32,
     #[serde(default = "default_gpu_limit_pct")]
     pub gpu_limit_pct: u32,
+    #[serde(default)]
+    pub liquid_glass_quality: LiquidGlassQuality,
+    #[serde(default)]
+    pub experimental_apple_motion: bool,
+    #[serde(default = "default_true")]
+    pub wavy_progress_bar: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum LiquidGlassQuality {
+    Low,
+    #[default]
+    Balanced,
+    Ultra,
+}
+
+impl LiquidGlassQuality {
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Low => 0,
+            Self::Balanced => 1,
+            Self::Ultra => 2,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Low,
+            2 => Self::Ultra,
+            _ => Self::Balanced,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Balanced => "Balanced",
+            Self::Ultra => "Ultra",
+        }
+    }
 }
 
 fn default_island_fps() -> u32 {
@@ -269,6 +313,8 @@ impl Default for AppConfig {
                 confirm_playlist_delete: false,
                 resume_on_startup: true,
                 last_track_id: String::new(),
+                last_playlist_id: String::new(),
+                autoplay_local_files: false,
                 settings_updated_at: String::new(),
                 language: default_language(),
                 listen_worker_url: default_listen_worker_url(),
@@ -308,6 +354,9 @@ impl Default for AppConfig {
                 vsync: true,
                 island_fps: 30,
                 gpu_limit_pct: 100,
+                liquid_glass_quality: LiquidGlassQuality::Balanced,
+                experimental_apple_motion: false,
+                wavy_progress_bar: true,
             },
             playback: PlaybackConfig {
                 default_volume: 0.85,

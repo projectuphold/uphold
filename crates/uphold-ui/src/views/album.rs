@@ -55,7 +55,9 @@ pub fn render_album_view(
             ui.add_space(pad);
             let (art_rect, _) = ui.allocate_exact_size(vec2(art_sz, art_sz), Sense::hover());
             let collage = covers.collage_for_tracks(&album.tracks);
-            if let Some(tex) = covers.get_for_album(album) {
+            if let Some((m_id, m_sz)) = crate::apple_motion::current_album_motion(&album.title, &album.artist) {
+                widgets::artwork_tex_id(ui, art_rect, m_id, m_sz, 12.0);
+            } else if let Some(tex) = covers.get_for_album(album) {
                 widgets::artwork(ui, art_rect, Some(tex), 12.0, palette.bg_card);
             } else if !collage.is_empty() {
                 widgets::artwork_collage(ui, art_rect, &collage, 12.0, palette.bg_card);
@@ -257,6 +259,6 @@ pub fn render_album_view(
             });
         }
 
-        ui.add_space(48.0);
+        ui.add_space(if palette.is_liquid && !palette.is_apple { 108.0 } else { 48.0 });
     });
 }

@@ -536,7 +536,7 @@ pub fn render_settings_view(
                                     log_dir,
                                     diagnostics_status,
                                 );
-                                ui.add_space(48.0);
+                                ui.add_space(if palette.is_liquid && !palette.is_apple { 108.0 } else { 48.0 });
                             });
                         });
                     });
@@ -647,6 +647,9 @@ fn render_settings_body(
                 ThemeMode::Synthwave,
                 ThemeMode::Pixel,
                 ThemeMode::Monochrome,
+                ThemeMode::Daylight,
+                ThemeMode::Ivory,
+                ThemeMode::Blossom,
                 ThemeMode::Custom,
             ];
 
@@ -759,7 +762,27 @@ fn render_settings_body(
             card_heading(ui, "Surface & Motion Polish", "Fine-tune glow atmosphere, animations, and card density.", palette);
             toggle_row_perf(ui, "disable_glow_toggle", &mut config.appearance.disable_ambient_glow, crate::i18n::t("Disable Ambient Glow"), "Turns off radial backdrop glow wash across views.", "Saves GPU", Color32::from_rgb(52, 211, 153), palette, on_save_config);
             row_divider(ui, iw, palette);
+            toggle_row_rich(
+                ui,
+                "wavy_prog_toggle",
+                &mut config.appearance.wavy_progress_bar,
+                "Wavy Progress Bar",
+                "Animate the player progress bar with a gentle wave during playback.",
+                palette,
+                on_save_config,
+            );
+            row_divider(ui, iw, palette);
             toggle_row_perf(ui, "anim_toggle", &mut config.appearance.animations_enabled, crate::i18n::t("Smooth UI Animations"), "Spring hover physics, sliding dropdowns, and ripple feedback.", "Med GPU", Color32::from_rgb(251, 191, 36), palette, on_save_config);
+            row_divider(ui, iw, palette);
+            toggle_row_rich(
+                ui,
+                "wavy_prog_toggle",
+                &mut config.appearance.wavy_progress_bar,
+                "Wavy Progress Bar",
+                "Animate the player progress bar with a gentle wave during playback.",
+                palette,
+                on_save_config,
+            );
             row_divider(ui, iw, palette);
             toggle_row_perf(ui, "blur_toggle", &mut config.appearance.blur_enabled, crate::i18n::t("Ambient Cover Tint"), "Softly blooms album artwork hues behind the player and cards.", "Med GPU", Color32::from_rgb(251, 191, 36), palette, on_save_config);
             row_divider(ui, iw, palette);
@@ -874,6 +897,16 @@ fn render_settings_body(
             }
             ui.add_space(12.0);
             row_divider(ui, iw, palette);
+            toggle_row_rich(
+                ui,
+                "wavy_prog_toggle",
+                &mut config.appearance.wavy_progress_bar,
+                "Wavy Progress Bar",
+                "Animate the player progress bar with a gentle wave during playback.",
+                palette,
+                on_save_config,
+            );
+            row_divider(ui, iw, palette);
             toggle_row_perf(
                 ui,
                 "video_snippet_toggle",
@@ -925,6 +958,16 @@ fn render_settings_body(
                 });
             });
             ui.add_space(4.0);
+            row_divider(ui, iw, palette);
+            toggle_row_rich(
+                ui,
+                "wavy_prog_toggle",
+                &mut config.appearance.wavy_progress_bar,
+                "Wavy Progress Bar",
+                "Animate the player progress bar with a gentle wave during playback.",
+                palette,
+                on_save_config,
+            );
             row_divider(ui, iw, palette);
             toggle_row_perf(
                 ui,
@@ -995,6 +1038,16 @@ fn render_settings_body(
             );
             row_divider(ui, iw, palette);
             toggle_row_rich(ui, "romanize_lyrics_toggle", &mut config.playback.romanize_lyrics, crate::i18n::t("Read-Along Lyrics Romanization"), "Show Latin-alphabet pronunciation beneath Japanese, Korean, Cyrillic, Greek, and Arabic lyrics.", palette, on_save_config);
+            row_divider(ui, iw, palette);
+            toggle_row_rich(
+                ui,
+                "wavy_prog_toggle",
+                &mut config.appearance.wavy_progress_bar,
+                "Wavy Progress Bar",
+                "Animate the player progress bar with a gentle wave during playback.",
+                palette,
+                on_save_config,
+            );
             row_divider(ui, iw, palette);
             toggle_row_perf(
                 ui,
@@ -1105,6 +1158,107 @@ fn render_settings_body(
                     }
                 },
             );
+            row_divider(ui, iw, palette);
+
+            let cookies_path = config
+                .storage
+                .cache_dir
+                .parent()
+                .unwrap_or(&config.storage.cache_dir)
+                .join("cookies.txt");
+            let cookies_active = cookies_path.exists()
+                && std::fs::metadata(&cookies_path).map(|m| m.len() > 20).unwrap_or(false);
+            ui.horizontal(|ui| {
+                ui.set_width(iw);
+                ui.vertical(|ui| {
+                    ui.set_max_width((iw - 290.0).max(120.0));
+                    ui.label(
+                        egui::RichText::new("YouTube Sign-In & Cookies")
+                            .family(widgets::semibold())
+                            .size(13.0)
+                            .color(palette.text_primary),
+                    );
+                    ui.label(
+                        egui::RichText::new(if cookies_active {
+                            "Signed in (cookies.txt active for yt-dlp)"
+                        } else {
+                            "Optional — bypasses YouTube bot checks when signed in (falls back to SoundCloud/JioSaavn/Audius otherwise)"
+                        })
+                        .size(11.5)
+                        .color(if cookies_active { palette.accent } else { palette.text_secondary }),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        if cookies_active {
+                            if widgets::pill_button(
+                                ui,
+                                ui.id().with("yt_cookies_clear_btn"),
+                                "Clear",
+                                vec2(66.0, 30.0),
+                                15.0,
+                                Color32::from_white_alpha(18),
+                                palette.text_primary,
+                                palette.accent,
+                                false,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                let _ = std::fs::remove_file(&cookies_path);
+                            }
+                            ui.add_space(6.0);
+                        }
+                        if widgets::pill_button(
+                            ui,
+                            ui.id().with("yt_cookies_import_btn"),
+                            "cookies.txt",
+                            vec2(92.0, 30.0),
+                            15.0,
+                            Color32::from_white_alpha(18),
+                            palette.text_primary,
+                            palette.accent,
+                            false,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            if let Some(chosen) = rfd::FileDialog::new()
+                                .add_filter("Cookies", &["txt"])
+                                .pick_file()
+                            {
+                                if let Some(parent) = cookies_path.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+                                let _ = std::fs::copy(&chosen, &cookies_path);
+                            }
+                        }
+                        ui.add_space(6.0);
+                        if widgets::pill_button(
+                            ui,
+                            ui.id().with("yt_signin_btn"),
+                            "Sign in to YouTube",
+                            vec2(138.0, 30.0),
+                            15.0,
+                            palette.accent,
+                            Color32::WHITE,
+                            Color32::WHITE,
+                            true,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            if let Ok(exe) = std::env::current_exe() {
+                                let _ = std::process::Command::new(exe)
+                                    .arg("--yt-signin")
+                                    .arg(&cookies_path)
+                                    .spawn();
+                            }
+                        }
+                    }
+                });
+            });
         });
         ui.add_space(card_gap);
     }
@@ -1277,6 +1431,59 @@ fn render_settings_body(
             );
             row_divider(ui, iw, palette);
 
+            const GLASS_QUAL_OPTIONS: &[(uphold_core::config::LiquidGlassQuality, &str)] = &[
+                (uphold_core::config::LiquidGlassQuality::Low, "Low (Fastest)"),
+                (uphold_core::config::LiquidGlassQuality::Balanced, "Balanced (Default)"),
+                (uphold_core::config::LiquidGlassQuality::Ultra, "Ultra (High Detail)"),
+            ];
+            dropdown_row(
+                ui,
+                iw,
+                "Liquid Glass Quality",
+                "Controls optical refraction, chromatic dispersion, and separable background diffusion (adapts automatically under heavy GPU load).",
+                palette,
+                |ui| {
+                    if widgets::animated_dropdown(
+                        ui,
+                        "settings_v2_glass_qual_dd",
+                        &mut config.appearance.liquid_glass_quality,
+                        GLASS_QUAL_OPTIONS,
+                        152.0,
+                        palette,
+                    ) {
+                        *on_save_config = true;
+                    }
+                },
+            );
+            row_divider(ui, iw, palette);
+            dropdown_row(
+                ui,
+                iw,
+                "Optical Glass Lab",
+                "Interactive test scene with a live refractive glass capsule over a moving checkerboard, artwork, and text.",
+                palette,
+                |ui| {
+                    let (br, bresp) = ui.allocate_exact_size(vec2(136.0, 30.0), Sense::click());
+                    let bg = if bresp.hovered() {
+                        widgets::mix(palette.accent, Color32::WHITE, 0.14)
+                    } else {
+                        palette.accent
+                    };
+                    ui.painter().rect_filled(br, 10.0, bg);
+                    ui.painter().text(
+                        br.center(),
+                        Align2::CENTER_CENTER,
+                        "Open Glass Lab",
+                        FontId::new(12.5, widgets::semibold()),
+                        if palette.is_liquid { Color32::from_rgb(8, 12, 24) } else { Color32::WHITE },
+                    );
+                    if bresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("uphold_open_glass_lab"), true));
+                    }
+                },
+            );
+            row_divider(ui, iw, palette);
+
             toggle_row_rich(
                 ui,
                 "simple_mode_toggle",
@@ -1293,6 +1500,20 @@ fn render_settings_body(
                 &mut config.appearance.eco_mode,
                 crate::i18n::t("Low Power / Eco Mode"),
                 "Caps UI rendering to 20 FPS to minimize GPU & battery draw.",
+                palette,
+                on_save_config,
+            );
+        });
+        ui.add_space(card_gap);
+
+        settings_card(ui, w, "card_experimental_features", palette, |ui, iw| {
+            card_heading(ui, crate::i18n::t("Experimental"), "Early features under active tuning — toggle off anytime if unneeded.", palette);
+            toggle_row_rich(
+                ui,
+                "exp_apple_motion_toggle",
+                &mut config.appearance.experimental_apple_motion,
+                crate::i18n::t("Apple Music Motion Covers & Artist Banners"),
+                "Experimental — streams animated album covers and artist editorial video banners + wordmark logos on desktop (requires ffmpeg).",
                 palette,
                 on_save_config,
             );
@@ -1396,7 +1617,7 @@ fn render_settings_body(
             row_divider(ui, iw, palette);
             toggle_row_rich(ui, "resume_start_toggle", &mut config.general.resume_on_startup, "Remember Last Track on Startup", "Restore your previous playing song and position on launch.", palette, on_save_config);
             row_divider(ui, iw, palette);
-            toggle_row_rich(ui, "confirm_del_pl_toggle", &mut config.general.confirm_playlist_delete, "Confirm Before Deleting Playlists", "Show a safety prompt before permanently removing a playlist.", palette, on_save_config);
+            toggle_row_rich(ui, "autoplay_local_toggle", &mut config.general.autoplay_local_files, "Autoplay Local Files on Startup", "Allow local audio files to resume automatically when launching UPHOLD.", palette, on_save_config);
         });
         ui.add_space(card_gap);
     }
@@ -1466,6 +1687,7 @@ fn render_settings_body(
 
             // Legend metrics
             ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(iw);
                 ui.spacing_mut().item_spacing = vec2(18.0, 8.0);
                 storage_metric_chip(ui, palette.accent, "Audio Cache", &format_bytes(audio_bytes), palette);
                 storage_metric_chip(ui, Color32::from_rgb(56, 189, 248), "Artwork Cache", &format_bytes(artwork_bytes), palette);
@@ -1987,6 +2209,7 @@ fn settings_card(
                 ui.painter().rect_filled(bg_r, rounding, Color32::from_rgba_unmultiplied(10, 14, 28, 72));
             }
             ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
             content(ui, inner_w);
         });
     ui.ctx().data_mut(|d| d.insert_temp(h_key, frame_resp.response.rect.height()));

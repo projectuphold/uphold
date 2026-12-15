@@ -43,6 +43,10 @@ mod android_stub {
         }
     }
 
+    pub fn monitor_count() -> usize {
+        1
+    }
+
     pub fn move_window_to_next_monitor() -> bool {
         false
     }
@@ -67,7 +71,7 @@ mod android_stub {
 #[cfg(target_os = "android")]
 pub use android_stub::{
     configure_island_window, current_window_monitor_rect_px, hide_main_window_to_tray,
-    keep_island_topmost, move_window_to_next_monitor, primary_monitor_width_px,
+    keep_island_topmost, monitor_count, move_window_to_next_monitor, primary_monitor_width_px,
     restore_and_focus_window, PlatformIntegration,
 };
 
@@ -589,6 +593,45 @@ fn discord_rpc_worker(rx: Receiver<RpcMsg>) {
 }
 
 #[cfg(target_os = "windows")]
+pub fn monitor_count() -> usize {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static CACHE: OnceLock<Mutex<(Instant, usize)>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| Mutex::new((Instant::now() - Duration::from_secs(10), 1)));
+    if let Ok(mut g) = lock.lock() {
+        if g.0.elapsed() < Duration::from_secs(2) {
+            return g.1;
+        }
+        extern "system" {
+            fn EnumDisplayMonitors(
+                hdc: isize,
+                lprc_clip: *const core::ffi::c_void,
+                lpfn_enum: unsafe extern "system" fn(isize, isize, *mut core::ffi::c_void, isize) -> i32,
+                dw_data: isize,
+            ) -> i32;
+        }
+        unsafe extern "system" fn count_proc(_hmon: isize, _hdc: isize, _lprc: *mut core::ffi::c_void, data: isize) -> i32 {
+            let cnt = &mut *(data as *mut usize);
+            *cnt += 1;
+            1
+        }
+        let mut cnt = 0usize;
+        unsafe {
+            EnumDisplayMonitors(0, std::ptr::null(), count_proc, &mut cnt as *mut usize as isize);
+        }
+        let n = cnt.max(1);
+        *g = (Instant::now(), n);
+        return n;
+    }
+    1
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn monitor_count() -> usize {
+    1
+}
+
+#[cfg(target_os = "windows")]
 pub fn move_window_to_next_monitor() -> bool {
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -969,6 +1012,6 @@ pub fn keep_island_topmost(_title: &str) {}
 #[cfg(not(target_os = "android"))]
 pub use desktop::{
     configure_island_window, current_window_monitor_rect_px, hide_main_window_to_tray,
-    keep_island_topmost, move_window_to_next_monitor, primary_monitor_width_px,
+    keep_island_topmost, monitor_count, move_window_to_next_monitor, primary_monitor_width_px,
     restore_and_focus_window, PlatformIntegration,
 };

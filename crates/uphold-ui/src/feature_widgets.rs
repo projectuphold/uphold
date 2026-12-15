@@ -1110,6 +1110,46 @@ pub fn render_listen_together_view(
                 );
                 ui.add_space(20.0);
                 action = render_listen_together_card_contents(ui, lt, signed_in, palette, compact);
+
+                if lt.active_room.is_none() {
+                    ui.add_space(22.0);
+                    let cols = if compact { 1 } else { 3 };
+                    let gap = 14.0;
+                    let cw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
+                    let features = [
+                        (Icon::Disc, "Real-Time Sync", "Host playback, seeks, and track skips stay tightly synchronized for everyone in the room."),
+                        (Icon::Queue, "Smart Preloading", "Upcoming queue tracks are automatically pre-buffered so transitions play without dead air."),
+                        (Icon::Play, "Instant Playback", "Songs start streaming right away while the rest of the audio loads cleanly in the background."),
+                    ];
+                    if cols == 1 {
+                        for (ic, title, desc) in features {
+                            let (cr, _) = ui.allocate_exact_size(vec2(cw, 96.0), Sense::hover());
+                            widgets::glass_surface(ui.painter(), cr, if palette.is_liquid { 16.0 } else { 12.0 }, false, palette.is_liquid, palette.bg_card, palette.border);
+                            widgets::paint_icon(ui.painter(), Rect::from_center_size(pos2(cr.min.x + 24.0, cr.min.y + 26.0), vec2(16.0, 16.0)), ic, palette.accent);
+                            ui.painter().text(pos2(cr.min.x + 42.0, cr.min.y + 26.0), Align2::LEFT_CENTER, title, FontId::new(13.5, widgets::semibold()), palette.text_primary);
+                            let mut job = egui::text::LayoutJob::simple(desc.to_string(), FontId::proportional(12.0), palette.text_secondary, (cw - 32.0).max(80.0));
+                            job.wrap.max_width = (cw - 32.0).max(80.0);
+                            let g = ui.painter().layout_job(job);
+                            ui.painter().galley(pos2(cr.min.x + 16.0, cr.min.y + 44.0), g, palette.text_secondary);
+                            ui.add_space(10.0);
+                        }
+                    } else {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for (ic, title, desc) in features {
+                                let (cr, _) = ui.allocate_exact_size(vec2(cw, 114.0), Sense::hover());
+                                widgets::glass_surface(ui.painter(), cr, if palette.is_liquid { 16.0 } else { 12.0 }, false, palette.is_liquid, palette.bg_card, palette.border);
+                                widgets::paint_icon(ui.painter(), Rect::from_center_size(pos2(cr.min.x + 24.0, cr.min.y + 26.0), vec2(16.0, 16.0)), ic, palette.accent);
+                                ui.painter().text(pos2(cr.min.x + 42.0, cr.min.y + 26.0), Align2::LEFT_CENTER, title, FontId::new(13.5, widgets::semibold()), palette.text_primary);
+                                let mut job = egui::text::LayoutJob::simple(desc.to_string(), FontId::proportional(12.0), palette.text_secondary, (cw - 32.0).max(80.0));
+                                job.wrap.max_width = (cw - 32.0).max(80.0);
+                                let g = ui.painter().layout_job(job);
+                                ui.painter().galley(pos2(cr.min.x + 16.0, cr.min.y + 46.0), g, palette.text_secondary);
+                            }
+                        });
+                    }
+                    ui.add_space(if palette.is_liquid && !palette.is_apple { 108.0 } else { 36.0 });
+                }
             });
         });
     });

@@ -7,6 +7,7 @@ pub mod firebase;
 pub mod i18n;
 pub mod liquid_glass;
 pub mod listen_sync;
+pub mod apple_motion;
 pub mod mobile;
 pub mod music_video;
 pub mod platform;
@@ -14,6 +15,7 @@ pub mod theme;
 pub mod updater;
 pub mod views;
 pub mod widgets;
+pub mod yt_signin;
 
 use egui::{self, Color32, Vec2};
 use log::info;
@@ -154,6 +156,9 @@ pub struct UpholdApp {
     is_mini_player: bool,
     prev_mini_player: bool,
     mini_topmost_frames: u8,
+    mini_last_interaction_at: f64,
+    mini_actively_interacting: bool,
+    show_glass_lab: bool,
     dynamic_island: std::sync::Arc<parking_lot::Mutex<components::dynamic_island::IslandDeferredShared>>,
     volume_save_dirty_since: Option<std::time::Instant>,
     encore_export_rect: Option<egui::Rect>,
@@ -210,6 +215,7 @@ pub struct UpholdApp {
     cast_modal_open: bool,
     listen_together: feature_widgets::ListenTogetherUiState,
     music_video: music_video::MusicVideoPlayer,
+    apple_motion: apple_motion::AppleMotionManager,
     pending_startup_playlist: Option<(String, bool, bool)>,
     cached_local_count: usize,
     #[allow(dead_code)]
@@ -244,6 +250,8 @@ pub struct UpholdApp {
     mobile_settings_page: mobile::MobileSettingsPage,
     mobile_back_view: NavView,
     last_frame_instant: Option<std::time::Instant>,
+    passive_throttle: bool,
+    window_focused: bool,
     fps_ema: f32,
     ms_ema: f32,
 }
@@ -459,7 +467,17 @@ impl UpholdApp {
             });
         #[cfg(not(target_os = "windows"))]
         let hwnd_isize: Option<isize> = None;
-        let mut config = AppConfig::load_or_create(&config_path).unwrap_or_default();
+        Self::new_with_ctx(egui_ctx, hwnd_isize, config_path)
+    }
+
+    pub fn new_with_ctx(egui_ctx: &egui::Context, hwnd_isize: Option<isize>, config_path: PathBuf) -> Self {
+        let mut config = AppConfig::load_or_create(&config_path).unwrap_or_else(|_| {
+            let mut cfg = AppConfig::default();
+            if let Some(parent) = config_path.parent() {
+                cfg = cfg.with_data_parent(parent);
+            }
+            cfg
+        });
         let log_dir = config
             .storage
             .database_path
@@ -517,8 +535,9 @@ impl UpholdApp {
                     .iter()
                     .find(|t| t.id == config.general.last_track_id)
                     .filter(|t| {
-                        !config.playback.block_explicit_content
-                            || !uphold_core::content_filter::is_explicit_track(t)
+                        (config.general.autoplay_local_files || t.local_path.is_none())
+                            && (!config.playback.block_explicit_content
+                                || !uphold_core::content_filter::is_explicit_track(t))
                     })
                     .cloned()
                 {
@@ -668,6 +687,9 @@ impl UpholdApp {
             is_mini_player: false,
             prev_mini_player: false,
             mini_topmost_frames: 0,
+            mini_last_interaction_at: -10.0,
+            mini_actively_interacting: false,
+            show_glass_lab: false,
             dynamic_island: std::sync::Arc::new(parking_lot::Mutex::new(components::dynamic_island::IslandDeferredShared::default())),
             volume_save_dirty_since: None,
             encore_export_rect: None,
@@ -714,6 +736,7 @@ impl UpholdApp {
             cast_modal_open: false,
             listen_together: feature_widgets::ListenTogetherUiState::default(),
             music_video: music_video::MusicVideoPlayer::default(),
+            apple_motion: apple_motion::AppleMotionManager::default(),
             pending_startup_playlist: std::env::var("UPHOLD_AUTO_PLAYLIST").ok().filter(|s| !s.trim().is_empty()).map(|name| {
                 let rep = std::env::var("UPHOLD_AUTO_REPEAT").ok().as_deref() == Some("1");
                 let shuf = std::env::var("UPHOLD_AUTO_SHUFFLE").ok().as_deref() == Some("1");
@@ -750,6 +773,8 @@ impl UpholdApp {
             mobile_settings_page: mobile::MobileSettingsPage::Root,
             mobile_back_view: NavView::Home,
             last_frame_instant: None,
+            passive_throttle: false,
+            window_focused: true,
             fps_ema: 60.0,
             ms_ema: 16.7,
         };
@@ -822,15 +847,17 @@ impl UpholdApp {
         let eco = self.config.appearance.eco_mode;
         let ram = self.config.appearance.ram_limit_mb;
         let cpu = self.config.appearance.cpu_limit_pct.clamp(25, 100);
-        let hd_allowed = !eco && (ram == 0 || ram >= 193);
-        let hd_max_dim = if eco || (ram > 0 && ram <= 256) { 480 } else { 768 };
-        let hd_prewarm = !eco && (ram == 0 || ram >= 256);
+        let hd_allowed = !eco && self.is_fullscreen;
+        let hd_max_dim = if eco || ram == 0 { 448 } else { 768 };
+        let hd_prewarm = !eco && ram >= 385 && self.is_fullscreen;
         let (mut max_tex, mut disk_mb) = match ram {
-            0 => (if simple { 14 } else { 18 }, if simple { 20 } else { 40 }),
-            1..=192 => (10, 16),
-            193..=384 => (if simple { 16 } else { 22 }, 36),
-            385..=768 => (if simple { 24 } else { 36 }, 64),
-            769..=1536 => (if simple { 36 } else { 54 }, 100),
+            0 => (if simple { 28 } else { 48 }, if simple { 20 } else { 36 }),
+            1..=48 => (6, 12),
+            49..=96 => (10, 16),
+            97..=192 => (16, 24),
+            193..=384 => (if simple { 20 } else { 28 }, 44),
+            385..=768 => (if simple { 28 } else { 42 }, 72),
+            769..=1536 => (if simple { 38 } else { 60 }, 110),
             _ => (if simple { 48 } else { 88 }, 180),
         };
         if eco {
@@ -847,18 +874,53 @@ impl UpholdApp {
                 _ => 8,
             }
         };
-        if ram > 0 && ram <= 192 {
-            self.cached_local_tracks.clear();
-            self.cached_local_tracks.shrink_to_fit();
-        }
         self.covers.set_hd_allowed(hd_allowed);
         self.covers.set_hd_config(hd_max_dim, hd_prewarm);
         self.covers.set_memory_budget(max_tex);
         self.covers.set_fetch_concurrency(fetches);
         self.covers.spawn_disk_cache_prune(disk_mb * 1024 * 1024);
-        self.db.apply_memory_limit_mb(if ram == 0 { 128 } else { ram });
+        self.db.apply_memory_limit_mb(if ram == 0 { 24 } else { ram });
         self.last_simple_mode = simple;
         self.last_resource_limits = (ram, cpu, simple || eco);
+    }
+
+    fn enforce_ram_budget(&mut self) {
+        let limit_mb = self.config.appearance.ram_limit_mb;
+        let Some(used_mb) = sample_process_ram_mb() else {
+            return;
+        };
+        if limit_mb == 0 {
+            if used_mb > 96.0 {
+                self.covers.set_hd_allowed(self.is_fullscreen);
+                if self.current_view != NavView::LocalMusic && !self.cached_local_tracks.is_empty() {
+                    self.cached_local_tracks.clear();
+                    self.cached_local_tracks.shrink_to_fit();
+                }
+                trim_process_working_set();
+            }
+            return;
+        }
+        let limit = limit_mb as f32;
+        if used_mb >= limit {
+            self.covers.set_hd_allowed(false);
+            self.covers.set_memory_budget(if limit_mb <= 64 { 4 } else { 8 });
+            self.covers.evict_for_tray();
+            if self.current_view != NavView::LocalMusic && !self.cached_local_tracks.is_empty() {
+                self.cached_local_tracks.clear();
+                self.cached_local_tracks.shrink_to_fit();
+            }
+            self.db.apply_memory_limit_mb((limit_mb / 4).max(8));
+            trim_process_working_set();
+        } else if used_mb >= limit * 0.90 {
+            self.covers.set_hd_config(480, false);
+            self.covers.set_memory_budget(10);
+            if self.current_view != NavView::LocalMusic && !self.cached_local_tracks.is_empty() {
+                self.cached_local_tracks.clear();
+                self.cached_local_tracks.shrink_to_fit();
+            }
+        } else if !self.config.appearance.eco_mode {
+            self.covers.set_hd_allowed(true);
+        }
     }
 
     fn import_lrc_bytes(&mut self, bytes: &[u8], file_label: &str) {
@@ -970,9 +1032,53 @@ impl UpholdApp {
         self.config.appearance.eco_mode
     }
 
+    pub fn is_vsync(&self) -> bool {
+        self.config.appearance.vsync
+    }
+
+    pub fn is_window_focused(&self) -> bool {
+        self.window_focused
+    }
+
+    pub fn island_fps(&self) -> u32 {
+        self.config.appearance.island_fps.clamp(5, 120)
+    }
+
+    pub fn open_glass_lab(&mut self) {
+        self.show_glass_lab = true;
+    }
+
+    pub fn open_mini_player(&mut self) {
+        self.is_mini_player = true;
+    }
+
+    pub fn set_glass_quality(&mut self, q: uphold_core::config::LiquidGlassQuality) {
+        self.config.appearance.liquid_glass_quality = q;
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.loading_stage.is_some()
+    }
+
+    pub fn is_mini_player_mode(&self) -> bool {
+        self.is_mini_player
+    }
+
+    pub fn is_hidden_to_tray(&self) -> bool {
+        self.hidden_to_tray
+    }
+
     pub fn min_frame_duration(&self) -> std::time::Duration {
+        if self.is_mini_player {
+            if !self.window_focused || !self.mini_actively_interacting {
+                return std::time::Duration::from_micros(33_333);
+            }
+        }
         if self.config.appearance.eco_mode {
             return std::time::Duration::from_millis(50);
+        }
+        if !self.is_mini_player && !self.window_focused && !self.is_fullscreen && self.pending_monitor_swap == 0 {
+            return std::time::Duration::from_millis(143);
         }
         let target = self.config.appearance.target_fps;
         if target == 0 {
@@ -982,8 +1088,36 @@ impl UpholdApp {
         std::time::Duration::from_micros((1_000_000u64 / fps as u64).max(1000))
     }
 
+    pub fn cpu_over_budget_ms(&mut self) -> u64 {
+        let limit = self.config.appearance.cpu_limit_pct.clamp(25, 100);
+        if limit >= 100 {
+            return 0;
+        }
+        let measured = sample_process_cpu_pct();
+        if measured > limit as f32 {
+            let excess = (measured - limit as f32).clamp(1.0, 40.0);
+            (excess * 0.25).ceil().clamp(1.0, 10.0) as u64
+        } else {
+            0
+        }
+    }
+
+    pub fn gpu_over_budget_ms(&mut self) -> u64 {
+        let limit = self.config.appearance.gpu_limit_pct.clamp(10, 100);
+        if limit >= 100 {
+            return 0;
+        }
+        let measured = sample_process_gpu_pct();
+        if measured > limit as f32 {
+            let excess = (measured - limit as f32).clamp(1.0, 50.0);
+            (excess * 0.5).ceil().clamp(2.0, 24.0) as u64
+        } else {
+            0
+        }
+    }
+
     fn prewarm_listen_queue(&mut self, ctx: &egui::Context, queue: &[firebase::ListenQueueItem]) {
-        for (idx, item) in queue.iter().take(4).enumerate() {
+        for (idx, item) in queue.iter().take(12).enumerate() {
             if item.id.is_empty() {
                 continue;
             }
@@ -991,7 +1125,7 @@ impl UpholdApp {
             tr.artwork_url = item.artwork_url.clone();
             tr.duration = item.duration_sec;
             self.covers.ensure_track_cover(ctx, &tr);
-            if idx < 2
+            if idx < 6
                 && !self.preloading_ids.contains(&tr.id)
                 && self.ytdlp.get_cached_path(&tr.id).is_none()
             {
@@ -1348,7 +1482,12 @@ impl UpholdApp {
             let ffmpeg_bin = resolve_bin_tool(&self.config.advanced.ffmpeg_path, "ffmpeg");
             let cache_dir = self.config.storage.cache_dir.clone();
             let quality = self.config.playback.audio_quality;
-            let lossless_api_url = self.config.advanced.lossless_api_url.clone();
+            let audio_source = self.config.playback.audio_source_provider;
+            let lossless_api_url = if audio_source == uphold_core::models::AudioSourceProvider::YouTubeMusic {
+                String::new()
+            } else {
+                self.config.advanced.lossless_api_url.clone()
+            };
             let track_clone = track.clone();
             let tx = self.playback_tx.clone();
             let bg_audio = self.audio.clone();
@@ -1358,8 +1497,17 @@ impl UpholdApp {
                 std::sync::atomic::AtomicU64::new(1);
             let stream_seq = CHUNK_PART_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-            let instant_playback = self.config.playback.instant_playback;
+            let instant_playback = self.config.playback.instant_playback
+                && audio_source != uphold_core::models::AudioSourceProvider::LosslessHifi;
             std::thread::spawn(move || {
+                if audio_source == uphold_core::models::AudioSourceProvider::LocalOnly {
+                    let _ = tx.send(AsyncPlaybackMsg::DownloadFailed {
+                        track_id: track_clone.id.clone(),
+                        error: "Audio source is set to Local Files Only.".to_string(),
+                    });
+                    ctx_c.request_repaint();
+                    return;
+                }
                 let (target, _) = uphold_ytdlp::track_ytdlp_target(&track_clone);
                 let safe_id: String = track_clone
                     .id
@@ -1449,6 +1597,11 @@ impl UpholdApp {
                                 "Chunked stream start failed, falling back to full download: {}",
                                 e
                             );
+                            if e.contains("yt-dlp") || e.contains("empty audio") {
+                                uphold_ytdlp::report_ytdlp_broken(
+                                    "YouTube / yt-dlp stream failed — Sign in to YouTube in Settings → Sources or update yt-dlp",
+                                );
+                            }
                         }
                     }
                 }
@@ -1856,6 +2009,12 @@ impl eframe::App for UpholdApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        UpholdApp::update(self, ctx);
+    }
+}
+
+impl UpholdApp {
+    pub fn update(&mut self, ctx: &egui::Context) {
         LAST_UI_FRAME_MS.store(now_epoch_ms(), std::sync::atomic::Ordering::Relaxed);
         i18n::set_active_language(&self.config.general.language);
         let is_px_lang = self.config.appearance.theme == uphold_core::models::ThemeMode::Pixel;
@@ -2532,6 +2691,7 @@ impl eframe::App for UpholdApp {
                     for t in &local_files {
                         let _ = self.db.upsert_track(t);
                     }
+                    let _ = self.db.deduplicate_local_tracks();
                     self.refresh_data();
                 }
                 AsyncPlaybackMsg::PreloadProgress {
@@ -2577,24 +2737,21 @@ impl eframe::App for UpholdApp {
         if let Some(stage) = self.loading_stage {
             if !self.loading_covers_queued {
                 self.loading_covers_queued = true;
-                if !self.config.appearance.simple_mode {
-                    for tr in self.recently_played.iter().take(12) {
+                if !self.config.appearance.simple_mode && !self.config.appearance.eco_mode {
+                    for tr in self.recently_played.iter().take(3) {
                         self.covers.ensure_track_cover(ctx, tr);
                     }
-                    for tr in self.discovery_feed.top_picks.iter().take(12) {
+                    for tr in self.discovery_feed.top_picks.iter().take(3) {
                         self.covers.ensure_track_cover(ctx, tr);
                     }
-                    for tr in self.library_tracks.iter().take(20) {
-                        self.covers.ensure_track_cover(ctx, tr);
-                    }
-                    for pl in self.playlists.iter().take(8) {
+                    for pl in self.playlists.iter().take(3) {
                         self.covers.ensure_playlist_cover(ctx, pl);
                     }
                 }
             }
             self.covers.poll_updates(ctx);
-            let dt = ctx.input(|i| i.stable_dt).clamp(0.004, 0.05);
-            self.loading_progress += dt * 0.48;
+            let dt = ctx.input(|i| i.stable_dt).clamp(0.004, 0.033);
+            self.loading_progress += dt * 0.45;
             let pending = self.covers.pending_count();
             if self.loading_progress < 0.25 {
                 self.loading_stage = Some(crate::i18n::t("Connecting to SQLite audio database..."));
@@ -2805,6 +2962,12 @@ impl eframe::App for UpholdApp {
             || screen_rect.width() <= 1.0
             || screen_rect.height() <= 1.0;
         if self.hidden_to_tray || is_minimized {
+            self.covers.set_hd_allowed(false);
+            if self.hidden_to_tray && !self.cached_local_tracks.is_empty() {
+                self.cached_local_tracks.clear();
+                self.cached_local_tracks.shrink_to_fit();
+            }
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new("uphold_was_minimized"), true));
             if let Some(is_next) = on_prev_next.take() {
                 if let Some(next_or_prev) = self.advance_prev_next(is_next) {
                     on_play_track = Some(next_or_prev);
@@ -2823,6 +2986,10 @@ impl eframe::App for UpholdApp {
                 self.start_or_resolve_track(ctx, track);
             }
             let refreshed = self.audio.status();
+            self.covers.set_pinned_track(refreshed.current_track.as_ref().map(|t| t.id.as_str()));
+            if let Some(ref cur_t) = refreshed.current_track {
+                self.covers.ensure_track_cover(ctx, cur_t);
+            }
             let cur = refreshed.current_track.as_ref();
             let rpc_cov = cur.and_then(|t| self.covers.resolved_url_for_track(t));
             let smtc_cov = cur
@@ -2846,7 +3013,12 @@ impl eframe::App for UpholdApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(island_rep));
             return;
         }
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("uphold_was_minimized"))).unwrap_or(false) {
+            ctx.request_repaint();
+        }
         let simple_mode = self.config.appearance.simple_mode;
+        widgets::set_wavy_progress_enabled(self.config.appearance.wavy_progress_bar);
+        widgets::preload_all_fonts_async(ctx, self.config.appearance.theme == theme::ThemeMode::Pixel);
         let cur_limits = (
             self.config.appearance.ram_limit_mb,
             self.config.appearance.cpu_limit_pct.clamp(25, 100),
@@ -2855,6 +3027,14 @@ impl eframe::App for UpholdApp {
         if cur_limits != self.last_resource_limits {
             self.apply_resource_limits();
         }
+        let want_hd_fs = self.is_fullscreen && !self.config.appearance.eco_mode && self.window_focused;
+        let prev_hd_fs_id = egui::Id::new("uphold_prev_hd_fs");
+        let prev_hd_fs = ctx.data(|d| d.get_temp::<bool>(prev_hd_fs_id));
+        if prev_hd_fs != Some(want_hd_fs) {
+            ctx.data_mut(|d| d.insert_temp(prev_hd_fs_id, want_hd_fs));
+            self.covers.set_hd_allowed(want_hd_fs);
+        }
+        self.enforce_ram_budget();
         if self.current_view == NavView::Home && !self.home_embedded_warmed {
             self.home_embedded_warmed = true;
             self.covers.prewarm_embedded_covers(ctx);
@@ -2865,39 +3045,83 @@ impl eframe::App for UpholdApp {
         }
         self.covers.set_pinned_track(audio_status.current_track.as_ref().map(|t| t.id.as_str()));
 
+        let active_art_col = audio_status
+            .current_track
+            .as_ref()
+            .map(|t| self.covers.color_for_track(t));
+        let ptr_pos = ctx.input(|i| i.pointer.latest_pos());
+        liquid_glass::begin_frame_glass(
+            self.config.appearance.liquid_glass_quality,
+            ptr_pos,
+            active_art_col,
+        );
+        liquid_glass::set_liquid_theme_active(palette.is_liquid);
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("uphold_open_glass_lab"))).unwrap_or(false) {
+            self.show_glass_lab = true;
+        }
+
         let cpu_lim = self.config.appearance.cpu_limit_pct.clamp(25, 100);
-        let cpu_fps_cap = match cpu_lim {
-            0..=30 => 24,
-            31..=60 => 40,
-            61..=85 => 60,
-            _ => u32::MAX,
-        };
+        let now_time = ctx.input(|i| i.time);
         let window_focused = ctx.input(|i| i.focused);
+        self.window_focused = window_focused;
+        let user_interacting = ctx.input(|i| {
+            i.pointer.any_down()
+                || i.pointer.is_moving()
+                || i.raw_scroll_delta.length_sq() > 0.1
+                || i.events.iter().any(|e| matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)))
+        });
+        if window_focused && user_interacting {
+            self.mini_last_interaction_at = now_time;
+        }
+        self.mini_actively_interacting = window_focused
+            && (user_interacting || (now_time - self.mini_last_interaction_at) < 0.40);
+        self.passive_throttle = !user_interacting && !self.is_fullscreen && !self.show_glass_lab && self.pending_monitor_swap == 0;
         let liquid_animating = palette.is_liquid
             && self.config.appearance.animations_enabled
             && !self.config.appearance.eco_mode
             && !simple_mode;
-        if is_active_playback || self.pending_monitor_swap > 0 {
-            if !window_focused && self.pending_monitor_swap == 0 {
-                ctx.request_repaint_after(std::time::Duration::from_millis(if self.config.appearance.eco_mode { 250 } else { 100 }));
-            } else if self.config.appearance.eco_mode {
-                ctx.request_repaint_after(std::time::Duration::from_millis(42));
-            } else if self.config.appearance.target_fps > 60 && cpu_fps_cap == u32::MAX {
-                let fps_cap = self.config.appearance.target_fps.clamp(15, 240);
-                let min_us = (1_000_000u64 / fps_cap as u64).max(1000);
-                ctx.request_repaint_after(std::time::Duration::from_micros(min_us));
-            } else {
-                let raw_fps = if self.config.appearance.target_fps == 0 {
-                    60
+        if self.is_mini_player {
+            if window_focused && self.mini_actively_interacting {
+                if self.config.appearance.eco_mode {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(42));
+                } else if self.config.appearance.target_fps == 0 {
+                    ctx.request_repaint();
                 } else {
-                    self.config.appearance.target_fps
-                };
-                let fps_cap = raw_fps.min(cpu_fps_cap).clamp(15, 240);
+                    let fps_cap = self.config.appearance.target_fps.clamp(15, 240);
+                    let min_us = (1_000_000u64 / fps_cap as u64).max(1000);
+                    ctx.request_repaint_after(std::time::Duration::from_micros(min_us));
+                }
+            } else if is_active_playback {
+                ctx.request_repaint_after(std::time::Duration::from_micros(33_333));
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(1000));
+            }
+        } else if !window_focused && self.pending_monitor_swap == 0 {
+            let unfocused_ms = if is_active_playback { 143 } else { 1000 };
+            ctx.request_repaint_after(std::time::Duration::from_millis(unfocused_ms));
+        } else if is_active_playback || self.pending_monitor_swap > 0 || self.show_glass_lab {
+            if self.config.appearance.eco_mode || self.passive_throttle {
+                ctx.request_repaint_after(std::time::Duration::from_millis(42));
+            } else if self.config.appearance.target_fps == 0 {
+                ctx.request_repaint();
+            } else {
+                let fps_cap = self.config.appearance.target_fps.clamp(15, 240);
                 let min_us = (1_000_000u64 / fps_cap as u64).max(1000);
                 ctx.request_repaint_after(std::time::Duration::from_micros(min_us));
             }
         } else if liquid_animating && window_focused {
-            ctx.request_repaint_after(std::time::Duration::from_millis(66));
+            if user_interacting {
+                if self.config.appearance.target_fps == 0 {
+                    ctx.request_repaint();
+                } else {
+                    let fps_cap = self.config.appearance.target_fps.clamp(15, 240);
+                    let min_us = (1_000_000u64 / fps_cap as u64).max(1000);
+                    ctx.request_repaint_after(std::time::Duration::from_micros(min_us));
+                }
+            } else {
+                let idle_liq_ms = if cpu_lim <= 30 { 333 } else { 250 };
+                ctx.request_repaint_after(std::time::Duration::from_millis(idle_liq_ms));
+            }
         } else {
             let idle_ms = if simple_mode || self.config.appearance.eco_mode || cpu_lim <= 30 { 2200 } else { 1000 };
             ctx.request_repaint_after(std::time::Duration::from_millis(idle_ms));
@@ -3170,7 +3394,19 @@ impl eframe::App for UpholdApp {
         let mut sidebar_submit_search = false;
         let mut on_save_queue_as_playlist = false;
 
-        if self.is_mini_player {
+        if self.show_glass_lab {
+            let mut open_lab = self.show_glass_lab;
+            views::glass_lab::render_glass_lab(
+                ctx,
+                &palette,
+                &self.covers,
+                &self.recently_played,
+                &mut self.config.appearance.liquid_glass_quality,
+                &mut on_save_config,
+                &mut open_lab,
+            );
+            self.show_glass_lab = open_lab;
+        } else if self.is_mini_player {
             let lyric_tint = audio_status.current_track.as_ref().and_then(|tr| {
                 views::fullscreen::lyric_tint_for_mode(
                     self.config.appearance.lyric_color_mode,
@@ -3197,30 +3433,87 @@ impl eframe::App for UpholdApp {
                     );
                 });
         } else if !fs_fully_open {
-            if palette.is_liquid {
+            if palette.is_liquid && !self.config.appearance.eco_mode && !self.config.appearance.simple_mode {
                 let bg_painter = ctx.layer_painter(egui::LayerId::background());
                 let bg_time = if self.config.appearance.animations_enabled && !self.config.appearance.eco_mode {
                     ctx.input(|i| i.time)
                 } else {
                     0.0
                 };
-                let act_glow = audio_status.current_track.as_ref().map(|track| {
-                    let c = self.covers.color_for_track(track);
-                    [c.r(), c.g(), c.b()]
-                });
+                let artist_glow = if self.current_view == NavView::ArtistDetail {
+                    self.active_artist.as_ref().and_then(|a| {
+                        let (amb, acc) = apple_motion::current_artist_colors(&a.name);
+                        acc.or(amb)
+                    })
+                } else {
+                    None
+                };
+                let target_glow = artist_glow
+                    .or_else(|| audio_status.current_track.as_ref().map(|track| self.covers.color_for_track(track)))
+                    .map(|c| [c.r() as f32, c.g() as f32, c.b() as f32]);
+                let glow_id = egui::Id::new("uphold_smooth_ambient_glow");
+                let act_glow = if let Some(tgt) = target_glow {
+                    let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.05);
+                    let prev = ctx.data(|d| d.get_temp::<[f32; 3]>(glow_id)).unwrap_or(tgt);
+                    let k = (1.0 - (-dt * 2.8).exp()).clamp(0.0, 1.0);
+                    let cur = [
+                        prev[0] + (tgt[0] - prev[0]) * k,
+                        prev[1] + (tgt[1] - prev[1]) * k,
+                        prev[2] + (tgt[2] - prev[2]) * k,
+                    ];
+                    ctx.data_mut(|d| d.insert_temp(glow_id, cur));
+                    if (cur[0] - tgt[0]).abs() + (cur[1] - tgt[1]).abs() + (cur[2] - tgt[2]).abs() > 1.5 {
+                        ctx.request_repaint();
+                    }
+                    Some([cur[0].round() as u8, cur[1].round() as u8, cur[2].round() as u8])
+                } else {
+                    ctx.data_mut(|d| d.remove::<[f32; 3]>(glow_id));
+                    None
+                };
                 liquid_glass::paint_liquid_backdrop_gpu(
                     &bg_painter,
                     ctx.screen_rect(),
                     bg_time,
                     act_glow,
                 );
+                if self.current_view == NavView::ArtistDetail {
+                    if let Some((amb_opt, acc_opt)) = self.active_artist.as_ref().map(|a| apple_motion::current_artist_colors(&a.name)) {
+                        if let Some(amb) = amb_opt.or(acc_opt) {
+                            let sr = ctx.screen_rect();
+                            let bg = widgets::mix(Color32::from_rgb(8, 10, 14), amb, 0.18);
+                            bg_painter.rect_filled(sr, 0.0, bg);
+                            widgets::radial_glow(
+                                &bg_painter,
+                                egui::pos2(sr.min.x + sr.width() * 0.32, sr.min.y + sr.height() * 0.22),
+                                sr.width().max(520.0) * 0.62,
+                                widgets::with_alpha(acc_opt.unwrap_or(amb), 56),
+                            );
+                        }
+                    }
+                }
             }
 
             if !is_mobile {
+                let artist_amb = if self.current_view == NavView::ArtistDetail {
+                    self.active_artist.as_ref().and_then(|a| {
+                        let (amb, acc) = apple_motion::current_artist_colors(&a.name);
+                        amb.or(acc)
+                    })
+                } else {
+                    None
+                };
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new("uphold_active_artist_ambient"), artist_amb));
+                let sb_fill = if palette.is_liquid {
+                    egui::Color32::TRANSPARENT
+                } else if let Some(amb) = artist_amb {
+                    widgets::mix(palette.bg_surface, amb, 0.20)
+                } else {
+                    palette.bg_surface
+                };
                 egui::SidePanel::left("sidebar_panel")
                     .resizable(false)
                     .exact_width(240.0)
-                    .frame(egui::Frame::none().fill(if palette.is_liquid { egui::Color32::TRANSPARENT } else { palette.bg_surface }))
+                    .frame(egui::Frame::none().fill(sb_fill))
                     .show(ctx, |ui| {
                         let liked_count = self.cached_liked_count;
                         let local_count = self.cached_local_count;
@@ -3268,7 +3561,7 @@ impl eframe::App for UpholdApp {
                                 on_save_config = true;
                             }
                         });
-                } else {
+                } else if !palette.is_liquid {
                     egui::TopBottomPanel::bottom("player_panel")
                         .resizable(false)
                         .exact_height(84.0)
@@ -3328,6 +3621,7 @@ impl eframe::App for UpholdApp {
                     });
             }
 
+            let mut liquid_central_rect: Option<egui::Rect> = None;
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::none()
@@ -3381,6 +3675,7 @@ impl eframe::App for UpholdApp {
                     let slide_x = if is_mobile { (1.0 - ease) * 34.0 * anim_dir } else { (1.0 - ease) * 18.0 * anim_dir };
                     let slide_y = if is_mobile { (1.0 - ease) * 4.0 } else { (1.0 - ease) * 8.0 };
                     let base_rect = ui.available_rect_before_wrap();
+                    liquid_central_rect = Some(base_rect);
                     let shifted_rect = base_rect.translate(egui::vec2(slide_x, slide_y));
                     ui.allocate_new_ui(egui::UiBuilder::new().max_rect(shifted_rect), |ui| {
                         ui.multiply_opacity(ease);
@@ -3449,6 +3744,7 @@ impl eframe::App for UpholdApp {
                             } else {
                                 let mut open_encore = false;
                                 let mut play_queue: Option<Vec<Track>> = None;
+                                let mut open_pl: Option<String> = None;
                                 render_home_view(
                                     ui,
                                     &palette,
@@ -3457,12 +3753,19 @@ impl eframe::App for UpholdApp {
                                     &vis_rec,
                                     &vis_lib,
                                     &vis_picks,
+                                    &self.playlists,
+                                    &self.config.general.last_playlist_id,
                                     &self.covers,
                                     &mut on_play_track,
                                     &mut play_queue,
+                                    &mut open_pl,
                                     &mut on_toggle_fs,
                                     &mut open_encore,
                                 );
+                                if let Some(pid) = open_pl {
+                                    self.selected_playlist_id = Some(pid);
+                                    self.current_view = NavView::Playlists;
+                                }
                                 if let Some(mut tracks) = play_queue {
                                     if !tracks.is_empty() {
                                         let first = tracks.remove(0);
@@ -3771,7 +4074,8 @@ impl eframe::App for UpholdApp {
                             }
                         }
                         NavView::RecentlyPlayed => {
-                            let vis_rec = filter_tracks(&self.recently_played, block_exp);
+                            let recent_20 = self.db.get_recently_played(20).unwrap_or_else(|_| self.recently_played.clone());
+                            let vis_rec = filter_tracks(&recent_20, block_exp);
                             if is_mobile {
                                 let mut go_back = false;
                                 let mut pa_opt = None;
@@ -3904,7 +4208,7 @@ impl eframe::App for UpholdApp {
                                             &mobile_theme,
                                             &pl.title,
                                             &pl.tracks,
-                                            &vis_playlists,
+                                            &self.playlists,
                                             &self.covers,
                                             cur_id,
                                             is_playing,
@@ -3938,7 +4242,7 @@ impl eframe::App for UpholdApp {
                                 pending_pl_action = views::playlists::render_playlists_view(
                                     ui,
                                     &palette,
-                                    &vis_playlists,
+                                    &self.playlists,
                                     self.selected_playlist_id.as_deref(),
                                     &self.covers,
                                     cur_id,
@@ -3948,6 +4252,14 @@ impl eframe::App for UpholdApp {
                                     &mut on_rescan_local,
                                     &mut on_track_action,
                                 );
+                                if on_play_track.is_some() {
+                                    if let Some(ref pid) = self.selected_playlist_id {
+                                        if self.config.general.last_playlist_id != *pid {
+                                            self.config.general.last_playlist_id = pid.clone();
+                                            let _ = self.config.save(&self.config_path);
+                                        }
+                                    }
+                                }
                             }
                         }
                         NavView::Artists => {
@@ -4534,6 +4846,43 @@ impl eframe::App for UpholdApp {
                     }
                     });
                 });
+
+            if !is_mobile && palette.is_liquid && !palette.is_apple {
+                if let Some(cr) = liquid_central_rect {
+                    let bar_rect = egui::Rect::from_min_max(
+                        egui::pos2(cr.min.x, (cr.max.y - 84.0).max(cr.min.y)),
+                        cr.max,
+                    );
+                    egui::Area::new(egui::Id::new("liquid_player_overlay"))
+                        .order(egui::Order::Middle)
+                        .fixed_pos(bar_rect.min)
+                        .show(ctx, |ui| {
+                            ui.set_min_size(bar_rect.size());
+                            ui.set_max_size(bar_rect.size());
+                            let prev_rem_time = self.config.playback.show_remaining_time;
+                            render_player_bar(
+                                ui,
+                                &mut self.audio,
+                                &palette,
+                                &self.covers,
+                                &mut self.is_fullscreen,
+                                &mut self.is_mini_player,
+                                &mut self.show_lyrics_drawer,
+                                &mut self.show_queue_drawer,
+                                &mut self.show_audio_fx,
+                                self.sleep_timer != SleepTimerMode::Off,
+                                &mut self.config.playback.show_remaining_time,
+                                &mut on_toggle_like,
+                                &mut on_prev_next,
+                                &mut on_swap_monitor,
+                                &mut on_open_artist,
+                            );
+                            if self.config.playback.show_remaining_time != prev_rem_time {
+                                on_save_config = true;
+                            }
+                        });
+                }
+            }
 
             if is_mobile && !matches!(self.current_view, NavView::Settings | NavView::Credits) {
                 let shell = mobile::shell::render_bottom_chrome(
@@ -5348,6 +5697,43 @@ impl eframe::App for UpholdApp {
             }
         }
 
+        if let Some(yt_err) = uphold_ytdlp::ytdlp_broken_notice() {
+            let (toast_anchor, toast_offset) = if is_mobile {
+                (egui::Align2::CENTER_TOP, Vec2::new(0.0, mobile::tokens::top_safe_inset() + 56.0))
+            } else {
+                (egui::Align2::RIGHT_TOP, Vec2::new(-18.0, 68.0))
+            };
+            egui::Area::new(egui::Id::new("ytdlp_broken_toast_area"))
+                .order(egui::Order::Foreground)
+                .anchor(toast_anchor, toast_offset)
+                .show(ctx, |ui| {
+                    egui::Frame::none()
+                        .fill(palette.bg_surface)
+                        .stroke(egui::Stroke::new(1.2_f32, Color32::from_rgb(245, 158, 11)))
+                        .rounding(14.0)
+                        .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+                        .show(ui, |ui| {
+                            ui.set_max_width(if is_mobile { 320.0 } else { 420.0 });
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(yt_err)
+                                        .family(widgets::semibold())
+                                        .size(12.0)
+                                        .color(palette.text_primary),
+                                );
+                                ui.add_space(8.0);
+                                if ui.button("Sources").clicked() {
+                                    self.current_view = NavView::Settings;
+                                    uphold_ytdlp::clear_ytdlp_broken_notice();
+                                }
+                                if ui.button("✕").clicked() {
+                                    uphold_ytdlp::clear_ytdlp_broken_notice();
+                                }
+                            });
+                        });
+                });
+        }
+
         if let Some((pl_title, done, total, updated_at)) = self.preload_toast.clone() {
             let finished = done >= total;
             if finished && updated_at.elapsed() >= std::time::Duration::from_secs(5) {
@@ -5421,9 +5807,60 @@ impl eframe::App for UpholdApp {
             on_save_config = true;
         }
 
-        let want_snippet_stage = self.config.appearance.video_snippet
+        let custom_bg_path = self.config.appearance.custom_fullscreen_bg_path.trim().to_string();
+        let want_custom_bg = !custom_bg_path.is_empty() && (self.is_fullscreen || is_mobile);
+        let want_snippet_stage = !want_custom_bg
+            && self.config.appearance.video_snippet
             && (self.is_fullscreen || (is_mobile && audio_status.current_track.is_some()));
-        if want_snippet_stage {
+        if want_custom_bg {
+            let lower = custom_bg_path.to_lowercase();
+            let is_img = lower.ends_with(".png")
+                || lower.ends_with(".jpg")
+                || lower.ends_with(".jpeg")
+                || lower.ends_with(".webp")
+                || lower.ends_with(".bmp");
+            if is_img {
+                if self.music_video.enabled {
+                    self.music_video.disable();
+                }
+                let bg_cache_id = egui::Id::new("uphold_custom_fs_bg_tex");
+                let cached = ctx.data_mut(|d| {
+                    d.get_temp::<(String, Option<egui::TextureHandle>)>(bg_cache_id)
+                });
+                let tex_opt = match cached {
+                    Some((p, t)) if p == custom_bg_path => t,
+                    _ => {
+                        let loaded = image::open(&custom_bg_path).ok().map(|im| {
+                            let rgba = im.to_rgba8();
+                            let (w, h) = rgba.dimensions();
+                            let ci = egui::ColorImage::from_rgba_unmultiplied(
+                                [w as usize, h as usize],
+                                rgba.as_raw(),
+                            );
+                            ctx.load_texture("uphold_custom_fs_bg", ci, egui::TextureOptions::LINEAR)
+                        });
+                        ctx.data_mut(|d| {
+                            d.insert_temp(bg_cache_id, (custom_bg_path.clone(), loaded.clone()));
+                        });
+                        loaded
+                    }
+                };
+                views::fullscreen::set_active_video_snippet_texture(
+                    tex_opt.as_ref().map(|t| (t.id(), t.size_vec2())),
+                );
+            } else {
+                self.music_video.enabled = true;
+                self.music_video.request_local_file(&custom_bg_path);
+                let ff = resolve_bin_tool(&self.config.advanced.ffmpeg_path, "ffmpeg");
+                self.music_video.poll(ctx, &ff, 0.0, true);
+                let tex_info = if self.music_video.error.is_none() {
+                    self.music_video.texture.as_ref().map(|t| (t.id(), t.size_vec2()))
+                } else {
+                    None
+                };
+                views::fullscreen::set_active_video_snippet_texture(tex_info);
+            }
+        } else if want_snippet_stage {
             self.music_video.enabled = true;
             if let Some(ref tr) = audio_status.current_track {
                 if self.music_video.track_id != tr.id {
@@ -5455,6 +5892,46 @@ impl eframe::App for UpholdApp {
                 self.music_video.disable();
             }
             views::fullscreen::set_active_video_snippet_texture(None);
+        }
+
+        let want_apple_motion = (self.config.appearance.experimental_apple_motion || cfg!(target_os = "android"))
+            && !self.config.appearance.eco_mode
+            && !self.is_mini_player;
+        if want_apple_motion {
+            if self.current_view == NavView::ArtistDetail && !self.is_fullscreen {
+                if let Some(ref art) = self.active_artist {
+                    self.apple_motion.request_artist(&art.name);
+                } else {
+                    self.apple_motion.stop_artist();
+                }
+            } else {
+                self.apple_motion.stop_artist();
+            }
+            if self.current_view == NavView::AlbumDetail && !self.is_fullscreen {
+                if let Some(ref alb) = self.active_album {
+                    self.apple_motion.request_album(&alb.title, &alb.artist);
+                } else {
+                    self.apple_motion.stop_album();
+                }
+            } else if self.is_fullscreen {
+                if let Some(ref tr) = audio_status.current_track {
+                    let alb_name = tr
+                        .album
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&tr.title);
+                    self.apple_motion.request_album(alb_name, &tr.artist);
+                } else {
+                    self.apple_motion.stop_album();
+                }
+            } else {
+                self.apple_motion.stop_album();
+            }
+            let ff = resolve_bin_tool(&self.config.advanced.ffmpeg_path, "ffmpeg");
+            self.apple_motion.poll(ctx, &ff, true);
+        } else {
+            self.apple_motion.stop_all();
+            apple_motion::clear_active_motion();
         }
 
         feature_widgets::render_cast_speakers_modal(
@@ -5792,14 +6269,11 @@ impl eframe::App for UpholdApp {
         if on_toggle_fs {
             self.is_fullscreen = !self.is_fullscreen;
         }
-        if self.is_fullscreen != self.prev_fullscreen {
-            self.prev_fullscreen = self.is_fullscreen;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
-        }
-
         if self.is_mini_player != self.prev_mini_player {
             self.prev_mini_player = self.is_mini_player;
             if self.is_mini_player {
+                self.is_fullscreen = false;
+                self.prev_fullscreen = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(false));
@@ -5818,6 +6292,11 @@ impl eframe::App for UpholdApp {
             self.mini_topmost_frames -= 1;
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
             ctx.request_repaint();
+        }
+
+        if self.is_fullscreen != self.prev_fullscreen {
+            self.prev_fullscreen = self.is_fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.is_fullscreen));
         }
 
         if let Some(crop_rect) = self.encore_export_rect {
@@ -6115,17 +6594,26 @@ impl eframe::App for UpholdApp {
         if on_rescan_local {
             let mut dirs_to_scan = vec![self.config.storage.music_dir.clone()];
             if cfg!(target_os = "android") {
-                dirs_to_scan.push(PathBuf::from("/storage/emulated/0/Music"));
-                dirs_to_scan.push(PathBuf::from("/storage/emulated/0/Download"));
+                for extra in ["/storage/emulated/0/Music", "/storage/emulated/0/Download"] {
+                    let ep = PathBuf::from(extra);
+                    if !dirs_to_scan.iter().any(|d| d == &ep) {
+                        dirs_to_scan.push(ep);
+                    }
+                }
             }
             let tx = self.playback_tx.clone();
             let ctx_c = ctx.clone();
             std::thread::spawn(move || {
                 let mut found = Vec::new();
+                let mut seen_ids = std::collections::HashSet::new();
                 for dir in dirs_to_scan {
                     if dir.exists() {
                         if let Ok(local_files) = MetadataScanner::scan_directory(&dir) {
-                            found.extend(local_files);
+                            for tr in local_files {
+                                if seen_ids.insert(tr.id.clone()) {
+                                    found.push(tr);
+                                }
+                            }
                         }
                     }
                 }
@@ -6223,9 +6711,8 @@ impl eframe::App for UpholdApp {
             let dt = now.duration_since(prev).as_secs_f32();
             if dt > 0.0005 && dt < 0.5 {
                 let ms = dt * 1000.0;
-                let fps = 1.0 / dt;
                 self.ms_ema = self.ms_ema * 0.88 + ms * 0.12;
-                self.fps_ema = self.fps_ema * 0.88 + fps * 0.12;
+                self.fps_ema = if self.ms_ema > 0.05 { 1000.0 / self.ms_ema } else { 0.0 };
             }
         }
         self.last_frame_instant = Some(now);
@@ -6339,7 +6826,12 @@ impl UpholdApp {
         let is_repeat = self.audio.is_repeat();
         let is_shuffle = self.audio.is_shuffle();
         let palette = ThemePalette::from_config(&self.config.appearance);
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("uphold_was_minimized"))).unwrap_or(false) {
+            ctx.request_repaint();
+        }
         let simple_mode = self.config.appearance.simple_mode;
+        widgets::set_wavy_progress_enabled(self.config.appearance.wavy_progress_bar);
+        widgets::preload_all_fonts_async(ctx, self.config.appearance.theme == theme::ThemeMode::Pixel);
         let ppp = ctx.pixels_per_point().max(0.5);
 
         let (action, init_w, init_h, init_x) = {
@@ -6364,15 +6856,28 @@ impl UpholdApp {
                     sh.state.phase = IslandPhase::Peek;
                 }
             }
-            if sh.state.cached_monitor_w_px <= 100.0 || (now - sh.state.cached_monitor_w_at) > 5.0 {
-                sh.state.cached_monitor_w_px = platform::primary_monitor_width_px();
+            if sh.state.cached_monitor_w_px <= 100.0 || (now - sh.state.cached_monitor_w_at) > 0.5 {
+                let (ml, mt, mw) = platform::current_window_monitor_rect_px();
+                sh.state.cached_monitor_left_px = ml;
+                sh.state.cached_monitor_top_px = mt;
+                sh.state.cached_monitor_w_px = mw;
                 sh.state.cached_monitor_w_at = now;
             }
-            let monitor_w = if sh.state.cached_monitor_w_px > 100.0 {
-                sh.state.cached_monitor_w_px / ppp
+            let (monitor_left, monitor_top, monitor_w) = if sh.state.cached_monitor_w_px > 100.0 {
+                (
+                    sh.state.cached_monitor_left_px / ppp,
+                    sh.state.cached_monitor_top_px / ppp,
+                    sh.state.cached_monitor_w_px / ppp,
+                )
             } else {
-                ctx.input(|i| i.viewport().monitor_size.map(|s| s.x)).unwrap_or(1920.0)
+                (
+                    0.0,
+                    0.0,
+                    ctx.input(|i| i.viewport().monitor_size.map(|s| s.x)).unwrap_or(1920.0),
+                )
             };
+            sh.monitor_left = monitor_left;
+            sh.monitor_top = monitor_top;
             sh.monitor_w = monitor_w;
             sh.status = Some(status.clone());
             sh.cover = cover;
@@ -6393,9 +6898,10 @@ impl UpholdApp {
                 IslandPhase::Peek => 1.0,
                 IslandPhase::Expanded => 2.0,
             });
-            let x = ((monitor_w - w) * 0.5).max(0.0).round();
+            let x = (monitor_left + (monitor_w - w) * 0.5).round();
+            let y = (monitor_top + ISLAND_TOP_MARGIN).round();
             let act = std::mem::replace(&mut sh.pending_action, DynamicIslandAction::None);
-            (act, w, h, x)
+            (act, w, h, (x, y))
         };
 
         let builder = egui::ViewportBuilder::default()
@@ -6405,11 +6911,12 @@ impl UpholdApp {
             .with_always_on_top()
             .with_taskbar(false)
             .with_resizable(false)
-            .with_position(egui::pos2(init_x, ISLAND_TOP_MARGIN))
+            .with_position(egui::pos2(init_x.0, init_x.1))
             .with_inner_size(egui::vec2(init_w, init_h));
 
         let shared_arc = std::sync::Arc::clone(&self.dynamic_island);
         let main_ctx = ctx.clone();
+        let island_fps_val = self.config.appearance.island_fps.clamp(5, 120);
 
         ctx.show_viewport_deferred(island_id, builder, move |ictx, _class| {
             let mut sh = shared_arc.lock();
@@ -6444,8 +6951,8 @@ impl UpholdApp {
             );
             let (cur_w, cur_h, cur_r) = island_dims_for_phase(phase_f);
             let ppp_i = ictx.pixels_per_point().max(0.5);
-            let pos_x = ((sh.monitor_w - cur_w) * 0.5).max(0.0).round();
-            let pos_y = ISLAND_TOP_MARGIN;
+            let pos_x = (sh.monitor_left + (sh.monitor_w - cur_w) * 0.5).round();
+            let pos_y = (sh.monitor_top + ISLAND_TOP_MARGIN).round();
             let radius_px = (cur_r * ppp_i).round() as i32;
             let phys_cur_w = (cur_w * ppp_i).round() as i32;
             let phys_cur_h = (cur_h * ppp_i).round() as i32;
@@ -6541,18 +7048,22 @@ impl UpholdApp {
                 }
             }
 
+            let island_dur = std::time::Duration::from_micros(
+                (1_000_000u64 / island_fps_val as u64).max(4000),
+            );
             if (phase_f - target_phase_f).abs() > 0.01
                 || hov_out
                 || effective_phase == IslandPhase::Expanded
                 || now_i < sh.state.peek_until
             {
-                ictx.request_repaint_after(std::time::Duration::from_millis(33));
+                ictx.request_repaint_after(island_dur);
             } else if is_playing_i {
-                ictx.request_repaint_after(std::time::Duration::from_millis(if simple_mode_i { 140 } else { 80 }));
+                let min_idle = std::time::Duration::from_millis(if simple_mode_i { 250 } else { 180 });
+                ictx.request_repaint_after(island_dur.max(min_idle));
             } else if sh.hidden_to_tray {
-                ictx.request_repaint_after(std::time::Duration::from_millis(500));
+                ictx.request_repaint_after(island_dur.max(std::time::Duration::from_millis(500)));
             } else {
-                ictx.request_repaint_after(std::time::Duration::from_millis(400));
+                ictx.request_repaint_after(island_dur.max(std::time::Duration::from_millis(400)));
             }
         });
 
@@ -6681,12 +7192,17 @@ fn render_mini_player_view(
     let screen_rect = ui.max_rect();
     let painter = ui.painter().clone();
     let time = ui.input(|i| i.time);
-    let speed = if is_playing { 1.45 } else { 0.45 };
-    let t = time * speed;
+    let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05) as f64;
+    let phase_id = egui::Id::new("uphold_mini_orb_phase");
+    let mut t: f64 = ui.ctx().data_mut(|d| d.get_temp(phase_id).unwrap_or(0.0));
+    if is_playing {
+        t += dt * 1.45;
+        ui.ctx().data_mut(|d| d.insert_temp(phase_id, t));
+    }
 
     let base_bg = widgets::mix(cover_pal[0], palette.bg_base, 0.72);
     let card_painter = painter.with_clip_rect(screen_rect);
-    card_painter.rect_filled(screen_rect, 20.0, base_bg);
+    card_painter.rect_filled(screen_rect, 0.0, base_bg);
 
     let orb_scale = screen_rect.width().max(screen_rect.height()) * 0.65;
     let orb_specs = [
@@ -6703,18 +7219,21 @@ fn render_mini_player_view(
         widgets::radial_glow(&card_painter, c, rad, widgets::with_alpha(col, alpha));
     }
 
-    card_painter.rect_filled(screen_rect, 20.0, Color32::from_black_alpha(if palette.is_liquid { 58 } else { 92 }));
+    card_painter.rect_filled(screen_rect, 0.0, Color32::from_black_alpha(if palette.is_liquid { 48 } else { 92 }));
     if palette.is_liquid {
-        liquid_glass::paint_liquid_group(
+        let mut mini_mat = liquid_glass::LiquidGlassMaterial::dock();
+        mini_mat.roughness = 0.62;
+        mini_mat.tint = [0.0, 0.0, 0.0, 0.0];
+        mini_mat.adaptive_tint = false;
+        liquid_glass::paint_liquid_glass(
             &painter,
             screen_rect,
-            &[liquid_glass::GlassPrim::rounded(screen_rect, 20.0)],
+            &[liquid_glass::GlassPrim::rounded(screen_rect, 0.0)],
             0.0,
+            &mini_mat,
             false,
             0.0,
         );
-    } else {
-        painter.rect_stroke(screen_rect.shrink(0.5), 20.0, egui::Stroke::new(1.0_f32, Color32::from_white_alpha(32)));
     }
     let is_light_bg = false;
     let fg_primary = if is_light_bg { Color32::from_rgb(16, 18, 24) } else { Color32::WHITE };
@@ -6767,14 +7286,16 @@ fn render_mini_player_view(
                     *is_fullscreen = true;
                 }
 
-                ui.add_space(4.0);
-                let (mon_r, mon_resp) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), egui::Sense::click());
-                if mon_resp.hovered() {
-                    ui.painter().circle_filled(mon_r.center(), 13.0, Color32::from_white_alpha(24));
-                }
-                widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(mon_r.center(), Vec2::new(12.0, 12.0)), widgets::Icon::Monitor, fg_secondary);
-                if mon_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Move to next monitor (Ctrl+M)").clicked() {
-                    *on_swap_monitor = true;
+                if platform::monitor_count() > 1 {
+                    ui.add_space(4.0);
+                    let (mon_r, mon_resp) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), egui::Sense::click());
+                    if mon_resp.hovered() {
+                        ui.painter().circle_filled(mon_r.center(), 13.0, Color32::from_white_alpha(24));
+                    }
+                    widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(mon_r.center(), Vec2::new(12.0, 12.0)), widgets::Icon::Monitor, fg_secondary);
+                    if mon_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Move to next monitor (Ctrl+M)").clicked() {
+                        *on_swap_monitor = true;
+                    }
                 }
             });
         });
@@ -6812,8 +7333,9 @@ fn render_mini_player_view(
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(22.0);
                     let (heart_r, heart_resp) = ui.allocate_exact_size(Vec2::new(28.0, 28.0), egui::Sense::click());
+                    let h_icon = if track.liked { widgets::Icon::HeartFilled } else { widgets::Icon::Heart };
                     let h_col = if track.liked { tint } else { fg_dim };
-                    widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(heart_r.center(), Vec2::new(15.0, 15.0)), widgets::Icon::Heart, h_col);
+                    widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(heart_r.center(), Vec2::new(15.0, 15.0)), h_icon, h_col);
                     if heart_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         *on_toggle_like = Some(track.id.clone());
                     }
@@ -7004,34 +7526,11 @@ fn render_mini_player_view(
             let next_sq = liquid_glass::spring_squash(ui, next_resp.id.with("sq"), next_resp.is_pointer_button_down_on(), next_resp.hovered());
             let rep_sq = liquid_glass::spring_squash(ui, rep_resp.id.with("sq"), rep_resp.is_pointer_button_down_on(), rep_resp.hovered());
 
-            if palette.is_liquid {
-                let c_shuf = liquid_glass::squash_rect(shuf_r, shuf_sq);
-                let c_prev = liquid_glass::squash_rect(prev_r, prev_sq);
-                let c_play = liquid_glass::squash_rect(play_r, play_sq);
-                let c_next = liquid_glass::squash_rect(next_r, next_sq);
-                let c_rep = liquid_glass::squash_rect(rep_r, rep_sq);
-                let grp_bounds = c_shuf.union(c_prev).union(c_play).union(c_next).union(c_rep);
-                liquid_glass::paint_liquid_group(
-                    ui.painter(),
-                    grp_bounds,
-                    &[
-                        liquid_glass::GlassPrim::circle(c_shuf.center(), c_shuf.width() * 0.5),
-                        liquid_glass::GlassPrim::circle(c_prev.center(), c_prev.width() * 0.5),
-                        liquid_glass::GlassPrim::circle(c_play.center(), c_play.width() * 0.5 + 2.0),
-                        liquid_glass::GlassPrim::circle(c_next.center(), c_next.width() * 0.5),
-                        liquid_glass::GlassPrim::circle(c_rep.center(), c_rep.width() * 0.5),
-                    ],
-                    14.0,
-                    shuf_resp.hovered() || prev_resp.hovered() || play_resp.hovered() || next_resp.hovered() || rep_resp.hovered(),
-                    shuf_sq.max(prev_sq).max(play_sq).max(next_sq).max(rep_sq).max(0.0),
-                );
-            }
-
             let shuf_on = audio.is_shuffle();
             let shuf_hov = ui.ctx().animate_bool_with_time(shuf_resp.id.with("hov"), shuf_resp.hovered(), 0.14);
             let shuf_s = 1.0 + 0.08 * shuf_hov - 0.14 * shuf_sq.max(0.0);
-            if !palette.is_liquid && shuf_hov > 0.01 {
-                ui.painter().circle_filled(shuf_r.center(), 14.0 * shuf_s, Color32::from_white_alpha((22.0 * shuf_hov) as u8));
+            if shuf_hov > 0.01 {
+                ui.painter().circle_filled(shuf_r.center(), 14.0 * shuf_s, Color32::from_white_alpha((20.0 * shuf_hov) as u8));
             }
             widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(shuf_r.center(), Vec2::new(13.5 * shuf_s, 13.5 * shuf_s)), widgets::Icon::Shuffle, if shuf_on { tint } else { fg_dim });
             if shuf_on {
@@ -7043,8 +7542,8 @@ fn render_mini_player_view(
 
             let prev_hov = ui.ctx().animate_bool_with_time(prev_resp.id.with("hov"), prev_resp.hovered(), 0.14);
             let prev_s = 1.0 + 0.08 * prev_hov - 0.14 * prev_sq.max(0.0);
-            if !palette.is_liquid && prev_hov > 0.01 {
-                ui.painter().circle_filled(prev_r.center(), 16.0 * prev_s, Color32::from_white_alpha((24.0 * prev_hov) as u8));
+            if prev_hov > 0.01 {
+                ui.painter().circle_filled(prev_r.center(), 16.0 * prev_s, Color32::from_white_alpha((22.0 * prev_hov) as u8));
             }
             widgets::click_ripple(ui, prev_resp.id, prev_r.center(), 14.0, fg_primary, prev_resp.clicked());
             widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(prev_r.center(), Vec2::new(14.0 * prev_s, 14.0 * prev_s)), widgets::Icon::Prev, fg_primary);
@@ -7065,8 +7564,8 @@ fn render_mini_player_view(
 
             let next_hov = ui.ctx().animate_bool_with_time(next_resp.id.with("hov"), next_resp.hovered(), 0.14);
             let next_s = 1.0 + 0.08 * next_hov - 0.14 * next_sq.max(0.0);
-            if !palette.is_liquid && next_hov > 0.01 {
-                ui.painter().circle_filled(next_r.center(), 16.0 * next_s, Color32::from_white_alpha((24.0 * next_hov) as u8));
+            if next_hov > 0.01 {
+                ui.painter().circle_filled(next_r.center(), 16.0 * next_s, Color32::from_white_alpha((22.0 * next_hov) as u8));
             }
             widgets::click_ripple(ui, next_resp.id, next_r.center(), 14.0, fg_primary, next_resp.clicked());
             widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(next_r.center(), Vec2::new(14.0 * next_s, 14.0 * next_s)), widgets::Icon::Next, fg_primary);
@@ -7077,8 +7576,8 @@ fn render_mini_player_view(
             let rep_on = audio.is_repeat();
             let rep_hov = ui.ctx().animate_bool_with_time(rep_resp.id.with("hov"), rep_resp.hovered(), 0.14);
             let rep_s = 1.0 + 0.08 * rep_hov - 0.14 * rep_sq.max(0.0);
-            if !palette.is_liquid && rep_hov > 0.01 {
-                ui.painter().circle_filled(rep_r.center(), 14.0 * rep_s, Color32::from_white_alpha((22.0 * rep_hov) as u8));
+            if rep_hov > 0.01 {
+                ui.painter().circle_filled(rep_r.center(), 14.0 * rep_s, Color32::from_white_alpha((20.0 * rep_hov) as u8));
             }
             widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(rep_r.center(), Vec2::new(13.5 * rep_s, 13.5 * rep_s)), widgets::Icon::Repeat, if rep_on { tint } else { fg_dim });
             if rep_on {
@@ -7110,7 +7609,7 @@ fn render_mini_player_view(
                 audio.toggle_mute();
             }
             let cur_vol = if status.is_muted { 0.0 } else { status.volume };
-            if let Some(new_v) = widgets::seek_bar(ui, vol_slider_w, cur_vol, fg_primary, track_rail) {
+            if let Some(new_v) = widgets::volume_bar(ui, vol_slider_w, cur_vol, tint, track_rail) {
                 audio.set_volume(new_v);
             }
             ui.label(
@@ -7149,11 +7648,13 @@ fn render_inline_lyrics_drawer(
     let drawer_rect = ui.max_rect();
     if palette.is_liquid {
         let glass_rect = drawer_rect.shrink2(Vec2::new(6.0, 8.0));
-        liquid_glass::paint_liquid_group(
+        let pop_mat = liquid_glass::LiquidGlassMaterial::popover();
+        liquid_glass::paint_liquid_glass(
             ui.painter(),
             glass_rect,
             &[liquid_glass::GlassPrim::rounded(glass_rect, 20.0)],
             0.0,
+            &pop_mat,
             false,
             0.0,
         );
@@ -7722,21 +8223,52 @@ fn render_updated_modal(
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             let (r, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(190));
+            ui.painter().rect_filled(
+                r,
+                0.0,
+                Color32::from_black_alpha(if palette.is_liquid { 115 } else { 190 }),
+            );
         });
 
     let card_w = (screen.width() - 32.0).clamp(280.0, 480.0);
+    let h_id = egui::Id::new("uphold_updated_card_h");
+    let prev_h: f32 = ctx.data(|d| d.get_temp::<f32>(h_id).unwrap_or(176.0));
+    let rounding = if palette.is_liquid { 22.0 } else { 20.0 };
     egui::Area::new(egui::Id::new("uphold_updated_card"))
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            egui::Frame::none()
-                .fill(palette.bg_card)
-                .stroke(egui::Stroke::new(1.2_f32, widgets::with_alpha(palette.accent, 110)))
-                .rounding(20.0)
+            let frame_resp = egui::Frame::none()
+                .fill(if palette.is_liquid { Color32::TRANSPARENT } else { palette.bg_card })
+                .stroke(if palette.is_liquid {
+                    egui::Stroke::NONE
+                } else {
+                    egui::Stroke::new(1.2_f32, widgets::with_alpha(palette.accent, 110))
+                })
+                .rounding(rounding)
                 .inner_margin(egui::Margin::symmetric(24.0, 22.0))
                 .show(ui, |ui| {
+                    if palette.is_liquid {
+                        let origin = ui.cursor().min - egui::vec2(24.0, 22.0);
+                        let bg_r = egui::Rect::from_min_size(origin, egui::vec2(card_w, prev_h));
+                        let mat = liquid_glass::LiquidGlassMaterial::popover();
+                        liquid_glass::paint_liquid_glass(
+                            ui.painter(),
+                            bg_r,
+                            &[liquid_glass::GlassPrim::rounded(bg_r, rounding)],
+                            0.0,
+                            &mat,
+                            false,
+                            0.0,
+                        );
+                        ui.painter().rect_filled(
+                            bg_r,
+                            rounding,
+                            Color32::from_rgba_unmultiplied(10, 14, 24, 96),
+                        );
+                    }
                     ui.set_width(card_w - 48.0);
+                    ui.set_max_width(card_w - 48.0);
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new("UPHOLD was updated")
@@ -7746,9 +8278,18 @@ fn render_updated_modal(
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             egui::Frame::none()
-                                .fill(widgets::with_alpha(palette.accent, 36))
-                                .rounding(8.0)
-                                .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+                                .fill(if palette.is_liquid {
+                                    widgets::with_alpha(palette.accent, 44)
+                                } else {
+                                    widgets::with_alpha(palette.accent, 36)
+                                })
+                                .stroke(if palette.is_liquid {
+                                    egui::Stroke::new(1.0_f32, widgets::with_alpha(palette.accent, 90))
+                                } else {
+                                    egui::Stroke::NONE
+                                })
+                                .rounding(9.0)
+                                .inner_margin(egui::Margin::symmetric(9.0, 4.0))
                                 .show(ui, |ui| {
                                     ui.label(
                                         egui::RichText::new(format!("v{}", version))
@@ -7770,9 +8311,20 @@ fn render_updated_modal(
                     if *show_whats_new {
                         ui.add_space(12.0);
                         egui::Frame::none()
-                            .fill(palette.bg_surface)
-                            .stroke(egui::Stroke::new(1.0_f32, palette.border))
-                            .rounding(12.0)
+                            .fill(if palette.is_liquid {
+                                Color32::from_rgba_unmultiplied(8, 12, 22, 112)
+                            } else {
+                                palette.bg_surface
+                            })
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                if palette.is_liquid {
+                                    Color32::from_rgba_unmultiplied(210, 238, 255, 36)
+                                } else {
+                                    palette.border
+                                },
+                            ))
+                            .rounding(14.0)
                             .inner_margin(egui::Margin::symmetric(12.0, 10.0))
                             .show(ui, |ui| {
                                 egui::ScrollArea::vertical()
@@ -7797,7 +8349,11 @@ fn render_updated_modal(
                             if *show_whats_new { "Hide What's New" } else { "Check what's new" },
                             egui::vec2(btn_w, 38.0),
                             11.0,
-                            palette.bg_surface,
+                            if palette.is_liquid {
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 20)
+                            } else {
+                                palette.bg_surface
+                            },
                             palette.text_primary,
                             palette.accent,
                             false,
@@ -7826,6 +8382,7 @@ fn render_updated_modal(
                         }
                     });
                 });
+            ctx.data_mut(|d| d.insert_temp(h_id, frame_resp.response.rect.height()));
         });
 }
 
@@ -8033,16 +8590,16 @@ fn render_create_playlist_modal(
         .fixed_pos(modal_rect.min)
         .show(ctx, |ui| {
             if palette.is_liquid {
-                crate::liquid_glass::paint_liquid_group(
+                let pop_mat = crate::liquid_glass::LiquidGlassMaterial::popover();
+                crate::liquid_glass::paint_liquid_glass(
                     ui.painter(),
                     modal_rect,
                     &[crate::liquid_glass::GlassPrim::rounded(modal_rect, 22.0)],
                     0.0,
+                    &pop_mat,
                     true,
                     0.0,
                 );
-                ui.painter().rect_filled(modal_rect, 22.0, egui::Color32::from_rgba_unmultiplied(12, 16, 30, (205.0 * ease) as u8));
-                ui.painter().rect_stroke(modal_rect, 22.0, egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha((32.0 * ease) as u8)));
             } else {
                 ui.painter().rect_filled(
                     modal_rect.translate(egui::vec2(0.0, 10.0)),
@@ -8382,6 +8939,16 @@ fn render_create_playlist_modal(
                                     palette.text_secondary,
                                 );
                             }
+                        } else if status.is_none() {
+                            ui.add_space(12.0);
+                            let tip_h = (inner.max.y - ui.cursor().min.y - 54.0).clamp(84.0, 148.0);
+                            let (tr, _) = ui.allocate_exact_size(egui::vec2(iw, tip_h), egui::Sense::hover());
+                            ui.painter().rect_filled(tr, 12.0, egui::Color32::from_white_alpha(8));
+                            ui.painter().rect_stroke(tr, 12.0, egui::Stroke::new(1.0_f32, palette.border));
+                            widgets::text_fit(ui.painter(), egui::pos2(tr.min.x + 14.0, tr.min.y + 14.0), iw - 28.0, "Import from any link or playlist file", egui::FontId::new(13.5, widgets::semibold()), palette.text_primary);
+                            widgets::text_fit(ui.painter(), egui::pos2(tr.min.x + 14.0, tr.min.y + 38.0), iw - 28.0, "• Paste a public Spotify, Apple Music, YouTube, Deezer, or TIDAL playlist URL", egui::FontId::proportional(11.5), palette.text_secondary);
+                            widgets::text_fit(ui.painter(), egui::pos2(tr.min.x + 14.0, tr.min.y + 58.0), iw - 28.0, "• Or load .uphold, .m3u, .m3u8, .csv, or .json files from your computer", egui::FontId::proportional(11.5), palette.text_secondary);
+                            widgets::text_fit(ui.painter(), egui::pos2(tr.min.x + 14.0, tr.min.y + 78.0), iw - 28.0, "• Tracks are matched automatically with covers and lyrics ready", egui::FontId::proportional(11.5), palette.text_dim);
                         }
 
                         let rem_h = (inner.max.y - ui.cursor().min.y - 44.0).max(8.0);
@@ -8416,4 +8983,231 @@ fn render_create_playlist_modal(
         d.insert_temp(status_id, status);
         d.insert_temp(sess_id, session);
     });
+}
+
+#[cfg(target_os = "windows")]
+fn sample_process_cpu_pct() -> f32 {
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    impl FileTime {
+        fn to_u64(self) -> u64 {
+            ((self.high as u64) << 32) | (self.low as u64)
+        }
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn GetProcessTimes(
+            h_process: isize,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+    struct CpuSampleState {
+        last_at: std::time::Instant,
+        last_cpu_100ns: u64,
+        cached_pct: f32,
+        cores: f32,
+    }
+    static STATE: std::sync::OnceLock<std::sync::Mutex<CpuSampleState>> = std::sync::OnceLock::new();
+    let cell = STATE.get_or_init(|| {
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get().max(1) as f32)
+            .unwrap_or(4.0);
+        std::sync::Mutex::new(CpuSampleState {
+            last_at: std::time::Instant::now(),
+            last_cpu_100ns: 0,
+            cached_pct: 0.0,
+            cores,
+        })
+    });
+    let Ok(mut st) = cell.try_lock() else {
+        return 0.0;
+    };
+    let elapsed = st.last_at.elapsed();
+    if elapsed < std::time::Duration::from_millis(300) {
+        return st.cached_pct;
+    }
+    let mut c = FileTime::default();
+    let mut e = FileTime::default();
+    let mut k = FileTime::default();
+    let mut u = FileTime::default();
+    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) } != 0;
+    if ok {
+        let total = k.to_u64().saturating_add(u.to_u64());
+        if st.last_cpu_100ns > 0 {
+            let d_cpu = total.saturating_sub(st.last_cpu_100ns) as f32;
+            let d_wall_100ns = elapsed.as_secs_f32() * 10_000_000.0;
+            if d_wall_100ns > 1.0 {
+                st.cached_pct = ((d_cpu / (d_wall_100ns * st.cores)) * 100.0).clamp(0.0, 100.0);
+            }
+        }
+        st.last_cpu_100ns = total;
+        st.last_at = std::time::Instant::now();
+    }
+    st.cached_pct
+}
+
+#[cfg(not(target_os = "windows"))]
+fn sample_process_cpu_pct() -> f32 {
+    0.0
+}
+
+#[cfg(target_os = "windows")]
+fn sample_process_gpu_pct() -> f32 {
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct PdhFmtCounterValueItem {
+        sz_name: *mut u16,
+        status: u32,
+        double_value: f64,
+    }
+    #[link(name = "pdh")]
+    extern "system" {
+        fn PdhOpenQueryW(data_source: *const u16, user_data: usize, query: *mut isize) -> i32;
+        fn PdhAddEnglishCounterW(query: isize, full_path: *const u16, user_data: usize, counter: *mut isize) -> i32;
+        fn PdhCollectQueryData(query: isize) -> i32;
+        fn PdhGetFormattedCounterArrayW(
+            counter: isize,
+            format: u32,
+            buf_size: *mut u32,
+            item_count: *mut u32,
+            items: *mut PdhFmtCounterValueItem,
+        ) -> i32;
+    }
+    struct GpuSampleState {
+        query: isize,
+        counter: isize,
+        last_at: std::time::Instant,
+        cached_pct: f32,
+    }
+    static GPU_STATE: std::sync::OnceLock<std::sync::Mutex<GpuSampleState>> = std::sync::OnceLock::new();
+    let cell = GPU_STATE.get_or_init(|| {
+        let mut query: isize = 0;
+        let mut counter: isize = 0;
+        unsafe {
+            if PdhOpenQueryW(std::ptr::null(), 0, &mut query) == 0 && query != 0 {
+                let path_str = format!("\\GPU Engine(*pid_{}_*)\\Utilization Percentage", std::process::id());
+                let path_w: Vec<u16> = path_str.encode_utf16().chain(std::iter::once(0)).collect();
+                if PdhAddEnglishCounterW(query, path_w.as_ptr(), 0, &mut counter) == 0 {
+                    let _ = PdhCollectQueryData(query);
+                }
+            }
+        }
+        std::sync::Mutex::new(GpuSampleState {
+            query,
+            counter,
+            last_at: std::time::Instant::now(),
+            cached_pct: 0.0,
+        })
+    });
+    let Ok(mut st) = cell.lock() else { return 0.0 };
+    if st.query == 0 || st.counter == 0 {
+        return 0.0;
+    }
+    let now = std::time::Instant::now();
+    if now.duration_since(st.last_at) < std::time::Duration::from_millis(500) {
+        return st.cached_pct;
+    }
+    st.last_at = now;
+    unsafe {
+        if PdhCollectQueryData(st.query) != 0 {
+            return st.cached_pct;
+        }
+        let mut buf_size: u32 = 0;
+        let mut count: u32 = 0;
+        let _ = PdhGetFormattedCounterArrayW(st.counter, 0x0000_0200, &mut buf_size, &mut count, std::ptr::null_mut());
+        if buf_size > 0 {
+            let mut buf = vec![0u8; buf_size as usize];
+            if PdhGetFormattedCounterArrayW(
+                st.counter,
+                0x0000_0200,
+                &mut buf_size,
+                &mut count,
+                buf.as_mut_ptr() as *mut PdhFmtCounterValueItem,
+            ) == 0
+            {
+                let items = std::slice::from_raw_parts(buf.as_ptr() as *const PdhFmtCounterValueItem, count as usize);
+                let sum: f64 = items
+                    .iter()
+                    .filter(|it| it.status == 0 && it.double_value.is_finite())
+                    .map(|it| it.double_value)
+                    .sum();
+                st.cached_pct = (sum as f32).clamp(0.0, 100.0);
+            }
+        }
+    }
+    st.cached_pct
+}
+
+#[cfg(not(target_os = "windows"))]
+fn sample_process_gpu_pct() -> f32 {
+    0.0
+}
+
+#[cfg(target_os = "windows")]
+fn sample_process_ram_mb() -> Option<f32> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(
+            process: isize,
+            ppsmemcounters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+    struct RamSampleState {
+        last_at: std::time::Instant,
+        cached_mb: f32,
+    }
+    static RAM_STATE: std::sync::OnceLock<std::sync::Mutex<RamSampleState>> = std::sync::OnceLock::new();
+    let cell = RAM_STATE.get_or_init(|| {
+        std::sync::Mutex::new(RamSampleState {
+            last_at: std::time::Instant::now() - std::time::Duration::from_secs(1),
+            cached_mb: 0.0,
+        })
+    });
+    let Ok(mut st) = cell.try_lock() else {
+        return None;
+    };
+    if st.last_at.elapsed() < std::time::Duration::from_millis(500) {
+        return None;
+    }
+    let mut pmc = ProcessMemoryCounters {
+        cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+        ..Default::default()
+    };
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) } != 0;
+    st.last_at = std::time::Instant::now();
+    if ok {
+        st.cached_mb = pmc.working_set_size as f32 / (1024.0 * 1024.0);
+        Some(st.cached_mb)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn sample_process_ram_mb() -> Option<f32> {
+    None
 }

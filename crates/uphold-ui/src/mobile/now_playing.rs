@@ -123,48 +123,54 @@ fn paint_mobile_bar_surface(
 ) {
     match bar_style {
         uphold_core::models::CustomBarStyle::FloatingPill => {
-            if t.is_liquid || !t.is_light {
-                crate::liquid_glass::paint_liquid_group(
+            if t.is_liquid {
+                let mat = crate::liquid_glass::LiquidGlassMaterial::dock();
+                crate::liquid_glass::paint_liquid_glass(
                     p,
                     rect,
                     &[crate::liquid_glass::GlassPrim::rounded(rect, 28.0)],
                     0.0,
+                    &mat,
                     false,
                     0.0,
                 );
-            }
-            let frost = if t.is_light {
-                Color32::from_rgba_unmultiplied(245, 247, 252, 206)
             } else {
-                Color32::from_rgba_unmultiplied(12, 16, 28, 174)
-            };
-            p.rect_filled(rect, 28.0, frost);
-            p.rect_stroke(rect, 28.0, Stroke::new(1.0_f32, Color32::from_white_alpha(44)));
+                let frost = if t.is_light {
+                    Color32::from_rgba_unmultiplied(245, 247, 252, 206)
+                } else {
+                    Color32::from_rgba_unmultiplied(12, 16, 28, 174)
+                };
+                p.rect_filled(rect, 28.0, frost);
+                p.rect_stroke(rect, 28.0, Stroke::new(1.0_f32, Color32::from_white_alpha(44)));
+            }
         }
         uphold_core::models::CustomBarStyle::Docked => {
-            if t.is_liquid && !t.is_light {
-                crate::liquid_glass::paint_liquid_group(
+            if t.is_liquid {
+                let mat = crate::liquid_glass::LiquidGlassMaterial::dock();
+                crate::liquid_glass::paint_liquid_glass(
                     p,
                     rect,
                     &[crate::liquid_glass::GlassPrim::rounded(rect, 0.0)],
                     0.0,
+                    &mat,
                     false,
                     0.0,
                 );
+            } else {
+                p.rect_filled(
+                    rect,
+                    0.0,
+                    if t.is_light {
+                        Color32::from_rgba_unmultiplied(245, 246, 250, 232)
+                    } else {
+                        Color32::from_rgba_unmultiplied(10, 12, 18, 212)
+                    },
+                );
+                p.line_segment(
+                    [pos2(rect.min.x, rect.min.y), pos2(rect.max.x, rect.min.y)],
+                    Stroke::new(1.0_f32, Color32::from_white_alpha(36)),
+                );
             }
-            p.rect_filled(
-                rect,
-                0.0,
-                if t.is_light {
-                    Color32::from_rgba_unmultiplied(245, 246, 250, 232)
-                } else {
-                    Color32::from_rgba_unmultiplied(10, 12, 18, 212)
-                },
-            );
-            p.line_segment(
-                [pos2(rect.min.x, rect.min.y), pos2(rect.max.x, rect.min.y)],
-                Stroke::new(1.0_f32, Color32::from_white_alpha(36)),
-            );
         }
         uphold_core::models::CustomBarStyle::Minimal => {
             p.line_segment(

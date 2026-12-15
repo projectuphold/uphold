@@ -1,6 +1,6 @@
 use chrono::Timelike;
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Response, Sense, Ui};
-use uphold_core::models::Track;
+use uphold_core::models::{Playlist, Track};
 use crate::covers::CoverManager;
 use crate::theme::ThemePalette;
 use crate::widgets::{self, Icon};
@@ -16,9 +16,12 @@ pub fn render_home_view(
     recently_played: &[Track],
     featured_tracks: &[Track],
     top_picks: &[Track],
+    playlists: &[Playlist],
+    last_playlist_id: &str,
     covers: &CoverManager,
     on_play_track: &mut Option<Track>,
     on_play_queue: &mut Option<Vec<Track>>,
+    on_open_playlist: &mut Option<String>,
     on_toggle_fullscreen: &mut bool,
     on_open_encore: &mut bool,
 ) {
@@ -62,27 +65,33 @@ pub fn render_home_view(
                 _ => crate::i18n::t("Good evening"),
             };
             let render_encore_pill = |ui: &mut Ui, on_open_encore: &mut bool| {
-                let (rect, resp) = ui.allocate_exact_size(vec2(104.0, 32.0), Sense::click());
-                let fb = widgets::button_feedback(ui, &resp, rect.center(), 28.0, Color32::WHITE);
+                let (rect, resp) = ui.allocate_exact_size(vec2(108.0, 34.0), Sense::click());
+                let fb = widgets::button_feedback(ui, &resp, rect.center(), 28.0, palette.accent);
                 let dr = Rect::from_center_size(rect.center(), rect.size() * fb);
-                let fill = if resp.hovered() {
-                    widgets::mix(palette.accent, Color32::WHITE, 0.12)
-                } else {
-                    widgets::with_alpha(palette.accent, 225)
-                };
-                ui.painter().rect_filled(dr, dr.height() * 0.5, fill);
+                widgets::glass_surface(
+                    ui.painter(),
+                    dr,
+                    dr.height() * 0.5,
+                    resp.hovered(),
+                    palette.is_liquid,
+                    widgets::mix(palette.bg_card, palette.accent, if resp.hovered() { 0.34 } else { 0.22 }),
+                    widgets::with_alpha(palette.accent, if resp.hovered() { 190 } else { 120 }),
+                );
+                if !palette.is_liquid {
+                    ui.painter().rect_stroke(dr, dr.height() * 0.5, egui::Stroke::new(1.0_f32, widgets::with_alpha(palette.accent, 140)));
+                }
                 widgets::paint_icon(
                     ui.painter(),
                     Rect::from_center_size(pos2(dr.min.x + 22.0 * fb, dr.center().y), vec2(13.0, 13.0) * fb),
                     Icon::Stats,
-                    Color32::WHITE,
+                    palette.accent,
                 );
                 ui.painter().text(
-                    pos2(dr.min.x + 36.0 * fb, dr.center().y),
+                    pos2(dr.min.x + 38.0 * fb, dr.center().y),
                     Align2::LEFT_CENTER,
                     "Encore",
                     FontId::new(13.0 * fb, widgets::semibold()),
-                    Color32::WHITE,
+                    palette.text_primary,
                 );
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     *on_open_encore = true;
@@ -120,7 +129,26 @@ pub fn render_home_view(
             ui.add_space(if pad < 24.0 { 18.0 } else { 24.0 });
 
             if let Some(track) = &hero_track {
-                hero(ui, palette, covers, track, tint, pad, content_w, on_play_track, on_toggle_fullscreen);
+                let mut hero_play_clicked = None;
+                hero(ui, palette, covers, track, tint, pad, content_w, &mut hero_play_clicked, on_toggle_fullscreen);
+                if let Some(ht) = hero_play_clicked {
+                    let pl_match = if !last_playlist_id.is_empty() {
+                        playlists.iter().find(|p| p.id == last_playlist_id)
+                    } else {
+                        None
+                    };
+                    if let Some(pl) = pl_match {
+                        if let Some(pos) = pl.tracks.iter().position(|t| t.id == ht.id) {
+                            let mut q = Vec::with_capacity(pl.tracks.len() - pos);
+                            q.extend(pl.tracks[pos..].iter().cloned());
+                            *on_play_queue = Some(q);
+                        } else {
+                            *on_play_track = Some(ht);
+                        }
+                    } else {
+                        *on_play_track = Some(ht);
+                    }
+                }
                 ui.add_space(if pad < 24.0 { 24.0 } else { 36.0 });
             }
 
@@ -142,19 +170,35 @@ pub fn render_home_view(
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(pad);
-                        let play_all = widgets::pill_button(
-                            ui,
-                            ui.id().with("home_top_picks_play_all"),
-                            crate::i18n::t("Play All"),
-                            vec2(86.0, 28.0),
-                            14.0,
-                            palette.accent,
-                            Color32::WHITE,
-                            Color32::WHITE,
-                            true,
-                            true,
+                        let (pa_r, pa_resp) = ui.allocate_exact_size(vec2(96.0, 30.0), Sense::click());
+                        let fb = widgets::button_feedback(ui, &pa_resp, pa_r.center(), 24.0, palette.accent);
+                        let dr = Rect::from_center_size(pa_r.center(), pa_r.size() * fb);
+                        widgets::glass_surface(
+                            ui.painter(),
+                            dr,
+                            15.0 * fb,
+                            pa_resp.hovered(),
+                            palette.is_liquid,
+                            widgets::mix(palette.bg_card, palette.accent, if pa_resp.hovered() { 0.30 } else { 0.18 }),
+                            widgets::with_alpha(palette.accent, if pa_resp.hovered() { 180 } else { 105 }),
                         );
-                        if play_all.clicked() {
+                        if !palette.is_liquid {
+                            ui.painter().rect_stroke(dr, 15.0 * fb, egui::Stroke::new(1.0_f32, widgets::with_alpha(palette.accent, 130)));
+                        }
+                        widgets::paint_icon(
+                            ui.painter(),
+                            Rect::from_center_size(pos2(dr.min.x + 20.0 * fb, dr.center().y), vec2(10.5, 10.5) * fb),
+                            Icon::Play,
+                            palette.accent,
+                        );
+                        ui.painter().text(
+                            pos2(dr.min.x + 33.0 * fb, dr.center().y),
+                            Align2::LEFT_CENTER,
+                            crate::i18n::t("Play All"),
+                            FontId::new(12.5 * fb, widgets::semibold()),
+                            palette.text_primary,
+                        );
+                        if pa_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             *on_play_queue = Some(top_picks.to_vec());
                         }
                     });
@@ -197,27 +241,65 @@ pub fn render_home_view(
             let gap = if pad < 24.0 { 10.0 } else { 14.0 };
             let pill_w = (content_w - gap * (qcols as f32 - 1.0)) / qcols as f32;
             let liked_label = format!("{} {}", liked_count, crate::i18n::t("songs"));
-            let mut items: Vec<(String, String, Option<Track>, bool)> = vec![(
-                crate::i18n::t("Liked Songs").to_owned(),
-                liked_label,
-                featured_tracks.iter().find(|t| t.liked).cloned().or(featured_tracks.first().cloned()),
-                true,
-            )];
-            for t in featured_tracks.iter().take((qcols * 2).max(4) - 1) {
-                items.push((t.title.clone(), t.artist.clone(), Some(t.clone()), false));
+            enum QuickPickTarget {
+                Track(Track),
+                Playlist(String),
+            }
+            let mut items: Vec<(String, String, Option<&egui::TextureHandle>, QuickPickTarget, bool)> = Vec::new();
+            let liked_rep = featured_tracks.iter().find(|t| t.liked && t.local_path.is_none())
+                .or_else(|| recently_played.iter().find(|t| t.liked && t.local_path.is_none()));
+            if let Some(lt) = liked_rep {
+                items.push((
+                    crate::i18n::t("Liked Songs").to_owned(),
+                    liked_label,
+                    covers.get_for_track(lt),
+                    QuickPickTarget::Track(lt.clone()),
+                    true,
+                ));
+            }
+            let max_items = (qcols * 2).max(4);
+            for pl in playlists.iter().filter(|p| !p.tracks.is_empty()).take(2) {
+                if items.len() >= max_items {
+                    break;
+                }
+                let pl_tex = covers.get_for_playlist(pl);
+                items.push((
+                    pl.title.clone(),
+                    format!("Playlist · {} songs", pl.tracks.len()),
+                    pl_tex,
+                    QuickPickTarget::Playlist(pl.id.clone()),
+                    false,
+                ));
+            }
+            let mut repeat_pool: Vec<&Track> = featured_tracks
+                .iter()
+                .filter(|t| t.local_path.is_none() && t.play_count >= 2)
+                .collect();
+            repeat_pool.sort_by(|a, b| b.play_count.cmp(&a.play_count));
+            for t in repeat_pool {
+                if items.len() >= max_items {
+                    break;
+                }
+                items.push((
+                    t.title.clone(),
+                    format!("{} · {} plays", t.artist, t.play_count),
+                    covers.get_for_track(t),
+                    QuickPickTarget::Track(t.clone()),
+                    false,
+                ));
             }
             for row in items.chunks(qcols) {
                 ui.horizontal(|ui| {
                     ui.add_space(pad);
-                    for (i, (title, sub, track, is_liked)) in row.iter().enumerate() {
+                    for (i, (title, sub, tex, target, is_liked)) in row.iter().enumerate() {
                         if i > 0 {
                             ui.add_space(gap);
                         }
-                        let tex = track.as_ref().and_then(|t| covers.get_for_track(t));
-                        let resp = quick_pill(ui, palette, pill_w, title, sub, tex, *is_liked);
+                        let resp = quick_pill(ui, palette, pill_w, title, sub, *tex, *is_liked);
                         if resp.clicked() {
-                            if let Some(t) = track {
-                                *on_play_track = Some(t.clone());
+                            match target {
+                                QuickPickTarget::Track(t) => *on_play_track = Some(t.clone()),
+                                QuickPickTarget::Playlist(pid) => *on_open_playlist = Some(pid.clone()),
                             }
                         }
                     }
@@ -243,7 +325,7 @@ pub fn render_home_view(
                 });
             }
 
-            ui.add_space(48.0);
+            ui.add_space(if palette.is_liquid && !palette.is_apple { 108.0 } else { 48.0 });
         });
 }
 
@@ -368,17 +450,15 @@ fn hero(
             let l_sq = crate::liquid_glass::spring_squash(ui, lyr.id.with("lg_sq"), lyr.is_pointer_button_down_on(), lyr.hovered());
             let dp = crate::liquid_glass::squash_rect(play_rect, p_sq);
             let dl = crate::liquid_glass::squash_rect(lyr_rect, l_sq);
-            let bridge_k = 14.0 + (p_sq.max(l_sq)).max(0.0) * 6.0;
+            let p_bg = if play.hovered() { widgets::mix(palette.accent, Color32::WHITE, 0.14) } else { palette.accent };
+            ui.painter().rect_filled(dp, play_h * 0.5, p_bg);
             crate::liquid_glass::paint_liquid_group(
                 ui.painter(),
-                dp.union(dl),
-                &[
-                    crate::liquid_glass::GlassPrim::rounded(dp, play_h * 0.5),
-                    crate::liquid_glass::GlassPrim::rounded(dl, play_h * 0.5),
-                ],
-                bridge_k,
-                play.hovered() || lyr.hovered(),
-                p_sq.max(l_sq).max(0.0),
+                dl,
+                &[crate::liquid_glass::GlassPrim::rounded(dl, play_h * 0.5)],
+                0.0,
+                lyr.hovered(),
+                l_sq.max(0.0),
             );
             (dp, dl)
         } else {
@@ -391,12 +471,12 @@ fn hero(
             (dp, dl)
         };
 
-        let play_tc = Color32::WHITE;
+        let play_tc = if palette.is_liquid { Color32::from_rgb(8, 14, 28) } else { Color32::WHITE };
         widgets::paint_icon(
             ui.painter(),
             Rect::from_center_size(pos2(draw_play.min.x + 24.0, draw_play.center().y), vec2(12.0, 12.0)),
             Icon::Play,
-            if palette.is_liquid { palette.accent } else { play_tc },
+            play_tc,
         );
         ui.painter().text(
             pos2(draw_play.min.x + 40.0, draw_play.center().y),
