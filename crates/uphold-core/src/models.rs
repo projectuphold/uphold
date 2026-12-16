@@ -349,6 +349,7 @@ impl LyricAnimPreset {
 pub enum LyricsProvider {
     #[default]
     Auto,
+    LrcRed,
     Lrclib,
     BetterLyrics,
     BiniLyrics,
@@ -358,6 +359,7 @@ pub enum LyricsProvider {
 impl LyricsProvider {
     pub const ALL: &'static [LyricsProvider] = &[
         Self::Auto,
+        Self::LrcRed,
         Self::Lrclib,
         Self::BetterLyrics,
         Self::BiniLyrics,
@@ -367,6 +369,7 @@ impl LyricsProvider {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Auto => "Auto (Best Match)",
+            Self::LrcRed => "lrc.red",
             Self::Lrclib => "LRCLIB",
             Self::BetterLyrics => "BetterLyrics",
             Self::BiniLyrics => "BiniLyrics",

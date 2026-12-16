@@ -1093,7 +1093,7 @@ pub fn render_listen_together_view(
                 ui.set_width(w);
                 ui.horizontal(|ui| {
                     let (ir, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                    widgets::paint_icon(ui.painter(), ir, Icon::Disc, palette.accent);
+                    widgets::paint_icon(ui.painter(), ir, Icon::Users, palette.accent);
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new(crate::i18n::t("Listen Together"))

@@ -228,7 +228,7 @@ pub fn render_sidebar(
             section(ui, crate::i18n::t("DISCOVER"), palette, pad);
             nav_item(ui, Icon::Home, crate::i18n::t("Home"), NavView::Home, current_view, palette, None, pad, inner_w, origin_y);
             nav_item(ui, Icon::Explore, crate::i18n::t("Explore"), NavView::Explore, current_view, palette, None, pad, inner_w, origin_y);
-            nav_item(ui, Icon::Disc, crate::i18n::t("Listen Together"), NavView::ListenTogether, current_view, palette, None, pad, inner_w, origin_y);
+            nav_item(ui, Icon::Users, crate::i18n::t("Listen Together"), NavView::ListenTogether, current_view, palette, None, pad, inner_w, origin_y);
 
             section(ui, crate::i18n::t("YOUR LIBRARY"), palette, pad);
             nav_item(ui, Icon::Clock, crate::i18n::t("Recently Played"), NavView::RecentlyPlayed, current_view, palette, None, pad, inner_w, origin_y);

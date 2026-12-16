@@ -74,6 +74,8 @@ pub enum Icon {
     MoreHoriz,
     Check,
     User,
+    Users,
+    Speaker,
     Shield,
     Sparkles,
     Download,
@@ -1607,6 +1609,19 @@ pub fn paint_icon(painter: &Painter, r: Rect, icon: Icon, c: Color32) {
         Icon::User => {
             painter.circle_stroke(p(r, 0.50, 0.32), r.width() * 0.19, s);
             arc(painter, p(r, 0.50, 0.90), r.width() * 0.34, -PI * 0.88, -PI * 0.12, s);
+        }
+        Icon::Users => {
+            painter.circle_stroke(p(r, 0.35, 0.34), r.width() * 0.14, s);
+            arc(painter, p(r, 0.35, 0.86), r.width() * 0.25, -PI * 0.88, -PI * 0.12, s);
+            painter.circle_stroke(p(r, 0.68, 0.36), r.width() * 0.13, s);
+            arc(painter, p(r, 0.68, 0.86), r.width() * 0.23, -PI * 0.72, -PI * 0.12, s);
+        }
+        Icon::Speaker => {
+            let cab = Rect::from_min_max(p(r, 0.22, 0.10), p(r, 0.78, 0.90));
+            painter.rect_stroke(cab, r.width() * 0.12, s);
+            painter.circle_stroke(p(r, 0.50, 0.31), r.width() * 0.08, s);
+            painter.circle_stroke(p(r, 0.50, 0.64), r.width() * 0.17, s);
+            painter.circle_filled(p(r, 0.50, 0.64), r.width() * 0.05, c);
         }
         Icon::Shield => {
             poly(

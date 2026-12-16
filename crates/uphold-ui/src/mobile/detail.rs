@@ -657,6 +657,7 @@ pub fn render_mobile_credits(
                 ("rodio & symphonia", "Native audio decoding & playback", "https://github.com/RustAudio/rodio"),
                 ("rusqlite", "Embedded SQLite library & Encore stats", "https://github.com/rusqlite/rusqlite"),
                 ("yt-dlp & QuickJS", "Media resolution & runtime", "https://github.com/yt-dlp/yt-dlp"),
+                ("lrc.red", "Word-synced TTML lyrics", "https://lrc.red"),
                 ("LRCLIB", "Community synchronized lyrics", "https://lrclib.net"),
                 ("Firebase", "Cross-device cloud library sync", "https://firebase.google.com"),
                 ("Plus Jakarta Sans", "Editorial typography", "https://fonts.google.com/specimen/Plus+Jakarta+Sans"),

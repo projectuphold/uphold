@@ -104,7 +104,7 @@ pub fn ensure_runtime_tools(bin_dir: &Path) {
         let agent = ureq::AgentBuilder::new()
             .timeout(std::time::Duration::from_secs(90))
             .build();
-        if let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.8").call() {
+        if let Ok(resp) = agent.get(url).set("User-Agent", "UPHOLD/1.0.9").call() {
             let mut buf = Vec::new();
             if resp.into_reader().read_to_end(&mut buf).is_ok() && !buf.is_empty() {
                 let tmp = bin_dir.join(format!("{}.part", ytdlp_name));
@@ -158,7 +158,7 @@ pub fn ensure_runtime_tools(bin_dir: &Path) {
                 .build();
             if let Ok(resp) = agent
                 .get(qjs_url)
-                .set("User-Agent", "UPHOLD/1.0.8")
+                .set("User-Agent", "UPHOLD/1.0.9")
                 .call()
             {
                 let mut buf = Vec::new();
@@ -957,7 +957,7 @@ fn classify_ytdlp_failure(stderr: &str, has_cookies: bool) -> &'static str {
             .build();
         let Ok(resp) = agent
             .get(&url)
-            .set("User-Agent", "UPHOLD/1.0.8 ( https://upld.top )")
+            .set("User-Agent", "UPHOLD/1.0.9 ( https://upld.top )")
             .call()
         else {
             return Vec::new();
@@ -1126,7 +1126,7 @@ fn classify_ytdlp_failure(stderr: &str, has_cookies: bool) -> &'static str {
         );
         let json: serde_json::Value = agent
             .get(&search_url)
-            .set("User-Agent", "UPHOLD/1.0.8")
+            .set("User-Agent", "UPHOLD/1.0.9")
             .call()
             .ok()?
             .into_json()
@@ -1144,7 +1144,7 @@ fn classify_ytdlp_failure(stderr: &str, has_cookies: bool) -> &'static str {
         );
         let tok_json: serde_json::Value = agent
             .get(&tok_url)
-            .set("User-Agent", "UPHOLD/1.0.8")
+            .set("User-Agent", "UPHOLD/1.0.9")
             .call()
             .ok()?
             .into_json()
@@ -1159,7 +1159,7 @@ fn classify_ytdlp_failure(stderr: &str, has_cookies: bool) -> &'static str {
         out_path: &Path,
     ) -> Option<PathBuf> {
         let auth_url = self.resolve_jiosaavn_stream_url(agent, track)?;
-        let resp = agent.get(&auth_url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
+        let resp = agent.get(&auth_url).set("User-Agent", "UPHOLD/1.0.9").call().ok()?;
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut resp.into_reader(), &mut bytes).ok()?;
         if bytes.len() < 32_768 {
@@ -1187,7 +1187,7 @@ fn classify_ytdlp_failure(stderr: &str, has_cookies: bool) -> &'static str {
         );
         let json: serde_json::Value = agent
             .get(&url)
-            .set("User-Agent", "UPHOLD/1.0.8")
+            .set("User-Agent", "UPHOLD/1.0.9")
             .call()
             .ok()?
             .into_json()
@@ -1203,7 +1203,7 @@ fn classify_ytdlp_failure(stderr: &str, has_cookies: bool) -> &'static str {
             "https://discoveryprovider.audius.co/v1/tracks/{}/stream?app_name=UPHOLD",
             id
         );
-        let resp = agent.get(&stream_url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
+        let resp = agent.get(&stream_url).set("User-Agent", "UPHOLD/1.0.9").call().ok()?;
         let mut bytes = Vec::new();
         std::io::Read::read_to_end(&mut resp.into_reader(), &mut bytes).ok()?;
         if bytes.len() < 32_768 {
@@ -1292,7 +1292,7 @@ fn classify_ytdlp_failure(stderr: &str, has_cookies: bool) -> &'static str {
             }
         }
         if let Some(saavn_url) = self.resolve_jiosaavn_stream_url(&agent, track) {
-            return Some((saavn_url, "UPHOLD/1.0.8".to_string(), None, final_path));
+            return Some((saavn_url, "UPHOLD/1.0.9".to_string(), None, final_path));
         }
         None
     }
@@ -1413,7 +1413,7 @@ fn classify_ytdlp_failure(stderr: &str, has_cookies: bool) -> &'static str {
             "https://itunes.apple.com/search?term={}&entity=musicVideo&limit=8",
             encode_query_component(&query)
         );
-        if let Ok(resp) = agent.get(&it_url).set("User-Agent", "UPHOLD/1.0.8").call() {
+        if let Ok(resp) = agent.get(&it_url).set("User-Agent", "UPHOLD/1.0.9").call() {
             if let Ok(json) = resp.into_json::<serde_json::Value>() {
                 if let Some(arr) = json.get("results").and_then(|v| v.as_array()) {
                     let want_t = normalize_search_text(&clean_title);
@@ -1620,7 +1620,7 @@ fn classify_ytdlp_failure(stderr: &str, has_cookies: bool) -> &'static str {
 
         if let Some(col_id) = itunes_col_id {
             let url = format!("https://itunes.apple.com/lookup?id={}&entity=song&limit=200", col_id);
-            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call() {
+            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.9").call() {
                 if let Ok(json) = resp.into_json::<serde_json::Value>() {
                     if let Some(arr) = json.get("results").and_then(|r| r.as_array()) {
                         for item in arr {
@@ -1667,7 +1667,7 @@ fn classify_ytdlp_failure(stderr: &str, has_cookies: bool) -> &'static str {
                 let search_url = format!("https://api.deezer.com/search/album?q={}&limit=5", q);
                 agent
                     .get(&search_url)
-                    .set("User-Agent", "UPHOLD/1.0.8")
+                    .set("User-Agent", "UPHOLD/1.0.9")
                     .call()
                     .ok()
                     .and_then(|r| r.into_json::<serde_json::Value>().ok())
@@ -1698,7 +1698,7 @@ fn classify_ytdlp_failure(stderr: &str, has_cookies: bool) -> &'static str {
                         break;
                     }
                     pages += 1;
-                    let Ok(r) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call() else {
+                    let Ok(r) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.9").call() else {
                         break;
                     };
                     let Ok(j) = r.into_json::<serde_json::Value>() else {
@@ -1741,7 +1741,7 @@ fn classify_ytdlp_failure(stderr: &str, has_cookies: bool) -> &'static str {
         if tracks_ordered.is_empty() && itunes_col_id.is_none() {
             let q = encode_query_component(&format!("{} {}", album.artist, album.title));
             let url = format!("https://itunes.apple.com/search?term={}&media=music&entity=song&limit=60", q);
-            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call() {
+            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.9").call() {
                 if let Ok(json) = resp.into_json::<serde_json::Value>() {
                     if let Some(arr) = json.get("results").and_then(|r| r.as_array()) {
                         let alb_low = normalize_search_text(&album.title);
@@ -1792,7 +1792,7 @@ fn classify_ytdlp_failure(stderr: &str, has_cookies: bool) -> &'static str {
             let mb_rel_url = format!("https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=1", q);
             if let Ok(r) = agent
                 .get(&mb_rel_url)
-                .set("User-Agent", "UPHOLD/1.0.8 ( https://upld.top )")
+                .set("User-Agent", "UPHOLD/1.0.9 ( https://upld.top )")
                 .call()
             {
                 if let Ok(j) = r.into_json::<serde_json::Value>() {
@@ -1809,7 +1809,7 @@ fn classify_ytdlp_failure(stderr: &str, has_cookies: bool) -> &'static str {
                         );
                         if let Ok(r2) = agent
                             .get(&mb_tr_url)
-                            .set("User-Agent", "UPHOLD/1.0.8 ( https://upld.top )")
+                            .set("User-Agent", "UPHOLD/1.0.9 ( https://upld.top )")
                             .call()
                         {
                             if let Ok(j2) = r2.into_json::<serde_json::Value>() {
@@ -2004,7 +2004,7 @@ fn fetch_ytm_monthly_listeners(artist_name: &str) -> Option<u64> {
                     encoded
                 );
                 let mut itunes_artist_id: Option<i64> = None;
-                if let Ok(resp) = agent.get(&artist_lookup_url).set("User-Agent", "UPHOLD/1.0.8").call() {
+                if let Ok(resp) = agent.get(&artist_lookup_url).set("User-Agent", "UPHOLD/1.0.9").call() {
                     if let Ok(json) = resp.into_json::<serde_json::Value>() {
                         if let Some(arr) = json.get("results").and_then(|v| v.as_array()) {
                             let best = arr
@@ -2033,7 +2033,7 @@ fn fetch_ytm_monthly_listeners(artist_name: &str) -> Option<u64> {
                 } else {
                     format!("https://itunes.apple.com/search?term={}&entity=song&limit=35", encoded)
                 };
-                if let Ok(resp) = agent.get(&songs_url).set("User-Agent", "UPHOLD/1.0.8").call() {
+                if let Ok(resp) = agent.get(&songs_url).set("User-Agent", "UPHOLD/1.0.9").call() {
                     if let Ok(json) = resp.into_json::<serde_json::Value>() {
                         if let Some(arr) = json.get("results").and_then(|v| v.as_array()) {
                             for item in arr {
@@ -2068,7 +2068,7 @@ fn fetch_ytm_monthly_listeners(artist_name: &str) -> Option<u64> {
                 } else {
                     format!("https://itunes.apple.com/search?term={}&entity=album&limit=50", encoded)
                 };
-                if let Ok(resp) = agent.get(&alb_url).set("User-Agent", "UPHOLD/1.0.8").call() {
+                if let Ok(resp) = agent.get(&alb_url).set("User-Agent", "UPHOLD/1.0.9").call() {
                     if let Ok(json) = resp.into_json::<serde_json::Value>() {
                         if let Some(arr) = json.get("results").and_then(|v| v.as_array()) {
                             for item in arr {
@@ -2128,7 +2128,7 @@ fn fetch_ytm_monthly_listeners(artist_name: &str) -> Option<u64> {
                 let mut albums = Vec::new();
 
                 let dz_art_url = format!("https://api.deezer.com/search/artist?q={}&limit=5", encoded);
-                let Ok(resp) = agent.get(&dz_art_url).set("User-Agent", "UPHOLD/1.0.8").call() else {
+                let Ok(resp) = agent.get(&dz_art_url).set("User-Agent", "UPHOLD/1.0.9").call() else {
                     return (None, None, tracks, albums);
                 };
                 let Ok(json) = resp.into_json::<serde_json::Value>() else {
@@ -2168,7 +2168,7 @@ fn fetch_ytm_monthly_listeners(artist_name: &str) -> Option<u64> {
                 };
 
                 let top_url = format!("https://api.deezer.com/artist/{}/top?limit=50", dz_id);
-                if let Ok(r2) = agent.get(&top_url).set("User-Agent", "UPHOLD/1.0.8").call() {
+                if let Ok(r2) = agent.get(&top_url).set("User-Agent", "UPHOLD/1.0.9").call() {
                     if let Ok(j2) = r2.into_json::<serde_json::Value>() {
                         if let Some(tracks_arr) = j2.get("data").and_then(|v| v.as_array()) {
                             for tr in tracks_arr {
@@ -2210,7 +2210,7 @@ fn fetch_ytm_monthly_listeners(artist_name: &str) -> Option<u64> {
                         break;
                     }
                     pages += 1;
-                    let Ok(r3) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call() else {
+                    let Ok(r3) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.9").call() else {
                         break;
                     };
                     let Ok(j3) = r3.into_json::<serde_json::Value>() else {

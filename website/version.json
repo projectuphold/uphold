@@ -1,5 +1,5 @@
 {
-  "version": "1.0.8",
+  "version": "1.0.9",
   "download_url": "https://upld.top/downloads",
-  "notes": "Cut idle RAM and fixed fullscreen/mini-player memory leaks via on-demand script fonts and quantized lyric font sizes; fixed Linux taskbar name/icon (app_id & StartupWMClass); added QuickJS-NG runtime auto-setup and restored YouTube fallback providers; filtered out 30-second preview clips and ringtones; preserved comma-containing artist names (e.g. Tyler, The Creator); fixed fullscreen cover blur/resolution when unfocused; enabled rounded corners on macOS mini-player; and added the Mac Gatekeeper notice modal on the website."
+  "notes": "Added lrc.red as the primary word-synced TTML lyrics provider with LRCLIB fallback, dedicated Settings sections, and end-of-lyrics/Credits attribution; added distinct Speaker and two-person Listen Together icons; fixed Inline Lyrics Drawer bottom clipping and 282 FPS repaint overhead; and improved automatic in-app updates."
 }

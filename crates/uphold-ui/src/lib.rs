@@ -7496,6 +7496,19 @@ fn render_mini_player_view(
                     audio.seek(line.time_sec);
                 }
             }
+            if lyrics.source == "lrc.red" && win_end == last_idx {
+                let end_y = anchor_y + (y_offsets.last().copied().unwrap_or(0.0) + heights.last().copied().unwrap_or(0.0) + 10.0 - smooth_anchor_offset);
+                if end_y >= lyr_rect.min.y && end_y <= lyr_rect.max.y - 16.0 {
+                    let credit_r = egui::Rect::from_min_size(egui::pos2(lyr_rect.min.x, end_y), Vec2::new(lyr_rect.width(), 18.0));
+                    let mut credit_ui = ui.new_child(egui::UiBuilder::new().max_rect(credit_r));
+                    credit_ui.centered_and_justified(|ui| {
+                        ui.hyperlink_to(
+                            egui::RichText::new("Lyrics by lrc.red").size(10.5).color(fg_dim),
+                            "https://lrc.red",
+                        );
+                    });
+                }
+            }
         } else {
             ui.add_space(16.0);
         }
@@ -7727,6 +7740,7 @@ fn render_inline_lyrics_drawer(
 
     egui::ScrollArea::vertical()
         .id_salt("inline_lyrics_scroll")
+        .max_height((ui.available_height() - 104.0).max(140.0))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.add_space(10.0);
@@ -7744,7 +7758,7 @@ fn render_inline_lyrics_drawer(
             }
 
             let active_idx = lyrics.lines.iter().rposition(|l| l.time_sec <= status.position_sec);
-            let is_playing = status.state == uphold_audio::PlaybackState::Playing;
+            let _is_playing = status.state == uphold_audio::PlaybackState::Playing;
             let is_light_bg = palette.text_primary.r() < 128;
             for (i, line) in lyrics.lines.iter().enumerate() {
                 let is_active = active_idx == Some(i);
@@ -7758,9 +7772,6 @@ fn render_inline_lyrics_drawer(
                     ui.add_space(16.0);
                     let text = if line.text.trim().is_empty() { "• • •" } else { line.text.as_str() };
                     let resp = if is_active && !line.text.trim().is_empty() {
-                        if is_playing {
-                            ui.ctx().request_repaint();
-                        }
                         let next_t = lyrics.lines.get(i + 1).map(|l| l.time_sec);
                         let f_id = egui::FontId::new(size, widgets::bold());
                         let wrap_w = (ui.available_width() - 12.0).max(120.0);
@@ -7790,7 +7801,17 @@ fn render_inline_lyrics_drawer(
                 });
                 ui.add_space(8.0);
             }
-            ui.add_space(20.0);
+            if lyrics.source == "lrc.red" {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    ui.hyperlink_to(
+                        egui::RichText::new("Lyrics by lrc.red").size(11.5).color(palette.text_dim),
+                        "https://lrc.red",
+                    );
+                });
+            }
+            ui.add_space(28.0);
         });
 }
 

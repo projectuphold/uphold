@@ -350,7 +350,7 @@ pub fn render_player_bar(
     if custom_out {
         painter.circle_filled(pos2(x, cy), 14.0, widgets::with_alpha(palette.accent, 34));
     }
-    if icon_at(ui, pos2(x, cy), 30.0, Icon::Disc, if custom_out { palette.accent } else { palette.text_secondary }, palette.accent, "pb_spk")
+    if icon_at(ui, pos2(x, cy), 30.0, Icon::Speaker, if custom_out { palette.accent } else { palette.text_secondary }, palette.accent, "pb_spk")
         .on_hover_text(crate::i18n::t("Audio Output & Speakers"))
         .clicked()
     {
@@ -611,7 +611,7 @@ pub fn render_apple_top_player_bar(
         }
         x -= 28.0;
         let custom_out = audio.selected_output_device().is_some();
-        if icon_at(ui, pos2(x, cy), 28.0, Icon::Disc, if custom_out { palette.accent } else { palette.text_secondary }, palette.accent, "ap_spk")
+        if icon_at(ui, pos2(x, cy), 28.0, Icon::Speaker, if custom_out { palette.accent } else { palette.text_secondary }, palette.accent, "ap_spk")
             .on_hover_text(crate::i18n::t("Audio Output & Speakers"))
             .clicked()
         {

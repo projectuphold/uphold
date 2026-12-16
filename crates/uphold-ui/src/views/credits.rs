@@ -12,6 +12,7 @@ const DEPS: &[(&str, &str, &str)] = &[
     ("ureq", "Lightweight synchronous HTTP & TLS client", "https://github.com/algesten/ureq"),
     ("image", "PNG, JPEG, and WebP artwork decoding", "https://github.com/image-rs/image"),
     ("yt-dlp & QuickJS", "Media stream resolution & lightweight JS runtime", "https://github.com/yt-dlp/yt-dlp"),
+    ("lrc.red", "Word-synced TTML & community lyrics", "https://lrc.red"),
     ("LRCLIB", "Open community synced & word-by-word lyrics", "https://lrclib.net"),
     ("iTunes & Deezer APIs", "Track metadata & high-resolution cover art", "https://developers.deezer.com"),
     ("Firebase", "Cross-device library, playlist & settings sync", "https://firebase.google.com"),

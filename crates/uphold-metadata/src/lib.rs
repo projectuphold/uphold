@@ -574,6 +574,10 @@ impl MetadataScanner {
             .build();
 
         let mut picked = match provider {
+            LyricsProvider::LrcRed => {
+                Self::fetch_lrc_red(&agent, &clean_title, &primary_artist, &full_artist, duration)
+                    .or_else(|| Self::fetch_lrclib_core(title, artist, album, duration, true))
+            }
             LyricsProvider::BetterLyrics => Self::fetch_betterlyrics(&agent, &clean_title, &primary_artist)
                 .or_else(|| {
                     if full_artist != primary_artist {
@@ -588,7 +592,10 @@ impl MetadataScanner {
             LyricsProvider::LyricsOvh => Self::fetch_lyrics_ovh(&agent, &clean_title, &primary_artist)
                 .or_else(|| Self::fetch_lrclib_core(title, artist, album, duration, true)),
             LyricsProvider::Lrclib => Self::fetch_lrclib_core(title, artist, album, duration, false),
-            LyricsProvider::Auto => Self::fetch_lrclib_core(title, artist, album, duration, true),
+            LyricsProvider::Auto => {
+                Self::fetch_lrc_red(&agent, &clean_title, &primary_artist, &full_artist, duration)
+                    .or_else(|| Self::fetch_lrclib_core(title, artist, album, duration, true))
+            }
         };
         if let Some(ref mut res) = picked {
             Self::enrich_romaji(res);
@@ -640,7 +647,7 @@ impl MetadataScanner {
                     url.push_str(&format!("&duration={}", d.round() as u64));
                 }
             }
-            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call() {
+            if let Ok(resp) = agent.get(&url).set("User-Agent", "UPHOLD/1.0.9").call() {
                 if let Ok(json) = resp.into_json::<serde_json::Value>() {
                     let raw_t = json.get("trackName").and_then(|v| v.as_str()).unwrap_or("");
                     let raw_a = json.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
@@ -706,7 +713,7 @@ impl MetadataScanner {
         let mut seen_ids = std::collections::HashSet::new();
         for search_url in search_urls {
             if let Ok(resp) = agent.get(&search_url)
-                .set("User-Agent", "UPHOLD/1.0.8")
+                .set("User-Agent", "UPHOLD/1.0.9")
                 .call()
             {
                 if let Ok(arr) = resp.into_json::<Vec<serde_json::Value>>() {
@@ -902,13 +909,96 @@ impl MetadataScanner {
         data
     }
 
+    fn fetch_lrc_red(
+        agent: &ureq::Agent,
+        clean_title: &str,
+        primary_artist: &str,
+        full_artist: &str,
+        duration: Option<f64>,
+    ) -> Option<LyricsData> {
+        const LRC_RED_UA: &str = "UPHOLD/1.0.9 (https://upld.top; support@upld.top)";
+        let query = format!("{} {}", primary_artist, clean_title).trim().to_string();
+        if query.is_empty() {
+            return None;
+        }
+        let search_url = format!("https://lrc.red/search.json?q={}", Self::url_encode(&query));
+        let resp = agent
+            .get(&search_url)
+            .set("User-Agent", LRC_RED_UA)
+            .call()
+            .ok()?;
+        let json: serde_json::Value = resp.into_json().ok()?;
+        let hits = json.get("hits").and_then(|v| v.as_array())?;
+
+        let want_t = Self::normalize_lyric_match(clean_title);
+        let want_p = Self::normalize_lyric_match(primary_artist);
+        let want_f = Self::normalize_lyric_match(full_artist);
+
+        let mut best_isrc: Option<String> = None;
+        let mut best_score = i32::MIN;
+        for hit in hits.iter().take(16) {
+            let Some(isrc) = hit.get("isrc").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let h_title = hit.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let h_artist = hit.get("artist").and_then(|v| v.as_str()).unwrap_or("");
+            let norm_t = Self::normalize_lyric_match(h_title);
+            let norm_a = Self::normalize_lyric_match(h_artist);
+            if norm_t.is_empty() {
+                continue;
+            }
+            let title_ok = norm_t == want_t
+                || (!want_t.is_empty() && (norm_t.contains(&want_t) || want_t.contains(&norm_t)));
+            let artist_ok = want_p.is_empty()
+                || norm_a.contains(&want_p)
+                || want_p.contains(&norm_a)
+                || (!want_f.is_empty() && (norm_a.contains(&want_f) || want_f.contains(&norm_a)));
+            if !title_ok || !artist_ok {
+                continue;
+            }
+            let mut score = 0i32;
+            if norm_t == want_t {
+                score += 60;
+            } else {
+                score += 25;
+            }
+            if norm_a == want_p || norm_a == want_f {
+                score += 50;
+            } else {
+                score += 20;
+            }
+            if let (Some(want_d), Some(hit_d)) = (duration.filter(|d| *d > 1.0), hit.get("duration").and_then(|v| v.as_f64())) {
+                let diff = (want_d - hit_d).abs();
+                if diff > 15.0 {
+                    continue;
+                }
+                score += (20.0 - diff).max(0.0) as i32;
+            }
+            if score > best_score {
+                best_score = score;
+                best_isrc = Some(isrc.to_string());
+            }
+        }
+
+        let isrc = best_isrc?;
+        let ttml_url = format!("https://lrc.red/s/{}.ttml", isrc);
+        let ttml_resp = agent
+            .get(&ttml_url)
+            .set("User-Agent", LRC_RED_UA)
+            .call()
+            .ok()?;
+        let ttml_body = ttml_resp.into_string().ok()?;
+        let parsed = Self::parse_ttml(&ttml_body, "lrc.red");
+        if parsed.found { Some(parsed) } else { None }
+    }
+
     fn fetch_betterlyrics(agent: &ureq::Agent, title: &str, artist: &str) -> Option<LyricsData> {
         let url = format!(
             "https://lyrics-api.boidu.dev/getLyrics?s={}&a={}",
             Self::url_encode(title),
             Self::url_encode(artist)
         );
-        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
+        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.9").call().ok()?;
         let json: serde_json::Value = resp.into_json().ok()?;
         let ttml = json.get("ttml").and_then(|v| v.as_str())?;
         let parsed = Self::parse_ttml(ttml, "BetterLyrics");
@@ -921,14 +1011,14 @@ impl MetadataScanner {
             Self::url_encode(title),
             Self::url_encode(artist)
         );
-        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
+        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.9").call().ok()?;
         let json: serde_json::Value = resp.into_json().ok()?;
         let results = json.get("results").and_then(|v| v.as_array())?;
         let lyrics_url = results
             .first()
             .and_then(|r| r.get("lyricsUrl"))
             .and_then(|v| v.as_str())?;
-        let ttml_resp = agent.get(lyrics_url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
+        let ttml_resp = agent.get(lyrics_url).set("User-Agent", "UPHOLD/1.0.9").call().ok()?;
         let ttml_body = ttml_resp.into_string().ok()?;
         let parsed = Self::parse_ttml(&ttml_body, "BiniLyrics");
         if parsed.found { Some(parsed) } else { None }
@@ -940,7 +1030,7 @@ impl MetadataScanner {
             Self::url_encode(artist),
             Self::url_encode(title)
         );
-        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
+        let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.9").call().ok()?;
         let json: serde_json::Value = resp.into_json().ok()?;
         let plain = json.get("lyrics").and_then(|v| v.as_str())?.trim();
         if plain.is_empty() {
@@ -1009,7 +1099,7 @@ impl MetadataScanner {
         for search_url in search_urls {
             let Ok(resp) = agent
                 .get(&search_url)
-                .set("User-Agent", "UPHOLD/1.0.8")
+                .set("User-Agent", "UPHOLD/1.0.9")
                 .call()
             else {
                 continue;
@@ -1282,5 +1372,20 @@ mod tests {
         assert!((parsed.lines[0].words[0].time_sec - 10.5).abs() < 0.01);
         assert_eq!(parsed.lines[1].text, "Second & final line");
         assert!((parsed.lines[1].time_sec - 14.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_fetch_lrc_red_creep() {
+        let lyrics = MetadataScanner::fetch_lyrics_with_provider(
+            "Creep",
+            "Radiohead",
+            Some("Pablo Honey"),
+            Some(238.6),
+            LyricsProvider::LrcRed,
+        )
+        .expect("lrc.red should return lyrics for Radiohead - Creep");
+        assert!(lyrics.found);
+        assert!(lyrics.synced);
+        assert!(!lyrics.lines.is_empty());
     }
 }

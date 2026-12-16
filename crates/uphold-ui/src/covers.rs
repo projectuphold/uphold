@@ -1384,7 +1384,7 @@ fn fetch_itunes_art_verified(
         url_encode(query),
         entity
     );
-    let resp = agent.get(&itunes_url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
+    let resp = agent.get(&itunes_url).set("User-Agent", "UPHOLD/1.0.9").call().ok()?;
     let json = resp.into_json::<serde_json::Value>().ok()?;
     let results = json.get("results").and_then(|r| r.as_array())?;
 
@@ -1690,7 +1690,7 @@ fn fetch_deezer_art(
     }
     let enc = url_encode(q);
     let url = format!("https://api.deezer.com/search?q={}&limit=8", enc);
-    let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
+    let resp = agent.get(&url).set("User-Agent", "UPHOLD/1.0.9").call().ok()?;
     let json: serde_json::Value = resp.into_json().ok()?;
     let data = json.get("data")?.as_array()?;
     let mut ranked: Vec<(i32, &str)> = Vec::new();
@@ -1732,7 +1732,7 @@ fn fetch_deezer_artist_art(agent: &ureq::Agent, artist: &str) -> Option<(Vec<u8>
         return None;
     }
     let dz_url = format!("https://api.deezer.com/search/artist?q={}&limit=1", url_encode(q));
-    let resp = agent.get(&dz_url).set("User-Agent", "UPHOLD/1.0.8").call().ok()?;
+    let resp = agent.get(&dz_url).set("User-Agent", "UPHOLD/1.0.9").call().ok()?;
     let json: serde_json::Value = resp.into_json().ok()?;
     let pic = json
         .get("data")?
@@ -1782,7 +1782,7 @@ fn fetch_cover_art_archive(agent: &ureq::Agent, artist: &str, title: &str) -> Op
     let mb_url = format!("https://musicbrainz.org/ws/2/release/?query={}&fmt=json&limit=2", enc);
     let resp = agent
         .get(&mb_url)
-        .set("User-Agent", "UPHOLD/1.0.8 ( https://upld.top )")
+        .set("User-Agent", "UPHOLD/1.0.9 ( https://upld.top )")
         .call()
         .ok()?;
     let json: serde_json::Value = resp.into_json().ok()?;

@@ -2021,6 +2021,20 @@ pub fn render_fullscreen_view(
                     });
                 }
                 crate::liquid_glass::paint_backdrop_blur_batch(&sp, &blur_batch);
+                if lyrics.source == "lrc.red" && win_end == last_idx {
+                    let end_y = anchor_y + (y_offsets.last().copied().unwrap_or(0.0) + heights.last().copied().unwrap_or(0.0) + 18.0 - smooth_anchor_offset);
+                    if end_y >= right_rect.min.y && end_y <= right_rect.max.y - 20.0 {
+                        let credit_rect = Rect::from_min_size(
+                            pos2(right_rect.min.x + text_pad_x, end_y),
+                            vec2(wrap_w, 22.0),
+                        );
+                        let mut credit_ui = ui.new_child(egui::UiBuilder::new().max_rect(credit_rect));
+                        credit_ui.hyperlink_to(
+                            egui::RichText::new("Lyrics by lrc.red").size(12.0).color(fg_dim),
+                            "https://lrc.red",
+                        );
+                    }
+                }
             }
         }
 
@@ -2163,7 +2177,7 @@ pub fn render_fullscreen_view(
         if icon_at(ui, pos2(vol_x - vol_w - 20.0, ctrl_y), 30.0, vol_icon, fg_dim, fg_primary, is_light_bg, "fs_dock_mute").clicked() {
             audio.toggle_mute();
         }
-        if icon_at(ui, pos2(vol_x - vol_w - 50.0, ctrl_y), 30.0, Icon::Disc, fg_dim, palette.accent, is_light_bg, "fs_dock_spk")
+        if icon_at(ui, pos2(vol_x - vol_w - 50.0, ctrl_y), 30.0, Icon::Speaker, fg_dim, palette.accent, is_light_bg, "fs_dock_spk")
             .on_hover_text("Audio Output & Speakers")
             .clicked()
         {
@@ -2397,7 +2411,7 @@ fn render_mobile_fullscreen(
         let lyrics_top = hdr_rect.max.y + 18.0;
         let lyrics_h = (dock_top - lyrics_top - 12.0).max(160.0);
         let lyrics_rect = Rect::from_min_size(pos2(screen_rect.min.x + pad_x, lyrics_top), vec2(content_w, lyrics_h));
-        let lyrics_ui = ui.new_child(egui::UiBuilder::new().max_rect(lyrics_rect));
+        let mut lyrics_ui = ui.new_child(egui::UiBuilder::new().max_rect(lyrics_rect));
 
         if lyrics.lines.is_empty() {
             painter.text(
@@ -2540,6 +2554,20 @@ fn render_mobile_fullscreen(
 
                 if resp.clicked() {
                     audio.seek(line.time_sec);
+                }
+            }
+            if lyrics.source == "lrc.red" && win_end == last_idx {
+                let end_y = anchor_y + (y_offsets.last().copied().unwrap_or(0.0) + heights.last().copied().unwrap_or(0.0) + 16.0 - smooth_anchor_offset);
+                if end_y >= lyrics_rect.min.y && end_y <= lyrics_rect.max.y - 20.0 {
+                    let credit_rect = Rect::from_min_size(
+                        pos2(lyrics_rect.min.x, end_y),
+                        vec2(wrap_w, 22.0),
+                    );
+                    let mut credit_ui = lyrics_ui.new_child(egui::UiBuilder::new().max_rect(credit_rect));
+                    credit_ui.hyperlink_to(
+                        egui::RichText::new("Lyrics by lrc.red").size(12.0).color(fg_dim),
+                        "https://lrc.red",
+                    );
                 }
             }
         }
@@ -2974,6 +3002,29 @@ fn render_desktop_synced_lyrics(
         }
     }
     crate::liquid_glass::paint_backdrop_blur_batch(&sp, &blur_batch);
+    if lyrics.source == "lrc.red" && win_end == last_idx {
+        let end_y = anchor_y + (y_offsets.last().copied().unwrap_or(0.0) + heights.last().copied().unwrap_or(0.0) + 16.0 - smooth_anchor);
+        if end_y >= rect.min.y && end_y <= rect.max.y - 20.0 {
+            let credit_rect = Rect::from_min_size(
+                pos2(text_rect.min.x, end_y),
+                vec2(text_rect.width(), 22.0),
+            );
+            let mut credit_ui = ui.new_child(egui::UiBuilder::new().max_rect(credit_rect));
+            if centered {
+                credit_ui.centered_and_justified(|ui| {
+                    ui.hyperlink_to(
+                        egui::RichText::new("Lyrics by lrc.red").size(12.0).color(adaptive_fg(is_light_bg, 150)),
+                        "https://lrc.red",
+                    );
+                });
+            } else {
+                credit_ui.hyperlink_to(
+                    egui::RichText::new("Lyrics by lrc.red").size(12.0).color(adaptive_fg(is_light_bg, 150)),
+                    "https://lrc.red",
+                );
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3141,7 +3192,7 @@ fn render_desktop_floating_player_bar(
     if icon_at(ui, pos2(vol_x - vol_w - 18.0, cy), 28.0, vol_icon, fg_dim, fg_primary, false, "pill_mute").clicked() {
         audio.toggle_mute();
     }
-    if icon_at(ui, pos2(vol_x - vol_w - 48.0, cy), 28.0, Icon::Disc, fg_dim, palette.accent, false, "pill_speakers")
+    if icon_at(ui, pos2(vol_x - vol_w - 48.0, cy), 28.0, Icon::Speaker, fg_dim, palette.accent, false, "pill_speakers")
         .on_hover_text(crate::i18n::t("Audio Output & Speakers"))
         .clicked()
     {

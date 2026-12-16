@@ -1143,7 +1143,7 @@ fn render_settings_body(
                 ui,
                 iw,
                 crate::i18n::t("Lyrics Source"),
-                crate::i18n::t("Select primary lyrics service (Auto falls back across all providers)."),
+                crate::i18n::t("Select primary lyrics service (Auto uses lrc.red first and falls back to LRCLIB)."),
                 palette,
                 |ui| {
                     if widgets::animated_dropdown(
@@ -1158,6 +1158,85 @@ fn render_settings_body(
                     }
                 },
             );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.set_width(iw);
+                ui.vertical(|ui| {
+                    ui.set_max_width((iw - 140.0).max(120.0));
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("lrc.red (Primary)")
+                                .family(widgets::semibold())
+                                .size(12.5)
+                                .color(palette.text_primary),
+                        );
+                        ui.hyperlink_to(
+                            egui::RichText::new("lrc.red").size(11.5).color(palette.accent),
+                            "https://lrc.red",
+                        );
+                    });
+                    ui.label(
+                        egui::RichText::new("Word-synced TTML lyrics with broad syllable coverage.")
+                            .size(11.0)
+                            .color(palette.text_secondary),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let is_lrcred = config.playback.lyrics_provider == LyricsProvider::LrcRed
+                        || config.playback.lyrics_provider == LyricsProvider::Auto;
+                    if action_pill(
+                        ui,
+                        "btn_src_lrcred",
+                        if config.playback.lyrics_provider == LyricsProvider::LrcRed { "Selected" } else { "Use lrc.red" },
+                        110.0,
+                        is_lrcred,
+                        true,
+                        palette,
+                    ) {
+                        config.playback.lyrics_provider = LyricsProvider::LrcRed;
+                        *on_save_config = true;
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.set_width(iw);
+                ui.vertical(|ui| {
+                    ui.set_max_width((iw - 140.0).max(120.0));
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("LRCLIB (Fallback)")
+                                .family(widgets::semibold())
+                                .size(12.5)
+                                .color(palette.text_primary),
+                        );
+                        ui.hyperlink_to(
+                            egui::RichText::new("lrclib.net").size(11.5).color(palette.accent),
+                            "https://lrclib.net",
+                        );
+                    });
+                    ui.label(
+                        egui::RichText::new("Open synced LRC database used as fallback when lrc.red has no match.")
+                            .size(11.0)
+                            .color(palette.text_secondary),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let is_lrclib = config.playback.lyrics_provider == LyricsProvider::Lrclib;
+                    if action_pill(
+                        ui,
+                        "btn_src_lrclib",
+                        if is_lrclib { "Selected" } else { "Use LRCLIB" },
+                        110.0,
+                        is_lrclib,
+                        true,
+                        palette,
+                    ) {
+                        config.playback.lyrics_provider = LyricsProvider::Lrclib;
+                        *on_save_config = true;
+                    }
+                });
+            });
             row_divider(ui, iw, palette);
 
             let cookies_path = config
