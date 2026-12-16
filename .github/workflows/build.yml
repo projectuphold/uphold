@@ -19,6 +19,7 @@ on:
 
 jobs:
   windows:
+    if: ${{ !contains(github.event.head_commit.message, '[mac-only]') }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +37,7 @@ jobs:
             target/release/uphold-uninstall.exe
 
   linux:
+    if: ${{ !contains(github.event.head_commit.message, '[mac-only]') }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -148,6 +150,7 @@ jobs:
           path: UPHOLD-${{ matrix.target }}.dmg
 
   android:
+    if: ${{ !contains(github.event.head_commit.message, '[mac-only]') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

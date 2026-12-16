@@ -7456,9 +7456,6 @@ fn render_mini_player_view(
                     let wrapped = views::fullscreen::wrap_lyric_for_max_size(&sp, trimmed, 15.2, widgets::bold(), wrap_w);
                     let f_id = egui::FontId::new(font_size, family);
                     if idx == active_idx && current_pos >= line.time_sec {
-                        if is_playing {
-                            ui.ctx().request_repaint();
-                        }
                         let next_t = lyrics.lines.get(idx + 1).map(|l| l.time_sec);
                         let g = views::fullscreen::layout_word_synced_lyric(
                             &sp,
