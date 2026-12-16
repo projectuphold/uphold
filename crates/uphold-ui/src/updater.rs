@@ -74,32 +74,67 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
 }
 
 fn select_platform_asset(assets: &[GhAsset]) -> Option<(&str, &str)> {
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(a) = assets.iter().find(|a| a.name.eq_ignore_ascii_case("uphold-setup.exe")) {
-            return Some((&a.name, &a.browser_download_url));
+    select_asset_for(assets, std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn select_asset_for<'a>(assets: &'a [GhAsset], os: &str, arch: &str) -> Option<(&'a str, &'a str)> {
+    match os {
+        "windows" => {
+            if let Some(a) = assets.iter().find(|a| a.name.eq_ignore_ascii_case("uphold-setup.exe")) {
+                return Some((&a.name, &a.browser_download_url));
+            }
+            if let Some(a) = assets.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".exe")) {
+                return Some((&a.name, &a.browser_download_url));
+            }
         }
-        if let Some(a) = assets.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".exe")) {
-            return Some((&a.name, &a.browser_download_url));
+        "linux" => {
+            let is_arm = arch == "aarch64" || arch == "arm64";
+            if let Some(a) = assets.iter().find(|a| {
+                let n = a.name.to_ascii_lowercase();
+                n.ends_with(".appimage")
+                    && if is_arm {
+                        n.contains("aarch64") || n.contains("arm64")
+                    } else {
+                        n.contains("x86_64") || n.contains("amd64") || (!n.contains("aarch64") && !n.contains("arm64"))
+                    }
+            }) {
+                return Some((&a.name, &a.browser_download_url));
+            }
+            if let Some(a) = assets.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".appimage")) {
+                return Some((&a.name, &a.browser_download_url));
+            }
         }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(a) = assets.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".appimage")) {
-            return Some((&a.name, &a.browser_download_url));
+        "macos" => {
+            let is_arm = arch == "aarch64" || arch == "arm64";
+            if let Some(a) = assets.iter().find(|a| {
+                let n = a.name.to_ascii_lowercase();
+                n.ends_with(".dmg")
+                    && if is_arm {
+                        n.contains("aarch64") || n.contains("arm64") || n.contains("silicon")
+                    } else {
+                        n.contains("x86_64") || n.contains("intel")
+                    }
+            }) {
+                return Some((&a.name, &a.browser_download_url));
+            }
+            if let Some(a) = assets.iter().find(|a| {
+                let n = a.name.to_ascii_lowercase();
+                n.ends_with(".dmg")
+                    && if is_arm {
+                        !n.contains("x86_64") && !n.contains("intel")
+                    } else {
+                        !n.contains("aarch64") && !n.contains("arm64") && !n.contains("silicon")
+                    }
+            }) {
+                return Some((&a.name, &a.browser_download_url));
+            }
         }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(a) = assets.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".dmg")) {
-            return Some((&a.name, &a.browser_download_url));
+        "android" => {
+            if let Some(a) = assets.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".apk")) {
+                return Some((&a.name, &a.browser_download_url));
+            }
         }
-    }
-    #[cfg(target_os = "android")]
-    {
-        if let Some(a) = assets.iter().find(|a| a.name.to_ascii_lowercase().ends_with(".apk")) {
-            return Some((&a.name, &a.browser_download_url));
-        }
+        _ => {}
     }
     None
 }
@@ -321,6 +356,78 @@ pub fn apply_downloaded_update(downloaded: &Path) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
+        let mount_dir = std::env::temp_dir().join(format!("uphold_dmg_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&mount_dir);
+        let _ = fs::create_dir_all(&mount_dir);
+
+        let attached = std::process::Command::new("hdiutil")
+            .args(["attach", "-nobrowse", "-quiet", "-mountpoint"])
+            .arg(&mount_dir)
+            .arg(downloaded)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+
+        if attached {
+            let src_app = fs::read_dir(&mount_dir)
+                .ok()
+                .and_then(|rd| {
+                    rd.flatten()
+                        .map(|e| e.path())
+                        .find(|p| p.extension().and_then(|s| s.to_str()) == Some("app"))
+                });
+
+            if let Some(src_app) = src_app {
+                let target_app = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| {
+                        exe.ancestors()
+                            .find(|p| p.extension().and_then(|s| s.to_str()) == Some("app"))
+                            .map(|p| p.to_path_buf())
+                    })
+                    .unwrap_or_else(|| PathBuf::from("/Applications/UPHOLD.app"));
+
+                let backup_app = target_app.with_extension("app.old");
+                let _ = fs::remove_dir_all(&backup_app);
+                let moved_old = if target_app.exists() {
+                    fs::rename(&target_app, &backup_app).is_ok()
+                } else {
+                    true
+                };
+
+                let copied = moved_old
+                    && std::process::Command::new("ditto")
+                        .arg(&src_app)
+                        .arg(&target_app)
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false);
+
+                let _ = std::process::Command::new("hdiutil")
+                    .args(["detach", "-quiet"])
+                    .arg(&mount_dir)
+                    .status();
+                let _ = fs::remove_dir_all(&mount_dir);
+
+                if copied {
+                    let _ = fs::remove_dir_all(&backup_app);
+                    let _ = std::process::Command::new("open")
+                        .args(["-n"])
+                        .arg(&target_app)
+                        .spawn();
+                    std::process::exit(0);
+                } else if backup_app.exists() && !target_app.exists() {
+                    let _ = fs::rename(&backup_app, &target_app);
+                }
+            } else {
+                let _ = std::process::Command::new("hdiutil")
+                    .args(["detach", "-quiet"])
+                    .arg(&mount_dir)
+                    .status();
+                let _ = fs::remove_dir_all(&mount_dir);
+            }
+        }
+
         std::process::Command::new("open")
             .arg(downloaded)
             .spawn()
@@ -346,4 +453,33 @@ pub fn built_in_release_notes(version: &str) -> String {
          • Playback & Mobile Fixes — Fixed Repeat + Shuffle single-song looping, minimized/background playback muting, and narrow mobile layout overlaps.",
         version
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_asset(name: &str) -> GhAsset {
+        GhAsset {
+            name: name.to_string(),
+            browser_download_url: format!("https://example.com/{name}"),
+        }
+    }
+
+    #[test]
+    fn macos_selects_matching_arch_dmg() {
+        let assets = vec![
+            mk_asset("UPHOLD-aarch64-apple-darwin.dmg"),
+            mk_asset("UPHOLD-x86_64-apple-darwin.dmg"),
+            mk_asset("uphold-setup-x86_64.exe"),
+        ];
+        assert_eq!(
+            select_asset_for(&assets, "macos", "x86_64").map(|(n, _)| n),
+            Some("UPHOLD-x86_64-apple-darwin.dmg")
+        );
+        assert_eq!(
+            select_asset_for(&assets, "macos", "aarch64").map(|(n, _)| n),
+            Some("UPHOLD-aarch64-apple-darwin.dmg")
+        );
+    }
 }

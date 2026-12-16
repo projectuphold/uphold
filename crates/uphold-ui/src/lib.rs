@@ -892,6 +892,10 @@ impl UpholdApp {
         if limit_mb == 0 {
             if used_mb > 96.0 {
                 self.covers.set_hd_allowed(self.is_fullscreen);
+                if used_mb > 140.0 {
+                    self.covers.set_memory_budget(16);
+                    self.db.apply_memory_limit_mb(8);
+                }
                 if self.current_view != NavView::LocalMusic && !self.cached_local_tracks.is_empty() {
                     self.cached_local_tracks.clear();
                     self.cached_local_tracks.shrink_to_fit();
@@ -6036,12 +6040,21 @@ impl UpholdApp {
             }
         } else if let Some((ver, dl_url, notes)) = self.available_update.clone() {
             let mut dismiss = false;
+            let updates_dir = self
+                .config
+                .storage
+                .database_path
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("updates");
             render_update_modal(
                 ctx,
                 &palette,
                 &ver,
                 &dl_url,
                 notes.as_deref(),
+                &self.update_state,
+                &updates_dir,
                 &mut dismiss,
             );
             if dismiss {
@@ -7629,7 +7642,29 @@ fn trim_process_working_set() {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+fn trim_process_working_set() {
+    extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+fn trim_process_working_set() {
+    extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut core::ffi::c_void, goal: usize) -> usize;
+    }
+    unsafe {
+        let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 #[allow(dead_code)]
 fn trim_process_working_set() {}
 
@@ -7956,6 +7991,8 @@ fn render_update_modal(
     latest_version: &str,
     download_url: &str,
     notes: Option<&str>,
+    update_state: &std::sync::Arc<std::sync::Mutex<updater::UpdateState>>,
+    updates_dir: &std::path::Path,
     dismiss: &mut bool,
 ) {
     let screen = ctx.screen_rect();
@@ -8044,10 +8081,37 @@ fn render_update_modal(
 
                         ui.add_space(10.0);
 
+                        let (phase_snap, dl_prog, dl_path_snap, upd_err) = update_state
+                            .lock()
+                            .map(|g| (g.phase.clone(), g.progress, g.downloaded_path.clone(), match &g.phase {
+                                updater::UpdatePhase::Error(e) => Some(e.clone()),
+                                _ => None,
+                            }))
+                            .unwrap_or((updater::UpdatePhase::Idle, 0.0, None, None));
+
+                        let is_busy = matches!(
+                            phase_snap,
+                            updater::UpdatePhase::Checking | updater::UpdatePhase::Downloading | updater::UpdatePhase::Installing
+                        );
+                        if is_busy {
+                            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+                        }
+                        let btn_label = if cfg!(target_os = "android") {
+                            "Update Now".to_string()
+                        } else {
+                            match &phase_snap {
+                                updater::UpdatePhase::Checking => "Checking...".to_string(),
+                                updater::UpdatePhase::Downloading => format!("Downloading {:.0}%", dl_prog * 100.0),
+                                updater::UpdatePhase::ReadyToInstall => "Install & Restart".to_string(),
+                                updater::UpdatePhase::Installing => "Installing...".to_string(),
+                                _ => "Update Now".to_string(),
+                            }
+                        };
+
                         let (upd_r, upd_resp) = ui.allocate_exact_size(egui::vec2(btn_w, 38.0), egui::Sense::click());
                         let u_fb = widgets::button_feedback(ui, &upd_resp, upd_r.center(), 18.0, palette.accent);
                         let u_draw = egui::Rect::from_center_size(upd_r.center(), upd_r.size() * u_fb);
-                        let u_bg = if upd_resp.hovered() {
+                        let u_bg = if upd_resp.hovered() && !is_busy {
                             widgets::mix(palette.accent, Color32::WHITE, 0.14)
                         } else {
                             palette.accent
@@ -8056,15 +8120,46 @@ fn render_update_modal(
                         ui.painter().text(
                             u_draw.center(),
                             egui::Align2::CENTER_CENTER,
-                            "Update Now",
+                            &btn_label,
                             egui::FontId::new(13.0, widgets::semibold()),
                             Color32::WHITE,
                         );
-                        if upd_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            ctx.open_url(egui::OpenUrl::new_tab(download_url));
-                            *dismiss = true;
+                        if !is_busy && upd_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            if cfg!(target_os = "android") {
+                                ctx.open_url(egui::OpenUrl::new_tab(download_url));
+                                *dismiss = true;
+                            } else if matches!(phase_snap, updater::UpdatePhase::ReadyToInstall) {
+                                if let Some(path) = dl_path_snap {
+                                    if let Ok(mut g) = update_state.lock() {
+                                        g.phase = updater::UpdatePhase::Installing;
+                                    }
+                                    if let Err(err) = updater::apply_downloaded_update(&path) {
+                                        if let Ok(mut g) = update_state.lock() {
+                                            g.phase = updater::UpdatePhase::Error(err);
+                                        }
+                                    }
+                                }
+                            } else {
+                                updater::check_for_updates_async(
+                                    std::sync::Arc::clone(update_state),
+                                    updates_dir.to_path_buf(),
+                                    true,
+                                );
+                            }
+                        }
+                        if let Some(err) = upd_err {
+                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("uphold_upd_err"), err));
                         }
                     });
+                    if let Some(err) = ui.ctx().data(|d| d.get_temp::<String>(egui::Id::new("uphold_upd_err"))) {
+                        if matches!(
+                            update_state.lock().map(|g| matches!(g.phase, updater::UpdatePhase::Error(_))).unwrap_or(false),
+                            true
+                        ) {
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new(err).size(11.5).color(palette.text_secondary));
+                        }
+                    }
                 });
         });
 }
