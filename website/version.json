@@ -1,5 +1,5 @@
 {
-  "version": "1.1.0",
+  "version": "1.1.1",
   "download_url": "https://upld.top/downloads",
-  "notes": "Rebuilt UPHOLD Encore into a vinyl-groove year-in-review with durable audible-interval tracking, legacy history backfill, full structured report, and 1080x1920 PNG card export; enforced frame-rate limiting and lowered mini-player CPU/GPU draw; eliminated minimize-restore lag and lyric gradient corner artifacts; added Liquid Glass toggle on any theme, Base Stage / Base Theme presets, animated segmented selector in Custom Player Studio, and cover scaling past 1.40x."
+  "notes": "Replaced all desktop icons with a unified 24x24 custom geometric icon system and tailored view-box-locked animations (smooth Play/Pause polygon morph, vertical wrap-around Shuffle, 180-degree Repeat rotation, solid white Heart fill, directional Explore compass, moving Recently Played clock hands, animated sidebar nav icons, 60-degree Settings gear, Download/Copy checkmarks, Lyrics/Queue scroll, and 4-bar EQ sweep)."
 }

@@ -407,11 +407,16 @@ pub fn render_sidebar(
     }
     let icon_col = widgets::mix(widgets::mix(palette.text_secondary, palette.text_primary, hov_t), palette.accent, act_t);
     let text_col = widgets::mix(palette.text_secondary, palette.text_primary, hov_t.max(act_t));
-    widgets::paint_icon(
+    let settings_id = settings_resp.id;
+    let settings_clicked = settings_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+    let (s_anim_t, s_step) = widgets::trigger_icon_anim(ui.ctx(), settings_id.with("anim"), settings_clicked, Icon::Gear);
+    widgets::paint_icon_anim(
         ui.painter(),
         Rect::from_center_size(pos2(bottom.min.x + 20.0, bottom.center().y), vec2(16.0, 16.0)),
         Icon::Gear,
         icon_col,
+        s_anim_t,
+        s_step,
     );
     ui.painter().text(
         pos2(bottom.min.x + 40.0, bottom.center().y),
@@ -420,7 +425,7 @@ pub fn render_sidebar(
         FontId::new(13.5, if active { widgets::semibold() } else { egui::FontFamily::Proportional }),
         text_col,
     );
-    if settings_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+    if settings_clicked {
         *current_view = NavView::Settings;
     }
 
@@ -448,11 +453,16 @@ pub fn render_sidebar(
     }
     let c_icon_col = widgets::mix(widgets::mix(palette.text_secondary, palette.text_primary, c_hov_t), palette.accent, c_act_t);
     let c_text_col = widgets::mix(palette.text_secondary, palette.text_primary, c_hov_t.max(c_act_t));
-    widgets::paint_icon(
+    let credits_id = credits_resp.id;
+    let credits_clicked = credits_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+    let (c_anim_t, c_step) = widgets::trigger_icon_anim(ui.ctx(), credits_id.with("anim"), credits_clicked, Icon::Info);
+    widgets::paint_icon_anim(
         ui.painter(),
         Rect::from_center_size(pos2(credits_rect.min.x + 20.0, credits_rect.center().y), vec2(15.5, 15.5)),
         Icon::Info,
         c_icon_col,
+        c_anim_t,
+        c_step,
     );
     ui.painter().text(
         pos2(credits_rect.min.x + 40.0, credits_rect.center().y),
@@ -461,7 +471,7 @@ pub fn render_sidebar(
         FontId::new(13.5, if c_active { widgets::semibold() } else { egui::FontFamily::Proportional }),
         c_text_col,
     );
-    if credits_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+    if credits_clicked {
         *current_view = NavView::Credits;
     }
 
@@ -557,11 +567,16 @@ fn nav_item(
         let text_col = widgets::mix(palette.text_secondary, palette.text_primary, hov_t.max(act_t));
         let shift_x = hov_t * 2.0 * (1.0 - act_t);
         let icon_s = 1.0 - 0.10 * prs_t;
-        widgets::paint_icon(
+        let resp_id = resp.id;
+        let nav_clicked = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+        let (anim_t, step) = widgets::trigger_icon_anim(ui.ctx(), resp_id.with("nav_anim"), nav_clicked, icon);
+        widgets::paint_icon_anim(
             ui.painter(),
             Rect::from_center_size(pos2(rect.min.x + 20.0 + shift_x, rect.center().y), vec2(16.0 * icon_s, 16.0 * icon_s)),
             icon,
             icon_col,
+            anim_t,
+            step,
         );
         let family = if active { widgets::semibold() } else { egui::FontFamily::Proportional };
         ui.painter().text(
@@ -582,7 +597,7 @@ fn nav_item(
                 );
             }
         }
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if nav_clicked {
             *current_view = view;
         }
     });

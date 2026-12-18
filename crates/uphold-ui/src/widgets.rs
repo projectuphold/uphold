@@ -1152,8 +1152,9 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, color: Color32, hover: Co
         ui.painter().circle_filled(rect.center(), size * 0.5 * scale, Color32::from_white_alpha((16.0 * hov_t) as u8));
     }
     click_ripple(ui, resp.id, rect.center(), size * 0.42, hover, resp.clicked());
+    let (anim_t, step) = trigger_icon_anim(ui.ctx(), resp.id.with("ic_anim"), resp.clicked(), icon);
     let inner = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.56 * scale));
-    paint_icon(ui.painter(), inner, icon, col);
+    paint_icon_anim(ui.painter(), inner, icon, col, anim_t, step);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1161,13 +1162,12 @@ pub fn play_button(ui: &mut Ui, size: f32, playing: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let hov_t = ui.ctx().animate_bool_with_time(resp.id.with("pb_hov"), resp.hovered(), 0.14);
     let press_t = ui.ctx().animate_bool_with_time(resp.id.with("pb_prs"), resp.is_pointer_button_down_on(), 0.08);
+    let pause_t = ease_out_cubic(ui.ctx().animate_bool_with_time(resp.id.with("pb_morph"), playing, 0.22));
     let scale = 1.0 + 0.07 * hov_t - 0.14 * press_t;
     ui.painter().circle_filled(rect.center(), size * 0.5 * scale, Color32::WHITE);
     click_ripple(ui, resp.id, rect.center(), size * 0.5, Color32::WHITE, resp.clicked());
-    let inner = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.42 * scale));
-    let icon = if playing { Icon::Pause } else { Icon::Play };
-    let inner = if playing { inner } else { inner.translate(vec2(size * 0.03 * scale, 0.0)) };
-    paint_icon(ui.painter(), inner, icon, Color32::from_rgb(12, 12, 14));
+    let inner = Rect::from_center_size(rect.center(), Vec2::splat(size * 0.46 * scale));
+    paint_play_pause_morph(ui.painter(), inner, pause_t, Color32::from_rgb(12, 12, 14));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1505,42 +1505,239 @@ fn heart_points(r: Rect) -> Vec<Pos2> {
     pts
 }
 
-pub fn paint_icon(painter: &Painter, r: Rect, icon: Icon, c: Color32) {
-    let w = (r.width() / 11.0).max(1.3);
-    let s = Stroke::new(w, c);
+fn ease_out_cubic(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - x).powi(3)
+}
+
+fn lerp_f(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn icon_anim_duration(icon: Icon) -> f32 {
     match icon {
-        Icon::Play => fill(painter, r, &[(0.18, 0.08), (0.92, 0.5), (0.18, 0.92)], c),
-        Icon::Pause => {
-            painter.rect_filled(Rect::from_min_max(p(r, 0.18, 0.1), p(r, 0.4, 0.9)), w * 0.6, c);
-            painter.rect_filled(Rect::from_min_max(p(r, 0.6, 0.1), p(r, 0.82, 0.9)), w * 0.6, c);
-        }
+        Icon::Download | Icon::Copy => 0.72,
+        Icon::Disc => 0.54,
+        Icon::Explore | Icon::Clock | Icon::Gear => 0.44,
+        Icon::Shuffle | Icon::Next | Icon::Prev | Icon::Repeat => 0.40,
+        _ => 0.38,
+    }
+}
+
+pub fn trigger_icon_anim(ctx: &egui::Context, id: egui::Id, clicked: bool, icon: Icon) -> (f32, u32) {
+    let now = ctx.input(|i| i.time);
+    let step_id = id.with("step");
+    let mut step = ctx.data(|d| d.get_temp::<u32>(step_id)).unwrap_or(0);
+    let mut start = ctx.data(|d| d.get_temp::<f64>(id)).unwrap_or(-100.0);
+    if clicked {
+        start = now;
+        step = step.wrapping_add(1);
+        ctx.data_mut(|d| {
+            d.insert_temp(id, start);
+            d.insert_temp(step_id, step);
+        });
+    }
+    let dur = icon_anim_duration(icon) as f64;
+    let elapsed = now - start;
+    if elapsed >= 0.0 && elapsed < dur {
+        ctx.request_repaint();
+        ((elapsed / dur) as f32, step)
+    } else {
+        (0.0, step)
+    }
+}
+
+#[inline]
+fn pt24(r: Rect, x: f32, y: f32) -> Pos2 {
+    pos2(r.min.x + r.width() * (x / 24.0), r.min.y + r.height() * (y / 24.0))
+}
+
+#[inline]
+fn rot24(x: f32, y: f32, cx: f32, cy: f32, angle: f32) -> (f32, f32) {
+    let (s, c) = angle.sin_cos();
+    let dx = x - cx;
+    let dy = y - cy;
+    (cx + dx * c - dy * s, cy + dx * s + dy * c)
+}
+
+fn poly24(painter: &Painter, r: Rect, pts: &[(f32, f32)], s: Stroke) {
+    let v: Vec<Pos2> = pts.iter().map(|&(x, y)| pt24(r, x, y)).collect();
+    painter.add(Shape::line(v, s));
+}
+
+fn seg24(painter: &Painter, r: Rect, x1: f32, y1: f32, x2: f32, y2: f32, s: Stroke) {
+    let a = pt24(r, x1, y1);
+    let b = pt24(r, x2, y2);
+    painter.line_segment([a, b], s);
+    painter.circle_filled(a, s.width * 0.45, s.color);
+    painter.circle_filled(b, s.width * 0.45, s.color);
+}
+
+fn fill24(painter: &Painter, r: Rect, pts: &[(f32, f32)], c: Color32) {
+    let v: Vec<Pos2> = pts.iter().map(|&(x, y)| pt24(r, x, y)).collect();
+    painter.add(Shape::convex_polygon(v, c, Stroke::NONE));
+}
+
+fn arc24(painter: &Painter, r: Rect, cx: f32, cy: f32, rad: f32, a0: f32, a1: f32, s: Stroke) {
+    arc(painter, pt24(r, cx, cy), r.width() * (rad / 24.0), a0, a1, s);
+}
+
+fn draw_shuffle_arrow_up(painter: &Painter, r: Rect, dy: f32, s: Stroke) {
+    let pts = [
+        (3.0, 17.0 + dy),
+        (7.5, 17.0 + dy),
+        (12.0, 12.0 + dy),
+        (16.5, 7.0 + dy),
+        (20.5, 7.0 + dy),
+    ];
+    poly24(painter, r, &pts, s);
+    poly24(painter, r, &[(18.0, 4.5 + dy), (21.0, 7.0 + dy), (18.0, 9.5 + dy)], s);
+}
+
+fn draw_shuffle_arrow_down(painter: &Painter, r: Rect, dy: f32, s: Stroke) {
+    let pts = [
+        (3.0, 7.0 + dy),
+        (7.5, 7.0 + dy),
+        (12.0, 12.0 + dy),
+        (16.5, 17.0 + dy),
+        (20.5, 17.0 + dy),
+    ];
+    poly24(painter, r, &pts, s);
+    poly24(painter, r, &[(18.0, 14.5 + dy), (21.0, 17.0 + dy), (18.0, 19.5 + dy)], s);
+}
+
+pub fn paint_play_pause_morph(painter: &Painter, r: Rect, pause_t: f32, c: Color32) {
+    let t = pause_t.clamp(0.0, 1.0);
+    let play_l = [(7.0, 5.0), (13.0, 8.5), (13.0, 15.5), (7.0, 19.0)];
+    let play_r = [(13.0, 8.5), (19.0, 12.0), (19.0, 12.0), (13.0, 15.5)];
+    let pause_l = [(6.0, 5.0), (10.0, 5.0), (10.0, 19.0), (6.0, 19.0)];
+    let pause_r = [(14.0, 5.0), (18.0, 5.0), (18.0, 19.0), (14.0, 19.0)];
+
+    let cur_l: Vec<Pos2> = (0..4)
+        .map(|i| pt24(r, lerp_f(play_l[i].0, pause_l[i].0, t), lerp_f(play_l[i].1, pause_l[i].1, t)))
+        .collect();
+    let cur_r: Vec<Pos2> = (0..4)
+        .map(|i| pt24(r, lerp_f(play_r[i].0, pause_r[i].0, t), lerp_f(play_r[i].1, pause_r[i].1, t)))
+        .collect();
+    let edge = Stroke::new((r.width() * 0.05).max(0.75), c);
+    painter.add(Shape::convex_polygon(cur_l, c, edge));
+    painter.add(Shape::convex_polygon(cur_r, c, edge));
+}
+
+fn draw_rotated_path(painter: &Painter, r: Rect, pts: &[(f32, f32)], cx: f32, cy: f32, ang: f32, s: Stroke) {
+    let v: Vec<Pos2> = pts
+        .iter()
+        .map(|&(x, y)| {
+            let (rx, ry) = rot24(x, y, cx, cy, ang);
+            pt24(r, rx, ry)
+        })
+        .collect();
+    painter.add(Shape::line(v, s));
+}
+
+fn draw_check24(painter: &Painter, r: Rect, pts: [(f32, f32); 3], prog: f32, s: Stroke) {
+    let p = prog.clamp(0.0, 1.0);
+    if p <= 0.001 {
+        return;
+    }
+    if p < 0.45 {
+        let k = p / 0.45;
+        let x = lerp_f(pts[0].0, pts[1].0, k);
+        let y = lerp_f(pts[0].1, pts[1].1, k);
+        poly24(painter, r, &[pts[0], (x, y)], s);
+    } else {
+        let k = (p - 0.45) / 0.55;
+        let x = lerp_f(pts[1].0, pts[2].0, k);
+        let y = lerp_f(pts[1].1, pts[2].1, k);
+        poly24(painter, r, &[pts[0], pts[1], (x, y)], s);
+    }
+}
+
+pub fn paint_icon(painter: &Painter, r: Rect, icon: Icon, c: Color32) {
+    paint_icon_anim(painter, r, icon, c, 0.0, 0);
+}
+
+pub fn paint_icon_anim(painter: &Painter, r: Rect, icon: Icon, c: Color32, anim_t: f32, step: u32) {
+    let w = (r.width() * 1.75 / 24.0).max(1.3);
+    let s = Stroke::new(w, c);
+    let e = ease_out_cubic(anim_t);
+    let animating = anim_t > 0.001;
+
+    match icon {
+        Icon::Play => paint_play_pause_morph(painter, r, 0.0, c),
+        Icon::Pause => paint_play_pause_morph(painter, r, 1.0, c),
         Icon::Next => {
-            fill(painter, r, &[(0.12, 0.14), (0.7, 0.5), (0.12, 0.86)], c);
-            painter.rect_filled(Rect::from_min_max(p(r, 0.74, 0.14), p(r, 0.88, 0.86)), w * 0.4, c);
+            if animating {
+                let clip = painter.with_clip_rect(Rect::from_min_max(pt24(r, 3.0, 3.0), pt24(r, 17.0, 21.0)));
+                let dx_out = 10.0 * e;
+                let dx_in = -10.0 * (1.0 - e);
+                let c_out = with_alpha(c, ((1.0 - e) * c.a() as f32) as u8);
+                let c_in = with_alpha(c, (e * c.a() as f32) as u8);
+                fill24(&clip, r, &[(6.0 + dx_out, 6.5), (14.0 + dx_out, 12.0), (6.0 + dx_out, 17.5)], c_out);
+                fill24(&clip, r, &[(6.0 + dx_in, 6.5), (14.0 + dx_in, 12.0), (6.0 + dx_in, 17.5)], c_in);
+                let bump = (anim_t * PI).sin() * 1.4;
+                seg24(painter, r, 18.5 + bump, 6.0, 18.5 + bump, 18.0, s);
+            } else {
+                fill24(painter, r, &[(6.0, 6.5), (14.0, 12.0), (6.0, 17.5)], c);
+                seg24(painter, r, 18.5, 6.0, 18.5, 18.0, s);
+            }
         }
         Icon::Prev => {
-            fill(painter, r, &[(0.88, 0.14), (0.3, 0.5), (0.88, 0.86)], c);
-            painter.rect_filled(Rect::from_min_max(p(r, 0.12, 0.14), p(r, 0.26, 0.86)), w * 0.4, c);
+            if animating {
+                let clip = painter.with_clip_rect(Rect::from_min_max(pt24(r, 7.0, 3.0), pt24(r, 21.0, 21.0)));
+                let dx_out = -10.0 * e;
+                let dx_in = 10.0 * (1.0 - e);
+                let c_out = with_alpha(c, ((1.0 - e) * c.a() as f32) as u8);
+                let c_in = with_alpha(c, (e * c.a() as f32) as u8);
+                fill24(&clip, r, &[(18.0 + dx_out, 6.5), (10.0 + dx_out, 12.0), (18.0 + dx_out, 17.5)], c_out);
+                fill24(&clip, r, &[(18.0 + dx_in, 6.5), (10.0 + dx_in, 12.0), (18.0 + dx_in, 17.5)], c_in);
+                let bump = -(anim_t * PI).sin() * 1.4;
+                seg24(painter, r, 5.5 + bump, 6.0, 5.5 + bump, 18.0, s);
+            } else {
+                seg24(painter, r, 5.5, 6.0, 5.5, 18.0, s);
+                fill24(painter, r, &[(18.0, 6.5), (10.0, 12.0), (18.0, 17.5)], c);
+            }
         }
         Icon::Shuffle => {
-            poly(painter, r, &[(0.05, 0.28), (0.3, 0.28), (0.66, 0.72), (0.92, 0.72)], s);
-            poly(painter, r, &[(0.05, 0.72), (0.3, 0.72), (0.66, 0.28), (0.92, 0.28)], s);
-            poly(painter, r, &[(0.8, 0.16), (0.94, 0.28), (0.8, 0.4)], s);
-            poly(painter, r, &[(0.8, 0.6), (0.94, 0.72), (0.8, 0.84)], s);
+            if animating {
+                let clip = painter.with_clip_rect(Rect::from_min_max(pt24(r, 1.0, 2.0), pt24(r, 23.0, 22.0)));
+                let dy_up_out = -18.0 * e;
+                let dy_up_in = 18.0 * (1.0 - e);
+                let dy_dn_out = 18.0 * e;
+                let dy_dn_in = -18.0 * (1.0 - e);
+                let s_out = Stroke::new(w, with_alpha(c, ((1.0 - e) * c.a() as f32) as u8));
+                let s_in = Stroke::new(w, with_alpha(c, (e * c.a() as f32) as u8));
+                draw_shuffle_arrow_up(&clip, r, dy_up_out, s_out);
+                draw_shuffle_arrow_up(&clip, r, dy_up_in, s_in);
+                draw_shuffle_arrow_down(&clip, r, dy_dn_out, s_out);
+                draw_shuffle_arrow_down(&clip, r, dy_dn_in, s_in);
+            } else {
+                draw_shuffle_arrow_up(painter, r, 0.0, s);
+                draw_shuffle_arrow_down(painter, r, 0.0, s);
+            }
         }
         Icon::Repeat => {
-            poly(painter, r, &[(0.1, 0.56), (0.1, 0.3), (0.88, 0.3)], s);
-            poly(painter, r, &[(0.76, 0.17), (0.9, 0.3), (0.76, 0.43)], s);
-            poly(painter, r, &[(0.9, 0.44), (0.9, 0.7), (0.12, 0.7)], s);
-            poly(painter, r, &[(0.24, 0.57), (0.1, 0.7), (0.24, 0.83)], s);
+            let base = if step > 0 { ((step - 1) as f32) * PI } else { 0.0 };
+            let ang = if animating { base + PI * e } else { (step as f32) * PI };
+            let top_arc = [(4.0, 11.0), (4.0, 7.5), (6.0, 5.0), (19.0, 5.0)];
+            let top_head = [(16.5, 2.5), (19.5, 5.0), (16.5, 7.5)];
+            let bot_arc = [(20.0, 13.0), (20.0, 16.5), (18.0, 19.0), (5.0, 19.0)];
+            let bot_head = [(7.5, 16.5), (4.5, 19.0), (7.5, 21.5)];
+            draw_rotated_path(painter, r, &top_arc, 12.0, 12.0, ang, s);
+            draw_rotated_path(painter, r, &top_head, 12.0, 12.0, ang, s);
+            draw_rotated_path(painter, r, &bot_arc, 12.0, 12.0, ang, s);
+            draw_rotated_path(painter, r, &bot_head, 12.0, 12.0, ang, s);
         }
         Icon::Heart => {
-            painter.add(Shape::closed_line(heart_points(r), s));
+            let pts = heart_points(r);
+            painter.add(Shape::closed_line(pts, s));
         }
         Icon::HeartFilled => {
-            let pts = heart_points(r);
+            let sc = if animating { 1.0 + (anim_t * PI).sin() * 0.14 } else { 1.0 };
+            let rr = Rect::from_center_size(r.center(), r.size() * sc);
+            let pts = heart_points(rr);
             let mut mesh = Mesh::default();
-            mesh.colored_vertex(p(r, 0.50, 0.50), c);
+            mesh.colored_vertex(p(rr, 0.50, 0.50), c);
             for pt in &pts {
                 mesh.colored_vertex(*pt, c);
             }
@@ -1549,205 +1746,312 @@ pub fn paint_icon(painter: &Painter, r: Rect, icon: Icon, c: Color32) {
                 mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
             }
             painter.add(Shape::mesh(mesh));
-            painter.add(Shape::closed_line(pts, Stroke::new((w * 0.45).max(0.75), c)));
+            painter.add(Shape::closed_line(pts, Stroke::new((w * 0.55).max(0.85), c)));
         }
         Icon::Volume | Icon::Mute => {
-            painter.rect_filled(Rect::from_min_max(p(r, 0.06, 0.36), p(r, 0.26, 0.64)), 1.0, c);
-            fill(painter, r, &[(0.24, 0.36), (0.5, 0.12), (0.5, 0.88), (0.24, 0.64)], c);
+            let body = [(4.0, 9.5), (7.5, 9.5), (12.5, 5.5), (12.5, 18.5), (7.5, 14.5), (4.0, 14.5)];
+            fill24(painter, r, &body, c);
             if icon == Icon::Volume {
-                let center = p(r, 0.5, 0.5);
-                arc(painter, center, r.width() * 0.2, -PI / 3.5, PI / 3.5, s);
-                arc(painter, center, r.width() * 0.38, -PI / 3.2, PI / 3.2, s);
+                let pulse = if animating { (anim_t * PI).sin() * 0.8 } else { 0.0 };
+                arc24(painter, r, 12.5, 12.0, 3.8 + pulse * 0.4, -PI / 3.4, PI / 3.4, s);
+                arc24(painter, r, 12.5, 12.0, 7.0 + pulse, -PI / 3.2, PI / 3.2, s);
             } else {
-                poly(painter, r, &[(0.64, 0.34), (0.94, 0.66)], s);
-                poly(painter, r, &[(0.94, 0.34), (0.64, 0.66)], s);
+                let p_slash = if animating { e } else { 1.0 };
+                let x2 = lerp_f(4.0, 20.0, p_slash);
+                let y2 = lerp_f(4.0, 20.0, p_slash);
+                seg24(painter, r, 4.0, 4.0, x2, y2, s);
             }
         }
         Icon::Lyrics => {
-            painter.rect_stroke(Rect::from_min_max(p(r, 0.08, 0.12), p(r, 0.92, 0.76)), w * 1.5, s);
-            poly(painter, r, &[(0.28, 0.76), (0.22, 0.94), (0.46, 0.76)], s);
-            poly(painter, r, &[(0.26, 0.36), (0.74, 0.36)], s);
-            poly(painter, r, &[(0.26, 0.54), (0.58, 0.54)], s);
+            painter.rect_stroke(Rect::from_min_max(pt24(r, 3.5, 4.0), pt24(r, 20.5, 18.0)), r.width() * 0.12, s);
+            poly24(painter, r, &[(8.0, 18.0), (6.5, 21.0), (11.0, 18.0)], s);
+            let clip = painter.with_clip_rect(Rect::from_min_max(pt24(r, 4.5, 5.0), pt24(r, 19.5, 17.0)));
+            let dy = if animating { -3.5 * e } else { 0.0 };
+            let s_top = Stroke::new(w, with_alpha(c, if animating { ((1.0 - e) * c.a() as f32) as u8 } else { c.a() }));
+            seg24(&clip, r, 7.0, 8.0 + dy, 15.0, 8.0 + dy, s_top);
+            seg24(&clip, r, 7.0, 11.5 + dy, 17.0, 11.5 + dy, s);
+            seg24(&clip, r, 7.0, 15.0 + dy, 13.0, 15.0 + dy, s);
+            if animating {
+                let s_in = Stroke::new(w, with_alpha(c, (e * c.a() as f32) as u8));
+                seg24(&clip, r, 7.0, 18.5 + dy, 16.0, 18.5 + dy, s_in);
+            }
         }
         Icon::Queue => {
-            poly(painter, r, &[(0.08, 0.22), (0.92, 0.22)], s);
-            poly(painter, r, &[(0.08, 0.5), (0.92, 0.5)], s);
-            poly(painter, r, &[(0.08, 0.78), (0.56, 0.78)], s);
-            fill(painter, r, &[(0.7, 0.66), (0.94, 0.8), (0.7, 0.94)], c);
+            let clip = painter.with_clip_rect(Rect::from_min_max(pt24(r, 2.0, 3.0), pt24(r, 22.0, 21.0)));
+            let dy = if animating { -5.5 * e } else { 0.0 };
+            let c_top = if animating { with_alpha(c, ((1.0 - e) * c.a() as f32) as u8) } else { c };
+            fill24(&clip, r, &[(4.5, 4.8 + dy), (7.5, 6.5 + dy), (4.5, 8.2 + dy)], c_top);
+            seg24(&clip, r, 10.0, 6.5 + dy, 20.0, 6.5 + dy, Stroke::new(w, c_top));
+            seg24(&clip, r, 4.5, 12.0 + dy, 20.0, 12.0 + dy, s);
+            seg24(&clip, r, 4.5, 17.5 + dy, 17.0, 17.5 + dy, s);
+            if animating {
+                let c_in = with_alpha(c, (e * c.a() as f32) as u8);
+                seg24(&clip, r, 4.5, 23.0 + dy, 15.0, 23.0 + dy, Stroke::new(w, c_in));
+            }
         }
         Icon::Mini => {
-            painter.rect_stroke(Rect::from_min_max(p(r, 0.06, 0.14), p(r, 0.94, 0.86)), w, s);
-            painter.rect_filled(Rect::from_min_max(p(r, 0.5, 0.5), p(r, 0.84, 0.76)), w * 0.6, c);
+            painter.rect_stroke(Rect::from_min_max(pt24(r, 3.0, 4.5), pt24(r, 21.0, 19.5)), r.width() * 0.1, s);
+            let off = if animating { (anim_t * PI).sin() * 3.5 } else { 0.0 };
+            let card = Rect::from_min_max(pt24(r, 11.5 - off, 11.0 - off * 0.8), pt24(r, 18.5 - off, 16.5 - off * 0.8));
+            painter.rect_filled(card, r.width() * 0.05, c);
         }
         Icon::Monitor => {
-            painter.rect_stroke(Rect::from_min_max(p(r, 0.08, 0.12), p(r, 0.92, 0.72)), w, s);
-            poly(painter, r, &[(0.5, 0.72), (0.5, 0.88)], s);
-            poly(painter, r, &[(0.3, 0.88), (0.7, 0.88)], s);
-            poly(painter, r, &[(0.36, 0.42), (0.64, 0.42)], s);
-            poly(painter, r, &[(0.54, 0.30), (0.66, 0.42), (0.54, 0.54)], s);
+            painter.rect_stroke(Rect::from_min_max(pt24(r, 2.5, 3.5), pt24(r, 21.5, 16.5)), r.width() * 0.09, s);
+            seg24(painter, r, 12.0, 16.5, 12.0, 20.0, s);
+            seg24(painter, r, 8.0, 20.0, 16.0, 20.0, s);
+            let dx = if animating { (anim_t * PI).sin() * 2.2 } else { 0.0 };
+            seg24(painter, r, 9.0 + dx, 10.0, 15.0 + dx, 10.0, s);
+            poly24(painter, r, &[(13.0 + dx, 7.8), (15.5 + dx, 10.0), (13.0 + dx, 12.2)], s);
         }
         Icon::Fullscreen => {
-            poly(painter, r, &[(0.08, 0.36), (0.08, 0.08), (0.36, 0.08)], s);
-            poly(painter, r, &[(0.64, 0.08), (0.92, 0.08), (0.92, 0.36)], s);
-            poly(painter, r, &[(0.92, 0.64), (0.92, 0.92), (0.64, 0.92)], s);
-            poly(painter, r, &[(0.36, 0.92), (0.08, 0.92), (0.08, 0.64)], s);
+            let d = if animating { (anim_t * PI).sin() * 1.4 } else { 0.0 };
+            poly24(painter, r, &[(4.0 - d, 8.5 - d), (4.0 - d, 4.5 - d), (8.0 - d, 4.5 - d)], s);
+            poly24(painter, r, &[(16.0 + d, 4.5 - d), (20.0 + d, 4.5 - d), (20.0 + d, 8.5 - d)], s);
+            poly24(painter, r, &[(20.0 + d, 15.5 + d), (20.0 + d, 19.5 + d), (16.0 + d, 19.5 + d)], s);
+            poly24(painter, r, &[(8.0 - d, 19.5 + d), (4.0 - d, 19.5 + d), (4.0 - d, 15.5 + d)], s);
         }
         Icon::Close => {
-            poly(painter, r, &[(0.15, 0.15), (0.85, 0.85)], s);
-            poly(painter, r, &[(0.85, 0.15), (0.15, 0.85)], s);
+            seg24(painter, r, 5.5, 5.5, 18.5, 18.5, s);
+            seg24(painter, r, 18.5, 5.5, 5.5, 18.5, s);
         }
-        Icon::ChevronDown => poly(painter, r, &[(0.18, 0.36), (0.5, 0.68), (0.82, 0.36)], s),
-        Icon::ChevronLeft => poly(painter, r, &[(0.64, 0.18), (0.32, 0.50), (0.64, 0.82)], s),
-        Icon::ChevronRight => poly(painter, r, &[(0.36, 0.18), (0.68, 0.50), (0.36, 0.82)], s),
+        Icon::ChevronDown => {
+            let base = if (step % 2) == 1 { PI } else { 0.0 };
+            let ang = if animating { base - PI + PI * e } else { base };
+            draw_rotated_path(painter, r, &[(6.0, 9.5), (12.0, 15.5), (18.0, 9.5)], 12.0, 12.5, ang, s);
+        }
+        Icon::ChevronLeft => poly24(painter, r, &[(15.0, 5.5), (8.5, 12.0), (15.0, 18.5)], s),
+        Icon::ChevronRight => poly24(painter, r, &[(9.0, 5.5), (15.5, 12.0), (9.0, 18.5)], s),
         Icon::MoreHoriz => {
-            let dr = (r.width() * 0.095).max(1.4);
-            painter.circle_filled(p(r, 0.22, 0.50), dr, c);
-            painter.circle_filled(p(r, 0.50, 0.50), dr, c);
-            painter.circle_filled(p(r, 0.78, 0.50), dr, c);
+            let dr = (r.width() * 0.085).max(1.35);
+            painter.circle_filled(pt24(r, 5.5, 12.0), dr, c);
+            painter.circle_filled(pt24(r, 12.0, 12.0), dr, c);
+            painter.circle_filled(pt24(r, 18.5, 12.0), dr, c);
         }
-        Icon::Check => poly(painter, r, &[(0.16, 0.52), (0.40, 0.76), (0.84, 0.26)], s),
+        Icon::Check => {
+            let p_chk = if animating { e } else { 1.0 };
+            draw_check24(painter, r, [(5.0, 12.5), (10.0, 17.5), (19.0, 7.0)], p_chk, s);
+        }
         Icon::User => {
-            painter.circle_stroke(p(r, 0.50, 0.32), r.width() * 0.19, s);
-            arc(painter, p(r, 0.50, 0.90), r.width() * 0.34, -PI * 0.88, -PI * 0.12, s);
+            painter.circle_stroke(pt24(r, 12.0, 12.0), r.width() * (9.0 / 24.0), s);
+            painter.circle_stroke(pt24(r, 12.0, 9.5), r.width() * (2.7 / 24.0), s);
+            arc24(painter, r, 12.0, 18.8, 5.2, -PI * 0.85, -PI * 0.15, s);
         }
         Icon::Users => {
-            painter.circle_stroke(p(r, 0.35, 0.34), r.width() * 0.14, s);
-            arc(painter, p(r, 0.35, 0.86), r.width() * 0.25, -PI * 0.88, -PI * 0.12, s);
-            painter.circle_stroke(p(r, 0.68, 0.36), r.width() * 0.13, s);
-            arc(painter, p(r, 0.68, 0.86), r.width() * 0.23, -PI * 0.72, -PI * 0.12, s);
+            painter.circle_stroke(pt24(r, 8.5, 9.5), r.width() * (2.6 / 24.0), s);
+            arc24(painter, r, 8.5, 19.6, 5.0, -PI * 0.88, -PI * 0.12, s);
+            painter.circle_stroke(pt24(r, 15.8, 10.2), r.width() * (2.2 / 24.0), s);
+            arc24(painter, r, 15.8, 19.6, 4.4, -PI * 0.72, -PI * 0.12, s);
+            let arc_col = if animating { with_alpha(c, ((0.5 + 0.5 * (anim_t * PI).sin()) * c.a() as f32) as u8) } else { c };
+            arc24(painter, r, 12.0, 8.2, 4.8, -PI * 0.78, -PI * 0.22, Stroke::new(w, arc_col));
         }
         Icon::Speaker => {
-            let cab = Rect::from_min_max(p(r, 0.22, 0.10), p(r, 0.78, 0.90));
-            painter.rect_stroke(cab, r.width() * 0.12, s);
-            painter.circle_stroke(p(r, 0.50, 0.31), r.width() * 0.08, s);
-            painter.circle_stroke(p(r, 0.50, 0.64), r.width() * 0.17, s);
-            painter.circle_filled(p(r, 0.50, 0.64), r.width() * 0.05, c);
+            let cab = Rect::from_min_max(pt24(r, 5.0, 3.5), pt24(r, 19.0, 20.5));
+            painter.rect_stroke(cab, r.width() * 0.1, s);
+            painter.circle_filled(pt24(r, 12.0, 8.0), r.width() * (1.2 / 24.0), c);
+            let pulse = if animating { (anim_t * PI).sin() * 0.55 } else { 0.0 };
+            painter.circle_stroke(pt24(r, 12.0, 14.5), r.width() * ((3.0 + pulse) / 24.0), s);
+            painter.circle_filled(pt24(r, 12.0, 14.5), r.width() * (1.0 / 24.0), c);
+            if animating {
+                let wr = 3.0 + 3.0 * e;
+                let wa = ((1.0 - e) * 0.8 * c.a() as f32) as u8;
+                painter.circle_stroke(pt24(r, 12.0, 14.5), r.width() * (wr / 24.0), Stroke::new(w * 0.8, with_alpha(c, wa)));
+            }
         }
         Icon::Shield => {
-            poly(
+            poly24(
                 painter,
                 r,
-                &[(0.50, 0.10), (0.84, 0.24), (0.84, 0.52), (0.50, 0.90), (0.16, 0.52), (0.16, 0.24), (0.50, 0.10)],
+                &[(12.0, 3.0), (19.5, 6.2), (19.5, 12.2), (12.0, 21.0), (4.5, 12.2), (4.5, 6.2), (12.0, 3.0)],
                 s,
             );
         }
         Icon::Sparkles => {
-            poly(painter, r, &[(0.50, 0.10), (0.58, 0.42), (0.90, 0.50), (0.58, 0.58), (0.50, 0.90), (0.42, 0.58), (0.10, 0.50), (0.42, 0.42), (0.50, 0.10)], s);
+            poly24(
+                painter,
+                r,
+                &[(12.0, 3.0), (13.8, 10.2), (21.0, 12.0), (13.8, 13.8), (12.0, 21.0), (10.2, 13.8), (3.0, 12.0), (10.2, 10.2), (12.0, 3.0)],
+                s,
+            );
         }
         Icon::Download => {
-            poly(painter, r, &[(0.50, 0.14), (0.50, 0.66)], s);
-            poly(painter, r, &[(0.28, 0.46), (0.50, 0.68), (0.72, 0.46)], s);
-            poly(painter, r, &[(0.16, 0.74), (0.16, 0.86), (0.84, 0.86), (0.84, 0.74)], s);
+            let dip = if animating && anim_t < 0.4 { ((anim_t / 0.4) * PI).sin() * 1.6 } else { 0.0 };
+            poly24(painter, r, &[(4.0, 15.5 + dip), (4.0, 19.5 + dip), (20.0, 19.5 + dip), (20.0, 15.5 + dip)], s);
+            if animating && anim_t > 0.2 && anim_t < 0.85 {
+                let cp = ((anim_t - 0.2) / 0.28).clamp(0.0, 1.0);
+                draw_check24(painter, r, [(8.0, 11.5), (11.0, 14.5), (16.5, 8.5)], cp, s);
+            } else {
+                let dy = if animating && anim_t <= 0.2 { (anim_t / 0.2) * 3.0 } else { 0.0 };
+                seg24(painter, r, 12.0, 4.0 + dy, 12.0, 14.5 + dy, s);
+                poly24(painter, r, &[(7.5, 10.5 + dy), (12.0, 15.0 + dy), (16.5, 10.5 + dy)], s);
+            }
         }
         Icon::Sliders => {
-            poly(painter, r, &[(0.2, 0.14), (0.2, 0.86)], s);
-            poly(painter, r, &[(0.5, 0.14), (0.5, 0.86)], s);
-            poly(painter, r, &[(0.8, 0.14), (0.8, 0.86)], s);
-            painter.circle_filled(p(r, 0.2, 0.34), w * 1.1, c);
-            painter.circle_filled(p(r, 0.5, 0.68), w * 1.1, c);
-            painter.circle_filled(p(r, 0.8, 0.42), w * 1.1, c);
+            let ph = anim_t * PI;
+            let b1 = if animating { 10.0 - ph.sin() * 3.5 } else { 10.0 };
+            let b2 = if animating { 6.0 + ph.sin() * 5.0 } else { 6.0 };
+            let b3 = if animating { 12.0 - ph.sin() * 5.0 } else { 12.0 };
+            let b4 = if animating { 8.0 + ph.sin() * 4.0 } else { 8.0 };
+            seg24(painter, r, 5.0, 19.0, 5.0, b1, s);
+            seg24(painter, r, 9.6, 19.0, 9.6, b2, s);
+            seg24(painter, r, 14.4, 19.0, 14.4, b3, s);
+            seg24(painter, r, 19.0, 19.0, 19.0, b4, s);
         }
         Icon::Home => {
-            poly(painter, r, &[(0.1, 0.46), (0.5, 0.1), (0.9, 0.46)], s);
-            poly(painter, r, &[(0.2, 0.38), (0.2, 0.9), (0.4, 0.9), (0.4, 0.64), (0.6, 0.64), (0.6, 0.9), (0.8, 0.9), (0.8, 0.38)], s);
+            poly24(painter, r, &[(3.5, 10.5), (12.0, 3.5), (20.5, 10.5)], s);
+            poly24(painter, r, &[(5.5, 9.5), (5.5, 20.0), (18.5, 20.0), (18.5, 9.5)], s);
+            if animating {
+                let da = ((anim_t * PI).sin() * 80.0) as u8;
+                painter.rect_filled(Rect::from_min_max(pt24(r, 10.0, 13.5), pt24(r, 14.0, 20.0)), 1.5, with_alpha(c, da));
+            }
+            poly24(painter, r, &[(10.0, 20.0), (10.0, 14.2), (12.0, 13.0), (14.0, 14.2), (14.0, 20.0)], s);
         }
         Icon::Search => {
-            painter.circle_stroke(p(r, 0.42, 0.42), r.width() * 0.3, s);
-            poly(painter, r, &[(0.64, 0.64), (0.92, 0.92)], s);
+            let ang = if animating { (anim_t * TAU).sin() * 0.16 } else { 0.0 };
+            let (cx, cy) = rot24(10.8, 10.8, 12.0, 12.0, ang);
+            painter.circle_stroke(pt24(r, cx, cy), r.width() * (6.2 / 24.0), s);
+            let (x1, y1) = rot24(15.5, 15.5, 12.0, 12.0, ang);
+            let (x2, y2) = rot24(20.2, 20.2, 12.0, 12.0, ang);
+            seg24(painter, r, x1, y1, x2, y2, s);
         }
         Icon::Explore => {
-            painter.circle_stroke(r.center(), r.width() * 0.44, s);
-            fill(painter, r, &[(0.66, 0.34), (0.56, 0.56), (0.34, 0.66), (0.44, 0.44)], c);
+            let dirs = [0.0_f32, PI, -PI * 0.5, PI * 0.5];
+            let prev_a = dirs[(step.saturating_sub(1) as usize) % dirs.len()];
+            let curr_a = dirs[(step as usize) % dirs.len()];
+            let ang = if animating { lerp_f(prev_a, curr_a, e) } else { curr_a };
+            painter.circle_stroke(pt24(r, 12.0, 12.0), r.width() * (9.0 / 24.0), s);
+            let needle = [(15.5, 8.5), (13.5, 13.5), (8.5, 15.5), (10.5, 10.5)];
+            let rpts: Vec<Pos2> = needle
+                .iter()
+                .map(|&(x, y)| {
+                    let (rx, ry) = rot24(x, y, 12.0, 12.0, ang);
+                    pt24(r, rx, ry)
+                })
+                .collect();
+            painter.add(Shape::convex_polygon(rpts.clone(), with_alpha(c, 70), Stroke::NONE));
+            painter.add(Shape::closed_line(rpts, Stroke::new(w * 0.9, c)));
         }
         Icon::Stats => {
-            let bw = (r.width() * 0.21).max(2.0);
-            let round = (bw * 0.35).max(1.0);
-            let b1 = Rect::from_min_max(p(r, 0.12, 0.54), pos2(p(r, 0.12, 0.54).x + bw, p(r, 0.12, 0.88).y));
-            let b2 = Rect::from_min_max(p(r, 0.40, 0.28), pos2(p(r, 0.40, 0.28).x + bw, p(r, 0.40, 0.88).y));
-            let b3 = Rect::from_min_max(p(r, 0.68, 0.12), pos2(p(r, 0.68, 0.12).x + bw, p(r, 0.68, 0.88).y));
-            painter.rect_filled(b1, round, c);
-            painter.rect_filled(b2, round, c);
-            painter.rect_filled(b3, round, c);
-            poly(painter, r, &[(0.06, 0.90), (0.94, 0.90)], s);
+            let ph = anim_t * PI;
+            let h1 = if animating { 12.5 - ph.sin() * 4.5 } else { 12.5 };
+            let h2 = if animating { 7.5 + (ph * 1.1).sin() * 3.5 } else { 7.5 };
+            let h3 = if animating { 4.5 + ph.sin() * 4.0 } else { 4.5 };
+            let bw = r.width() * (3.6 / 24.0);
+            let round = (bw * 0.42).max(1.0);
+            painter.rect_filled(Rect::from_min_max(pt24(r, 4.2, h1), pos2(pt24(r, 4.2, h1).x + bw, pt24(r, 4.2, 19.5).y)), round, c);
+            painter.rect_filled(Rect::from_min_max(pt24(r, 10.2, h2), pos2(pt24(r, 10.2, h2).x + bw, pt24(r, 10.2, 19.5).y)), round, c);
+            painter.rect_filled(Rect::from_min_max(pt24(r, 16.2, h3), pos2(pt24(r, 16.2, h3).x + bw, pt24(r, 16.2, 19.5).y)), round, c);
+            seg24(painter, r, 3.0, 20.0, 21.0, 20.0, s);
         }
         Icon::Info => {
-            painter.circle_stroke(r.center(), r.width() * 0.44, s);
-            painter.circle_filled(p(r, 0.50, 0.30), (r.width() * 0.08).max(1.2), c);
-            poly(painter, r, &[(0.50, 0.45), (0.50, 0.74)], s);
+            painter.circle_stroke(pt24(r, 12.0, 12.0), r.width() * (9.0 / 24.0), s);
+            let dr = if animating { 1.0 + (anim_t * PI).sin() * 0.45 } else { 1.0 };
+            painter.circle_filled(pt24(r, 12.0, 8.0), r.width() * (dr / 24.0), c);
+            seg24(painter, r, 12.0, 11.4, 12.0, 16.4, s);
         }
         Icon::Note => {
-            painter.circle_filled(p(r, 0.3, 0.76), r.width() * 0.15, c);
-            poly(painter, r, &[(0.44, 0.76), (0.44, 0.1), (0.82, 0.24)], s);
+            let dy = if animating { -(anim_t * PI).sin() * 2.0 } else { 0.0 };
+            poly24(painter, r, &[(9.0, 17.5 + dy), (9.0, 6.0 + dy), (19.0, 4.5 + dy), (19.0, 15.5 + dy)], s);
+            painter.circle_stroke(pt24(r, 6.8, 17.5 + dy), r.width() * (2.2 / 24.0), s);
+            painter.circle_stroke(pt24(r, 16.8, 15.5 + dy), r.width() * (2.2 / 24.0), s);
         }
         Icon::Clock => {
-            painter.circle_stroke(r.center(), r.width() * 0.44, s);
-            poly(painter, r, &[(0.5, 0.24), (0.5, 0.5), (0.7, 0.62)], s);
+            let times = [(0.0_f32, 0.0_f32), (2.6, 1.65), (4.88, -1.05), (6.28, 2.44)];
+            let (pm, ph) = times[(step.saturating_sub(1) as usize) % times.len()];
+            let (cm, ch) = times[(step as usize) % times.len()];
+            let min_a = if animating { lerp_f(pm, cm, e) } else { cm };
+            let hr_a = if animating { lerp_f(ph, ch, e) } else { ch };
+            arc24(painter, r, 12.0, 12.0, 7.6, -PI * 0.72, PI * 1.0, s);
+            poly24(painter, r, &[(4.0, 4.5), (4.0, 8.2), (7.6, 8.2)], s);
+            let (mx, my) = rot24(12.0, 7.2, 12.0, 12.0, min_a);
+            let (hx, hy) = rot24(15.2, 13.8, 12.0, 12.0, hr_a);
+            seg24(painter, r, 12.0, 12.0, mx, my, s);
+            seg24(painter, r, 12.0, 12.0, hx, hy, s);
         }
         Icon::Mic => {
-            painter.rect_stroke(Rect::from_min_max(p(r, 0.34, 0.06), p(r, 0.66, 0.6)), r.width() * 0.16, s);
-            arc(painter, p(r, 0.5, 0.44), r.width() * 0.3, 0.0, PI, s);
-            poly(painter, r, &[(0.5, 0.74), (0.5, 0.94)], s);
+            painter.rect_stroke(Rect::from_min_max(pt24(r, 9.0, 3.5), pt24(r, 15.0, 13.5)), r.width() * (3.0 / 24.0), s);
+            arc24(painter, r, 12.0, 10.5, 5.8, 0.0, PI, s);
+            seg24(painter, r, 12.0, 16.3, 12.0, 20.5, s);
+            seg24(painter, r, 8.5, 20.5, 15.5, 20.5, s);
+            if animating {
+                let wa = ((anim_t * PI).sin() * c.a() as f32) as u8;
+                let ws = Stroke::new(w * 0.85, with_alpha(c, wa));
+                arc24(painter, r, 6.2, 8.5, 2.2, PI * 0.65, PI * 1.35, ws);
+                arc24(painter, r, 17.8, 8.5, 2.2, -PI * 0.35, PI * 0.35, ws);
+            }
         }
         Icon::Disc => {
-            painter.circle_stroke(r.center(), r.width() * 0.44, s);
-            painter.circle_filled(r.center(), r.width() * 0.1, c);
+            let ang = if animating { TAU * e } else { 0.0 };
+            painter.circle_stroke(pt24(r, 12.0, 12.0), r.width() * (9.0 / 24.0), s);
+            arc24(painter, r, 12.0, 12.0, 5.4, ang, ang + PI * 0.55, s);
+            arc24(painter, r, 12.0, 12.0, 5.4, ang + PI, ang + PI * 1.55, s);
+            painter.circle_stroke(pt24(r, 12.0, 12.0), r.width() * (2.1 / 24.0), s);
         }
         Icon::Folder => {
-            poly(painter, r, &[(0.06, 0.84), (0.06, 0.16), (0.38, 0.16), (0.48, 0.28), (0.94, 0.28), (0.94, 0.84), (0.06, 0.84)], s);
+            poly24(
+                painter,
+                r,
+                &[(3.5, 6.5), (4.8, 5.0), (9.5, 5.0), (11.5, 7.5), (19.2, 7.5), (20.5, 8.8), (20.5, 18.2), (19.2, 19.5), (4.8, 19.5), (3.5, 18.2), (3.5, 6.5)],
+                s,
+            );
+            if animating {
+                let dy = -(anim_t * PI).sin() * 2.5;
+                painter.rect_stroke(Rect::from_min_max(pt24(r, 7.5, 9.2 + dy), pt24(r, 16.5, 13.0 + dy)), 1.0, Stroke::new(w * 0.85, c));
+            }
         }
         Icon::Transfer => {
-            poly(painter, r, &[(0.1, 0.32), (0.86, 0.32)], s);
-            poly(painter, r, &[(0.7, 0.16), (0.88, 0.32), (0.7, 0.48)], s);
-            poly(painter, r, &[(0.9, 0.68), (0.14, 0.68)], s);
-            poly(painter, r, &[(0.3, 0.52), (0.12, 0.68), (0.3, 0.84)], s);
+            seg24(painter, r, 4.0, 6.0, 16.0, 6.0, s);
+            seg24(painter, r, 4.0, 11.0, 13.0, 11.0, s);
+            seg24(painter, r, 4.0, 16.0, 11.5, 16.0, s);
+            let dy = if animating { (anim_t * PI).sin() * 2.0 } else { 0.0 };
+            seg24(painter, r, 17.5, 10.5 + dy, 17.5, 19.0 + dy, s);
+            poly24(painter, r, &[(14.5, 16.0 + dy), (17.5, 19.0 + dy), (20.5, 16.0 + dy)], s);
         }
         Icon::Plus => {
-            poly(painter, r, &[(0.5, 0.12), (0.5, 0.88)], s);
-            poly(painter, r, &[(0.12, 0.5), (0.88, 0.5)], s);
+            seg24(painter, r, 12.0, 4.5, 12.0, 19.5, s);
+            seg24(painter, r, 4.5, 12.0, 19.5, 12.0, s);
         }
         Icon::Gear => {
-            painter.circle_stroke(r.center(), r.width() * 0.28, s);
-            painter.circle_filled(r.center(), r.width() * 0.08, c);
-            for i in 0..8 {
-                let a = i as f32 / 8.0 * TAU;
-                let d = vec2(a.cos(), a.sin());
-                painter.line_segment([r.center() + d * r.width() * 0.32, r.center() + d * r.width() * 0.46], Stroke::new(w * 1.4, c));
+            let base = if step > 0 { ((step - 1) as f32) * (PI / 3.0) } else { 0.0 };
+            let ang = if animating { base + (PI / 3.0) * e } else { (step as f32) * (PI / 3.0) };
+            painter.circle_stroke(pt24(r, 12.0, 12.0), r.width() * (5.2 / 24.0), s);
+            painter.circle_stroke(pt24(r, 12.0, 12.0), r.width() * (2.2 / 24.0), s);
+            for i in 0..6 {
+                let a = ang + (i as f32) / 6.0 * TAU;
+                let (x1, y1) = (12.0 + a.cos() * 6.4, 12.0 + a.sin() * 6.4);
+                let (x2, y2) = (12.0 + a.cos() * 9.0, 12.0 + a.sin() * 9.0);
+                seg24(painter, r, x1, y1, x2, y2, Stroke::new(w * 1.25, c));
             }
         }
         Icon::Copy => {
-            let back = Rect::from_min_max(
-                pos2(r.min.x + r.width() * 0.14, r.min.y + r.height() * 0.14),
-                pos2(r.min.x + r.width() * 0.66, r.min.y + r.height() * 0.66),
-            );
-            let front = Rect::from_min_max(
-                pos2(r.min.x + r.width() * 0.34, r.min.y + r.height() * 0.34),
-                pos2(r.min.x + r.width() * 0.86, r.min.y + r.height() * 0.86),
-            );
-            painter.rect_stroke(back, 2.0, s);
-            painter.rect_stroke(front, 2.0, s);
+            painter.rect_stroke(Rect::from_min_max(pt24(r, 8.0, 8.0), pt24(r, 20.0, 20.0)), r.width() * 0.09, s);
+            poly24(painter, r, &[(16.0, 8.0), (16.0, 4.5), (4.5, 4.5), (4.5, 16.0), (8.0, 16.0)], s);
+            if animating && anim_t > 0.15 && anim_t < 0.85 {
+                let cp = ((anim_t - 0.15) / 0.30).clamp(0.0, 1.0);
+                draw_check24(painter, r, [(10.5, 14.0), (13.0, 16.5), (17.5, 11.5)], cp, s);
+            }
         }
         Icon::Wrench => {
-            poly(painter, r, &[(0.20, 0.80), (0.60, 0.40)], Stroke::new(w * 1.35, c));
-            painter.circle_stroke(pos2(r.min.x + r.width() * 0.68, r.min.y + r.height() * 0.32), r.width() * 0.22, s);
+            seg24(painter, r, 5.0, 19.0, 13.5, 10.5, Stroke::new(w * 1.25, c));
+            painter.circle_stroke(pt24(r, 16.2, 7.8), r.width() * (4.6 / 24.0), s);
         }
         Icon::Minus => {
-            poly(painter, r, &[(0.16, 0.5), (0.84, 0.5)], s);
+            seg24(painter, r, 5.0, 12.0, 19.0, 12.0, s);
         }
         Icon::Globe => {
-            let rad = r.width().min(r.height()) * 0.38;
-            painter.circle_stroke(r.center(), rad, s);
+            let rad = r.width().min(r.height()) * (8.5 / 24.0);
+            painter.circle_stroke(pt24(r, 12.0, 12.0), rad, s);
             painter.line_segment(
-                [pos2(r.center().x - rad, r.center().y), pos2(r.center().x + rad, r.center().y)],
+                [pos2(pt24(r, 12.0, 12.0).x - rad, pt24(r, 12.0, 12.0).y), pos2(pt24(r, 12.0, 12.0).x + rad, pt24(r, 12.0, 12.0).y)],
                 s,
             );
             painter.line_segment(
-                [pos2(r.center().x, r.center().y - rad), pos2(r.center().x, r.center().y + rad)],
+                [pos2(pt24(r, 12.0, 12.0).x, pt24(r, 12.0, 12.0).y - rad), pos2(pt24(r, 12.0, 12.0).x, pt24(r, 12.0, 12.0).y + rad)],
                 s,
             );
             let meridian_pts: Vec<Pos2> = (0..=16)
                 .map(|i| {
                     let a = i as f32 / 16.0 * TAU;
-                    pos2(r.center().x + a.cos() * rad * 0.48, r.center().y + a.sin() * rad)
+                    pos2(pt24(r, 12.0, 12.0).x + a.cos() * rad * 0.48, pt24(r, 12.0, 12.0).y + a.sin() * rad)
                 })
                 .collect();
             painter.add(Shape::line(meridian_pts, Stroke::new(w * 0.9, c)));

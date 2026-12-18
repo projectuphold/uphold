@@ -14,11 +14,14 @@ pub(crate) fn icon_at(ui: &Ui, center: Pos2, size: f32, icon: Icon, color: Color
         ui.painter().circle_filled(center, size * 0.5 * scale, Color32::from_white_alpha((16.0 * hov_t) as u8));
     }
     widgets::click_ripple(ui, resp.id, center, size * 0.42, hover, resp.clicked());
-    widgets::paint_icon(
+    let (anim_t, step) = widgets::trigger_icon_anim(ui.ctx(), resp.id.with("ia_anim"), resp.clicked(), icon);
+    widgets::paint_icon_anim(
         ui.painter(),
         Rect::from_center_size(center, vec2(size * 0.52 * scale, size * 0.52 * scale)),
         icon,
         widgets::mix(color, hover, hov_t),
+        anim_t,
+        step,
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -137,7 +140,7 @@ pub fn render_player_bar(
                 *on_open_artist = Some(track.artist.clone());
             }
             let heart_icon = if track.liked { Icon::HeartFilled } else { Icon::Heart };
-            let heart_col = if track.liked { palette.accent } else { palette.text_dim };
+            let heart_col = if track.liked { Color32::WHITE } else { palette.text_dim };
             if icon_at(ui, pos2(text_x + text_w + 20.0, cy), 30.0, heart_icon, heart_col, palette.text_primary, "pb_like")
                 .on_hover_text("Like")
                 .clicked()
@@ -209,8 +212,11 @@ pub fn render_player_bar(
         painter.circle_filled(shuf_c, 16.0 * shuf_s, Color32::from_white_alpha((18.0 * shuf_hov) as u8));
     }
     widgets::click_ripple(ui, shuf_resp.id, shuf_c, 14.0, palette.accent, shuf_resp.clicked());
-    widgets::paint_icon(&painter, Rect::from_center_size(shuf_c, vec2(16.6 * shuf_s, 16.6 * shuf_s)), Icon::Shuffle, widgets::mix(shuffle_col, palette.text_primary, shuf_hov));
-    if shuf_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Shuffle").clicked() {
+    let shuf_id = shuf_resp.id;
+    let shuf_clicked = shuf_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Shuffle").clicked();
+    let (shuf_at, shuf_step) = widgets::trigger_icon_anim(ui.ctx(), shuf_id.with("anim"), shuf_clicked, Icon::Shuffle);
+    widgets::paint_icon_anim(&painter, Rect::from_center_size(shuf_c, vec2(16.6 * shuf_s, 16.6 * shuf_s)), Icon::Shuffle, widgets::mix(shuffle_col, palette.text_primary, shuf_hov), shuf_at, shuf_step);
+    if shuf_clicked {
         audio.toggle_shuffle();
     }
     if shuf_on {
@@ -224,8 +230,11 @@ pub fn render_player_bar(
         painter.circle_filled(prev_c, 17.0 * prev_s, Color32::from_white_alpha((18.0 * prev_hov) as u8));
     }
     widgets::click_ripple(ui, prev_resp.id, prev_c, 15.0, Color32::WHITE, prev_resp.clicked());
-    widgets::paint_icon(&painter, Rect::from_center_size(prev_c, vec2(17.7 * prev_s, 17.7 * prev_s)), Icon::Prev, widgets::mix(palette.text_primary, Color32::WHITE, prev_hov));
-    if prev_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Previous").clicked() {
+    let prev_id = prev_resp.id;
+    let prev_clicked = prev_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Previous").clicked();
+    let (prev_at, prev_step) = widgets::trigger_icon_anim(ui.ctx(), prev_id.with("anim"), prev_clicked, Icon::Prev);
+    widgets::paint_icon_anim(&painter, Rect::from_center_size(prev_c, vec2(17.7 * prev_s, 17.7 * prev_s)), Icon::Prev, widgets::mix(palette.text_primary, Color32::WHITE, prev_hov), prev_at, prev_step);
+    if prev_clicked {
         *on_prev_next = Some(false);
     }
 
@@ -237,10 +246,10 @@ pub fn render_player_bar(
         }
         painter.circle_filled(play_c, r, Color32::WHITE);
         widgets::click_ripple(ui, play_resp.id, play_c, 18.5, palette.accent, play_resp.clicked());
-        let icon = if is_playing { Icon::Pause } else { Icon::Play };
-        let off = if is_playing { 0.0 } else { 1.5 };
-        let isz = 14.5 * (1.0 + 0.06 * hov_t - 0.12 * play_sq.max(0.0));
-        widgets::paint_icon(&painter, Rect::from_center_size(play_c + vec2(off, 0.0), vec2(isz, isz)), icon, Color32::from_rgb(10, 10, 12));
+        let t_raw = ui.ctx().animate_bool_with_time(play_resp.id.with("pb_morph"), is_playing, 0.22);
+        let pause_t = 1.0 - (1.0 - t_raw.clamp(0.0, 1.0)).powi(3);
+        let isz = 16.5 * (1.0 + 0.06 * hov_t - 0.12 * play_sq.max(0.0));
+        widgets::paint_play_pause_morph(&painter, Rect::from_center_size(play_c, vec2(isz, isz)), pause_t, Color32::from_rgb(10, 10, 12));
         if play_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             audio.toggle_play();
         }
@@ -252,8 +261,11 @@ pub fn render_player_bar(
         painter.circle_filled(next_c, 17.0 * next_s, Color32::from_white_alpha((18.0 * next_hov) as u8));
     }
     widgets::click_ripple(ui, next_resp.id, next_c, 15.0, Color32::WHITE, next_resp.clicked());
-    widgets::paint_icon(&painter, Rect::from_center_size(next_c, vec2(17.7 * next_s, 17.7 * next_s)), Icon::Next, widgets::mix(palette.text_primary, Color32::WHITE, next_hov));
-    if next_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Next").clicked() {
+    let next_id = next_resp.id;
+    let next_clicked = next_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Next").clicked();
+    let (next_at, next_step) = widgets::trigger_icon_anim(ui.ctx(), next_id.with("anim"), next_clicked, Icon::Next);
+    widgets::paint_icon_anim(&painter, Rect::from_center_size(next_c, vec2(17.7 * next_s, 17.7 * next_s)), Icon::Next, widgets::mix(palette.text_primary, Color32::WHITE, next_hov), next_at, next_step);
+    if next_clicked {
         *on_prev_next = Some(true);
     }
 
@@ -265,8 +277,11 @@ pub fn render_player_bar(
         painter.circle_filled(rep_c, 16.0 * rep_s, Color32::from_white_alpha((18.0 * rep_hov) as u8));
     }
     widgets::click_ripple(ui, rep_resp.id, rep_c, 14.0, palette.accent, rep_resp.clicked());
-    widgets::paint_icon(&painter, Rect::from_center_size(rep_c, vec2(16.6 * rep_s, 16.6 * rep_s)), Icon::Repeat, widgets::mix(rep_col, palette.text_primary, rep_hov));
-    if rep_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Repeat").clicked() {
+    let rep_id = rep_resp.id;
+    let rep_clicked = rep_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Repeat").clicked();
+    let (rep_at, rep_step) = widgets::trigger_icon_anim(ui.ctx(), rep_id.with("anim"), rep_clicked, Icon::Repeat);
+    widgets::paint_icon_anim(&painter, Rect::from_center_size(rep_c, vec2(16.6 * rep_s, 16.6 * rep_s)), Icon::Repeat, widgets::mix(rep_col, palette.text_primary, rep_hov), rep_at, rep_step);
+    if rep_clicked {
         audio.toggle_repeat();
     }
     if rep_on {
@@ -499,7 +514,7 @@ pub fn render_apple_top_player_bar(
             }
 
             let heart_icon = if track.liked { Icon::HeartFilled } else { Icon::Heart };
-            let heart_col = if track.liked { palette.accent } else { palette.text_dim };
+            let heart_col = if track.liked { Color32::WHITE } else { palette.text_dim };
             if icon_at(ui, pos2(lcd_rect.max.x - 18.0, lcd_rect.center().y - 3.0), 24.0, heart_icon, heart_col, palette.text_primary, "ap_like")
                 .on_hover_text("Favorite")
                 .clicked()
