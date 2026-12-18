@@ -1,4 +1,6 @@
-﻿use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike, Utc};
+﻿pub mod encore;
+
+use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike, Utc};
 use log::info;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
@@ -150,10 +152,49 @@ impl Database {
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS listening_intervals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id TEXT NOT NULL DEFAULT 'local',
+                instance_id TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                track_title TEXT NOT NULL DEFAULT '',
+                artist_raw TEXT NOT NULL DEFAULT '',
+                album_id TEXT,
+                album_title TEXT,
+                artwork_url TEXT,
+                source TEXT NOT NULL DEFAULT 'local',
+                playlist_id TEXT,
+                playlist_name TEXT,
+                genre TEXT,
+                track_duration_sec REAL NOT NULL DEFAULT 0.0,
+                started_at_utc TEXT NOT NULL,
+                ended_at_utc TEXT NOT NULL,
+                listened_sec REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS qualified_plays (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id TEXT NOT NULL DEFAULT 'local',
+                instance_id TEXT NOT NULL UNIQUE,
+                track_id TEXT NOT NULL,
+                track_title TEXT NOT NULL DEFAULT '',
+                artist_raw TEXT NOT NULL DEFAULT '',
+                album_id TEXT,
+                album_title TEXT,
+                artwork_url TEXT,
+                source TEXT NOT NULL DEFAULT 'local',
+                playlist_id TEXT,
+                playlist_name TEXT,
+                genre TEXT,
+                qualified_at_utc TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
             CREATE INDEX IF NOT EXISTS idx_tracks_title ON tracks(title);
             CREATE INDEX IF NOT EXISTS idx_tracks_liked ON tracks(liked);
             CREATE INDEX IF NOT EXISTS idx_history_played_at ON listening_history(played_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_intervals_profile_start ON listening_intervals(profile_id, started_at_utc);
+            CREATE INDEX IF NOT EXISTS idx_qplays_profile_at ON qualified_plays(profile_id, qualified_at_utc);
             "#,
         )
         .map_err(|e| UpholdError::Database(e.to_string()))?;
@@ -432,6 +473,96 @@ impl Database {
         .map_err(|e| UpholdError::Database(e.to_string()))?;
 
         Ok(())
+    }
+
+    pub fn record_listening_interval(&self, rec: &encore::PlaybackIntervalRecord) -> Result<()> {
+        if rec.listened_sec <= 0.05 {
+            return Ok(());
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO listening_intervals (
+                profile_id, instance_id, track_id, track_title, artist_raw,
+                album_id, album_title, artwork_url, source, playlist_id, playlist_name,
+                genre, track_duration_sec, started_at_utc, ended_at_utc, listened_sec
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                rec.profile_id,
+                rec.instance_id,
+                rec.track_id,
+                rec.track_title,
+                rec.artist_raw,
+                rec.album_id,
+                rec.album_title,
+                rec.artwork_url,
+                rec.source,
+                rec.playlist_id,
+                rec.playlist_name,
+                rec.genre,
+                rec.track_duration_sec,
+                rec.started_at_utc.to_rfc3339(),
+                rec.ended_at_utc.to_rfc3339(),
+                rec.listened_sec,
+            ],
+        )
+        .map_err(|e| UpholdError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn record_qualified_play(
+        &self,
+        rec: &encore::PlaybackIntervalRecord,
+        qualified_at_utc: DateTime<Utc>,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let inserted = conn
+            .execute(
+                "INSERT OR IGNORE INTO qualified_plays (
+                    profile_id, instance_id, track_id, track_title, artist_raw,
+                    album_id, album_title, artwork_url, source, playlist_id, playlist_name,
+                    genre, qualified_at_utc
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    rec.profile_id,
+                    rec.instance_id,
+                    rec.track_id,
+                    rec.track_title,
+                    rec.artist_raw,
+                    rec.album_id,
+                    rec.album_title,
+                    rec.artwork_url,
+                    rec.source,
+                    rec.playlist_id,
+                    rec.playlist_name,
+                    rec.genre,
+                    qualified_at_utc.to_rfc3339(),
+                ],
+            )
+            .map_err(|e| UpholdError::Database(e.to_string()))?;
+
+        if inserted > 0 {
+            let _ = conn.execute(
+                "UPDATE tracks SET play_count = play_count + 1 WHERE id = ?1",
+                params![rec.track_id],
+            );
+            let _ = conn.execute(
+                "INSERT INTO listening_history (track_id, played_at) VALUES (?1, ?2)",
+                params![rec.track_id, qualified_at_utc.to_rfc3339()],
+            );
+        }
+        Ok(inserted > 0)
+    }
+
+    pub fn get_encore_report(
+        &self,
+        profile_id: &str,
+        requested_year: Option<i32>,
+    ) -> Result<encore::EncoreReport> {
+        let conn = self.conn.lock().unwrap();
+        let local_now = Local::now();
+        let offset = *local_now.offset();
+        encore::compute_encore_report(&conn, profile_id, requested_year, offset, Utc::now())
+            .map_err(UpholdError::Database)
     }
 
     pub fn get_recently_played(&self, limit: usize) -> Result<Vec<Track>> {

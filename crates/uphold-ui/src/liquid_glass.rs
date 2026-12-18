@@ -967,27 +967,26 @@ void main() {
     if (kind == 1) {
         float best_d = 1e6;
         float best_rad = u_radii[0];
-        float corner = max(u_blur_corner, 1.0) * u_ppp;
+        float best_feather = 14.0 * u_ppp;
         for (int i = 0; i < 8; i++) {
             if (i >= u_prim_count) break;
             vec4 pr = u_prims[i];
-            float cr = min(corner, min(pr.z, pr.w));
+            float cr = min(pr.z, pr.w) * 0.92;
             float di = sdRoundedBox(p - pr.xy, pr.zw, cr);
             if (di < best_d) {
                 best_d = di;
                 best_rad = u_radii[i];
+                best_feather = clamp(min(pr.z, pr.w) * 0.72, 10.0 * u_ppp, 28.0 * u_ppp);
             }
         }
         if (best_d > 0.0) {
             discard;
         }
-        vec2 uv_sharp = clamp_sharp_uv((p - u_copy_origin) / max(u_copy_size, vec2(1.0)));
         vec2 uv_blur = clamp_blur_uv(((p - u_copy_origin) / max(u_copy_used, vec2(1.0))) * u_blur_uv_max);
-        vec3 sharp_col = texture(u_tex, uv_sharp).rgb;
         vec3 blur_col = texture(u_blur_tex, uv_blur).rgb;
-        float edge_aa = smoothstep(0.0, 12.0 * u_ppp, -best_d);
+        float edge_aa = smoothstep(0.0, best_feather, -best_d);
         float blur_amt = smoothstep(0.18 * u_ppp, 2.0 * u_ppp, best_rad) * edge_aa;
-        o_color = vec4(mix(sharp_col, blur_col, blur_amt), edge_aa);
+        o_color = vec4(blur_col, blur_amt);
         return;
     }
 

@@ -171,6 +171,8 @@ pub struct AppearanceConfig {
     pub experimental_apple_motion: bool,
     #[serde(default = "default_true")]
     pub wavy_progress_bar: bool,
+    #[serde(default)]
+    pub liquid_glass_override: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -357,6 +359,7 @@ impl Default for AppConfig {
                 liquid_glass_quality: LiquidGlassQuality::Balanced,
                 experimental_apple_motion: false,
                 wavy_progress_bar: true,
+                liquid_glass_override: None,
             },
             playback: PlaybackConfig {
                 default_volume: 0.85,

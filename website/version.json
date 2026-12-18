@@ -1,5 +1,5 @@
 {
-  "version": "1.0.9",
+  "version": "1.1.0",
   "download_url": "https://upld.top/downloads",
-  "notes": "Added lrc.red as the primary word-synced TTML lyrics provider with LRCLIB fallback, dedicated Settings sections, and end-of-lyrics/Credits attribution; added distinct Speaker and two-person Listen Together icons; fixed Inline Lyrics Drawer bottom clipping and 282 FPS repaint overhead; and improved automatic in-app updates."
+  "notes": "Rebuilt UPHOLD Encore into a vinyl-groove year-in-review with durable audible-interval tracking, legacy history backfill, full structured report, and 1080x1920 PNG card export; enforced frame-rate limiting and lowered mini-player CPU/GPU draw; eliminated minimize-restore lag and lyric gradient corner artifacts; added Liquid Glass toggle on any theme, Base Stage / Base Theme presets, animated segmented selector in Custom Player Studio, and cover scaling past 1.40x."
 }

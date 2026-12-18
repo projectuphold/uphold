@@ -36,18 +36,19 @@
       <article class="legal-card">
         <a href="/" class="legal-back">&larr; Back to UPHOLD</a>
         <h1>Privacy Policy</h1>
-        <p class="legal-updated">Effective Date: November 2026</p>
+        <p class="legal-updated">Effective Date: December 2026</p>
         <h2>1. Data We Collect</h2>
         <p>UPHOLD is built to stay lightweight and transparent. Here is everything UPHOLD actually stores or sends:</p>
         <ul>
           <li><strong>Account &amp; Cloud Sync (only if you sign in):</strong> Your <strong>email address</strong>, <strong>username / display name</strong>, <strong>playlists</strong>, <strong>liked and synced track metadata</strong> (title, artist, album, duration, artwork/stream URLs), synced <strong>app preferences</strong>, and—if enabled—per-track <strong>play counts</strong> so <strong>UPHOLD Encore</strong> stats stay in sync across your devices.</li>
-          <li><strong>Local Device Data (stored only on your device):</strong> Your local music library index, listening history timestamps and play counts (for Recently Played and Encore), cached audio/cover art, and local configuration files (SQLite <code>uphold.db</code> and <code>config.toml</code>).</li>
-          <li><strong>Optional External Requests (only when triggered by you):</strong> Track search and streaming resolution, synced lyrics lookups (LRCLIB), cover art lookups (iTunes/Apple), update checks (GitHub Releases), and Discord Rich Presence (desktop only, if enabled).</li>
+          <li><strong>UPHOLD Encore Listening History (stored locally on your device):</strong> When listening history is enabled, UPHOLD records audible playback intervals (start/end timestamps, actual listened duration excluding pauses and seeks), qualified plays (30 seconds or half the track duration), track/artist/album/genre metadata, and the playlist queue source where playback started. This data is stored strictly on your device in your local SQLite database (<code>uphold.db</code>) and is used solely to power Recently Played and your UPHOLD Encore year-in-review recap and optional local PNG export card.</li>
+          <li><strong>Local Device Data:</strong> Your local music library index, cached audio/cover art, and local configuration files (<code>config.toml</code>).</li>
+          <li><strong>Optional External Requests (only when triggered by you):</strong> Track search and streaming resolution, synced lyrics lookups (LRC.RED / LRCLIB), cover art lookups (iTunes/Apple), update checks (GitHub Releases), and Discord Rich Presence (desktop only, if enabled).</li>
         </ul>
         <h2>2. Opt-Out &amp; Privacy Controls</h2>
-        <p>You can use UPHOLD completely without an account. In <strong>Settings &rarr; Data &amp; Privacy</strong>, you can disable optional data collection at any time—including <strong>Record Listening Stats &amp; History (UPHOLD Encore)</strong> and <strong>Sync Play Counts to Cloud</strong>—as well as <strong>Discord Rich Presence</strong> and <strong>Automatic Update Checks</strong>.</p>
-        <h2>3. Zero Ad Tracking or Data Selling</h2>
-        <p>UPHOLD does not include third-party analytics SDKs, ad identifiers, cross-app tracking, or background telemetry, and we never sell your data.</p>
+        <p>You can use UPHOLD completely without an account. In <strong>Settings &rarr; Account &amp; Sync</strong> (or <strong>Data &amp; Privacy</strong>), you can disable optional data collection at any time—including <strong>Record Listening Stats &amp; History (UPHOLD Encore)</strong> and <strong>Sync Play Counts to Cloud</strong>—as well as <strong>Discord Rich Presence</strong> and <strong>Automatic Update Checks</strong>. When Encore listening history is turned off, UPHOLD stops logging intervals and qualified plays immediately. Share cards exported from Encore exclude personal playlist names, usernames, and private artwork by default unless you explicitly opt in.</p>
+        <h2>3. Zero Third-Party Use, Ad Tracking, or Data Selling</h2>
+        <p>Your UPHOLD Encore listening history is kept strictly for UPHOLD Encore and your personal library stats. UPHOLD never sells, rents, shares, or transfers your listening history or personal data to third parties, advertisers, data brokers, or third-party analytics SDKs.</p>
         <h2>4. Data Deletion</h2>
         <p>To delete your account and cloud-synced data, email <a href="mailto:data@upld.top">data@upld.top</a>.</p>
       </article>

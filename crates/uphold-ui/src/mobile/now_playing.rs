@@ -275,7 +275,7 @@ pub fn render_mobile_now_playing(
         let mut arc_clear_y = safe_t + 16.0;
         if custom_style.show_cover {
             if custom_style.cover_shape == uphold_core::models::CustomCoverShape::CornerArc {
-                let left_drop = (screen.height() * 0.44 * resolved.cover_scale).clamp(210.0, screen.height() * 0.58);
+                let left_drop = (screen.height().min(screen.width() * 1.65) * 0.38 * resolved.cover_scale).clamp(160.0, screen.height() * 0.78);
                 let rise = (screen.height() * 0.14).clamp(64.0, (left_drop * 0.36).max(68.0));
                 let max_bar = (screen.width() * 0.088).clamp(24.0, 38.0);
                 arc_clear_y = screen.min.y + left_drop + max_bar + 8.0;
@@ -295,7 +295,8 @@ pub fn render_mobile_now_playing(
                     custom_style.show_eq && resolved.equalizer != CustomEqStyle::None,
                 );
             } else {
-                let csz = (screen.width() * 0.56 * resolved.cover_scale).clamp(72.0, screen.width() * 0.94);
+                let base_unit = screen.width().min(screen.height() * 0.72);
+                let csz = (base_unit * 0.52 * resolved.cover_scale).clamp(72.0, base_unit * 1.05);
                 let cx = screen.min.x + screen.width() * custom_style.cover_pos[0].clamp(0.06, 0.94);
                 let cy = screen.min.y + screen.height() * custom_style.cover_pos[1].clamp(0.08, 0.86);
                 let cr = Rect::from_center_size(pos2(cx, cy), vec2(csz, csz));

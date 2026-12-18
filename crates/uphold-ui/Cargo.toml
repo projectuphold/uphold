@@ -1,6 +1,6 @@
 [package]
 name = "uphold-ui"
-version = "1.0.9"
+version = "1.1.0"
 edition = "2021"
 
 [dependencies]
@@ -13,12 +13,14 @@ uphold-metadata = { path = "../uphold-metadata" }
 eframe = { workspace = true }
 egui = { workspace = true }
 image = { workspace = true }
+ab_glyph = "0.2"
 log = { workspace = true }
 chrono = { workspace = true }
 parking_lot = { workspace = true }
 ureq = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+uuid = { workspace = true }
 tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 raw-window-handle = "0.6"
 

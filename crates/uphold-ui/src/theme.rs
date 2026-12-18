@@ -119,7 +119,7 @@ pub const CURATED_CUSTOM_THEMES: &[CuratedCustomTheme] = &[
 
 impl ThemePalette {
     pub fn from_config(appearance: &AppearanceConfig) -> Self {
-        if appearance.theme == ThemeMode::Custom {
+        let mut pal = if appearance.theme == ThemeMode::Custom {
             let accent = parse_hex_color(&appearance.custom_primary, Color32::from_rgb(139, 92, 246));
             let accent_2 = parse_hex_color(&appearance.custom_accent_2, Color32::from_rgb(56, 189, 248));
             let secondary = parse_hex_color(&appearance.custom_secondary, Color32::from_rgb(24, 24, 34));
@@ -147,7 +147,7 @@ impl ThemePalette {
             let border = if is_light { rgba(0, 0, 0, 22) } else { rgba(255, 255, 255, if is_liquid_custom { 44 } else { 18 }) };
             let border_light = if is_light { rgba(0, 0, 0, 42) } else { rgba(accent_2.r(), accent_2.g(), accent_2.b(), 72) };
 
-            return Self {
+            Self {
                 bg_base: base,
                 bg_surface: surface,
                 bg_card: card,
@@ -168,9 +168,22 @@ impl ThemePalette {
                 corner_radius: appearance.custom_rounding.clamp(4.0, 24.0),
                 is_liquid: is_liquid_custom,
                 is_apple: false,
-            };
+            }
+        } else {
+            Self::for_mode(appearance.theme)
+        };
+        if let Some(force_liquid) = appearance.liquid_glass_override {
+            pal.is_liquid = force_liquid;
+            if force_liquid {
+                let a_surf = pal.bg_surface.a().min(198);
+                let a_card = pal.bg_card.a().min(192);
+                let a_bar = pal.player_bg.a().min(196);
+                pal.bg_surface = Color32::from_rgba_unmultiplied(pal.bg_surface.r(), pal.bg_surface.g(), pal.bg_surface.b(), a_surf);
+                pal.bg_card = Color32::from_rgba_unmultiplied(pal.bg_card.r(), pal.bg_card.g(), pal.bg_card.b(), a_card);
+                pal.player_bg = Color32::from_rgba_unmultiplied(pal.player_bg.r(), pal.player_bg.g(), pal.player_bg.b(), a_bar);
+            }
         }
-        Self::for_mode(appearance.theme)
+        pal
     }
 
     pub fn for_mode(mode: ThemeMode) -> Self {

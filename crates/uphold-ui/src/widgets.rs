@@ -2378,3 +2378,83 @@ pub fn paint_platform_icon(painter: &Painter, rect: Rect, kind: PlatformBadge) {
         paint_icon(painter, Rect::from_center_size(c, Vec2::splat(s * 0.56)), Icon::Note, Color32::WHITE);
     }
 }
+
+pub fn animated_segmented_bar(
+    ui: &mut Ui,
+    id_salt: &str,
+    width: f32,
+    labels: &[&str],
+    selected: usize,
+    palette: &crate::theme::ThemePalette,
+) -> Option<usize> {
+    if labels.is_empty() {
+        return None;
+    }
+    let h = 36.0_f32;
+    let (bar_r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+    let rounding = h * 0.5;
+    if palette.is_liquid {
+        crate::liquid_glass::paint_liquid_group(
+            ui.painter(),
+            bar_r,
+            &[crate::liquid_glass::GlassPrim::pill(bar_r)],
+            0.0,
+            false,
+            0.0,
+        );
+        ui.painter().rect_filled(bar_r, rounding, Color32::from_rgba_unmultiplied(10, 14, 28, 66));
+    } else {
+        ui.painter().rect_filled(bar_r, rounding, Color32::from_white_alpha(10));
+    }
+
+    let pad = 3.0_f32;
+    let inner = bar_r.shrink(pad);
+    let seg_w = inner.width() / labels.len() as f32;
+    let target_x = inner.min.x + selected as f32 * seg_w;
+    let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
+    let thumb_id = ui.id().with((id_salt, "thumb_x"));
+    let cur_x = ui.ctx().data_mut(|d| d.get_temp::<f32>(thumb_id).unwrap_or(target_x));
+    let thumb_x = cur_x + (target_x - cur_x) * (1.0 - (-16.0 * dt).exp());
+    ui.ctx().data_mut(|d| d.insert_temp(thumb_id, thumb_x));
+    let vel = (target_x - thumb_x).abs();
+    if vel > 0.35 {
+        ui.ctx().request_repaint();
+    }
+    let stretch = (vel / (seg_w * 0.65)).clamp(0.0, 1.0);
+    let thumb_r = Rect::from_center_size(
+        pos2(thumb_x + seg_w * 0.5, inner.center().y),
+        vec2(seg_w + stretch * 8.0, inner.height() + stretch * 2.0),
+    );
+
+    if palette.is_liquid {
+        crate::liquid_glass::paint_liquid_group(
+            ui.painter(),
+            thumb_r,
+            &[crate::liquid_glass::GlassPrim::pill(thumb_r)],
+            0.0,
+            false,
+            stretch * 0.65,
+        );
+    } else {
+        ui.painter().rect_filled(thumb_r, thumb_r.height() * 0.5, with_alpha(palette.accent, 210));
+    }
+
+    let mut picked = None;
+    for (idx, lbl) in labels.iter().enumerate() {
+        let sr = Rect::from_min_size(pos2(inner.min.x + idx as f32 * seg_w, inner.min.y), vec2(seg_w, inner.height()));
+        let resp = ui.interact(sr, ui.id().with((id_salt, idx)), Sense::click());
+        let is_sel = idx == selected;
+        let tc = if is_sel {
+            Color32::WHITE
+        } else if resp.hovered() {
+            palette.text_primary
+        } else {
+            palette.text_secondary
+        };
+        ui.painter().text(sr.center(), egui::Align2::CENTER_CENTER, *lbl, egui::FontId::new(12.0, semibold()), tc);
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !is_sel {
+            picked = Some(idx);
+        }
+    }
+    picked
+}

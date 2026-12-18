@@ -692,6 +692,24 @@ fn render_settings_body(
                 ui.add_space(gap);
             }
 
+            ui.add_space(4.0);
+            let mut liq_on = config.appearance.liquid_glass_override.unwrap_or_else(|| ThemePalette::for_mode(config.appearance.theme).is_liquid);
+            let mut liq_changed = false;
+            toggle_row_rich(
+                ui,
+                "theme_liquid_glass_override",
+                &mut liq_on,
+                "Liquid Glass Effect",
+                "Toggle optical glass refraction and frosted surfaces on any theme.",
+                palette,
+                &mut liq_changed,
+            );
+            if liq_changed {
+                config.appearance.liquid_glass_override = Some(liq_on);
+                *on_save_config = true;
+            }
+            ui.add_space(6.0);
+
             if config.appearance.theme == ThemeMode::Custom {
                 ui.add_space(8.0);
                 sub_panel(ui, iw, palette, |ui, sw| {
@@ -718,6 +736,41 @@ fn render_settings_body(
                                 *on_save_config = true;
                             }
                         });
+                    });
+                    ui.add_space(6.0);
+                    let base_themes = [
+                        (ThemeMode::Liquid, "Liquid"),
+                        (ThemeMode::Apple, "Apple"),
+                        (ThemeMode::Amoled, "AMOLED"),
+                        (ThemeMode::Graphite, "Graphite"),
+                        (ThemeMode::Aurora, "Aurora"),
+                        (ThemeMode::Synthwave, "Synthwave"),
+                        (ThemeMode::Daylight, "Daylight"),
+                        (ThemeMode::Ivory, "Ivory"),
+                        (ThemeMode::Blossom, "Blossom"),
+                    ];
+                    let base_id = ui.id().with("custom_theme_base_mode");
+                    let mut base_mode = ui.ctx().data_mut(|d| d.get_temp::<ThemeMode>(base_id).unwrap_or(ThemeMode::Graphite));
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(crate::i18n::t("Base Theme")).size(11.5).color(palette.text_dim));
+                        if widgets::animated_dropdown(ui, "custom_theme_base_dd", &mut base_mode, &base_themes, 150.0, palette) {
+                            ui.ctx().data_mut(|d| d.insert_temp(base_id, base_mode));
+                            let bp = ThemePalette::for_mode(base_mode);
+                            let hex = |c: Color32| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
+                            config.appearance.custom_primary = hex(bp.accent);
+                            config.appearance.custom_accent_2 = hex(bp.accent);
+                            config.appearance.custom_secondary = hex(bp.bg_card);
+                            config.appearance.custom_surface = hex(bp.bg_surface);
+                            config.appearance.custom_background = hex(bp.bg_base);
+                            config.appearance.custom_text = hex(bp.text_primary);
+                            config.appearance.custom_rounding = bp.corner_radius;
+                            config.appearance.custom_bg_style = if bp.is_liquid {
+                                uphold_core::models::CustomBgStyle::Liquid
+                            } else {
+                                uphold_core::models::CustomBgStyle::Solid
+                            };
+                            *on_save_config = true;
+                        }
                     });
                     ui.add_space(10.0);
                     if sw >= 420.0 {
@@ -1669,7 +1722,7 @@ fn render_settings_body(
                 .iter()
                 .position(|(s, _)| (config.playback.default_speed - *s).abs() < 0.02)
                 .unwrap_or(1);
-            if let Some(new_idx) = animated_segmented_bar(ui, "settings_v2_speed_seg", iw.min(360.0), SPEEDS.iter().map(|(_, l)| *l).collect::<Vec<_>>().as_slice(), speed_idx, palette) {
+            if let Some(new_idx) = widgets::animated_segmented_bar(ui, "settings_v2_speed_seg", iw.min(360.0), SPEEDS.iter().map(|(_, l)| *l).collect::<Vec<_>>().as_slice(), speed_idx, palette) {
                 config.playback.default_speed = SPEEDS[new_idx].0;
                 *on_save_config = true;
             }
@@ -1692,7 +1745,7 @@ fn render_settings_body(
                 .iter()
                 .position(|(s, _)| config.playback.crossfade_seconds == *s)
                 .unwrap_or(0);
-            if let Some(new_idx) = animated_segmented_bar(ui, "settings_v2_xfade_seg", iw.min(390.0), XFADES.iter().map(|(_, l)| *l).collect::<Vec<_>>().as_slice(), xf_idx, palette) {
+            if let Some(new_idx) = widgets::animated_segmented_bar(ui, "settings_v2_xfade_seg", iw.min(390.0), XFADES.iter().map(|(_, l)| *l).collect::<Vec<_>>().as_slice(), xf_idx, palette) {
                 config.playback.crossfade_seconds = XFADES[new_idx].0;
                 *on_save_config = true;
             }
@@ -2111,7 +2164,7 @@ fn render_settings_body(
                 let mut agree_tos = ui.ctx().data_mut(|d| d.get_temp::<bool>(tos_id).unwrap_or(false));
                 let mut over_18 = ui.ctx().data_mut(|d| d.get_temp::<bool>(age_id).unwrap_or(false));
 
-                if let Some(new_mode) = animated_segmented_bar(
+                if let Some(new_mode) = widgets::animated_segmented_bar(
                     ui,
                     "settings_v2_auth_seg",
                     220.0,
@@ -2524,86 +2577,6 @@ fn paint_theme_swatch(
         ui.painter().circle_filled(chk_c, 7.5, active_palette.accent);
         widgets::paint_icon(ui.painter(), Rect::from_center_size(chk_c, vec2(9.0, 9.0)), Icon::Check, Color32::WHITE);
     }
-}
-
-fn animated_segmented_bar(
-    ui: &mut Ui,
-    id_salt: &str,
-    width: f32,
-    labels: &[&str],
-    selected: usize,
-    palette: &ThemePalette,
-) -> Option<usize> {
-    if labels.is_empty() {
-        return None;
-    }
-    let h = 36.0_f32;
-    let (bar_r, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
-    let rounding = h * 0.5;
-    if palette.is_liquid {
-        crate::liquid_glass::paint_liquid_group(
-            ui.painter(),
-            bar_r,
-            &[crate::liquid_glass::GlassPrim::pill(bar_r)],
-            0.0,
-            false,
-            0.0,
-        );
-        ui.painter().rect_filled(bar_r, rounding, Color32::from_rgba_unmultiplied(10, 14, 28, 66));
-    } else {
-        ui.painter().rect_filled(bar_r, rounding, Color32::from_white_alpha(10));
-    }
-
-    let pad = 3.0_f32;
-    let inner = bar_r.shrink(pad);
-    let seg_w = inner.width() / labels.len() as f32;
-    let target_x = inner.min.x + selected as f32 * seg_w;
-    let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.05);
-    let thumb_id = ui.id().with((id_salt, "thumb_x"));
-    let cur_x = ui.ctx().data_mut(|d| d.get_temp::<f32>(thumb_id).unwrap_or(target_x));
-    let thumb_x = cur_x + (target_x - cur_x) * (1.0 - (-16.0 * dt).exp());
-    ui.ctx().data_mut(|d| d.insert_temp(thumb_id, thumb_x));
-    let vel = (target_x - thumb_x).abs();
-    if vel > 0.35 {
-        ui.ctx().request_repaint();
-    }
-    let stretch = (vel / (seg_w * 0.65)).clamp(0.0, 1.0);
-    let thumb_r = Rect::from_center_size(
-        pos2(thumb_x + seg_w * 0.5, inner.center().y),
-        vec2(seg_w + stretch * 8.0, inner.height() + stretch * 2.0),
-    );
-
-    if palette.is_liquid {
-        crate::liquid_glass::paint_liquid_group(
-            ui.painter(),
-            thumb_r,
-            &[crate::liquid_glass::GlassPrim::pill(thumb_r)],
-            0.0,
-            false,
-            stretch * 0.65,
-        );
-    } else {
-        ui.painter().rect_filled(thumb_r, thumb_r.height() * 0.5, widgets::with_alpha(palette.accent, 210));
-    }
-
-    let mut picked = None;
-    for (idx, lbl) in labels.iter().enumerate() {
-        let sr = Rect::from_min_size(pos2(inner.min.x + idx as f32 * seg_w, inner.min.y), vec2(seg_w, inner.height()));
-        let resp = ui.interact(sr, ui.id().with((id_salt, idx)), Sense::click());
-        let is_sel = idx == selected;
-        let tc = if is_sel {
-            Color32::WHITE
-        } else if resp.hovered() {
-            palette.text_primary
-        } else {
-            palette.text_secondary
-        };
-        ui.painter().text(sr.center(), Align2::CENTER_CENTER, *lbl, FontId::new(12.0, widgets::semibold()), tc);
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !is_sel {
-            picked = Some(idx);
-        }
-    }
-    picked
 }
 
 fn dropdown_row(

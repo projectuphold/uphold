@@ -271,8 +271,8 @@ pub fn paint_blurred_lyric_text_collected(
     painter.galley(pos, galley, draw_col);
 
     if blur_radius > 0.35 && local_rect.width() > 2.0 && local_rect.height() > 2.0 {
-        let pad_x = (blur_radius * 2.8 + 22.0).clamp(24.0, 40.0);
-        let pad_y = (blur_radius * 2.2 + 12.0).clamp(14.0, 26.0);
+        let pad_x = (blur_radius * 2.0 + 14.0).clamp(16.0, 30.0);
+        let pad_y = (blur_radius * 1.4 + 8.0).clamp(10.0, 18.0);
         let blur_rect = Rect::from_min_max(
             pos2(pos.x + local_rect.min.x - pad_x, pos.y + local_rect.min.y - pad_y),
             pos2(pos.x + local_rect.max.x + pad_x, pos.y + local_rect.max.y + pad_y),
@@ -3634,7 +3634,8 @@ fn render_desktop_custom_freeform(
 
     if custom.show_cover {
         if custom.cover_shape == CustomCoverShape::CornerArc {
-            let radius = ((screen_rect.height() * 0.78).min(screen_rect.width() * 0.54) * resolved.cover_scale).clamp(260.0, screen_rect.height() * 0.92);
+            let max_rad = screen_rect.height().max(screen_rect.width()) * 1.35;
+            let radius = ((screen_rect.height() * 0.62).min(screen_rect.width() * 0.44) * resolved.cover_scale).clamp(220.0, max_rad);
             let max_bar = (radius * 0.14).clamp(28.0, 78.0);
             paint_quarter_circle_cover_and_eq(
                 &p,
@@ -3651,7 +3652,8 @@ fn render_desktop_custom_freeform(
                 custom.show_eq && resolved.equalizer != CustomEqStyle::None,
             );
         } else {
-            let art_sz = ((screen_rect.height() * 0.42).min(screen_rect.width() * 0.34) * resolved.cover_scale).clamp(80.0, screen_rect.height() * 0.88);
+            let max_art = screen_rect.height().min(screen_rect.width()) * 1.10;
+            let art_sz = ((screen_rect.height() * 0.42).min(screen_rect.width() * 0.34) * resolved.cover_scale).clamp(80.0, max_art);
             let cx = screen_rect.min.x + screen_rect.width() * custom.cover_pos[0].clamp(0.04, 0.96);
             let cy = screen_rect.min.y + screen_rect.height() * custom.cover_pos[1].clamp(0.06, 0.92);
             let art_r = Rect::from_center_size(pos2(cx, cy), vec2(art_sz, art_sz));
@@ -3835,14 +3837,56 @@ pub fn render_custom_player_editor(
             .size(11.5)
             .color(palette.text_secondary),
     );
+    ui.add_space(6.0);
+    let stage_presets = [
+        (PlayerAppearance::Classic, "Classic"),
+        (PlayerAppearance::CornerArc, "Corner Arc"),
+        (PlayerAppearance::Poster, "Poster"),
+        (PlayerAppearance::Vinyl, "Vinyl"),
+        (PlayerAppearance::Minimal, "Minimal"),
+        (PlayerAppearance::Waveform, "Waveform"),
+        (PlayerAppearance::AuroraStage, "Aurora"),
+    ];
+    let stage_idx_id = ui.id().with("cp_base_stage_idx");
+    let mut base_stage = ui.ctx().data_mut(|d| d.get_temp::<PlayerAppearance>(stage_idx_id).unwrap_or(PlayerAppearance::Classic));
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(crate::i18n::t("Base Stage")).size(11.5).color(palette.text_dim));
+        if widgets::animated_dropdown(ui, "cp_base_stage_dd", &mut base_stage, &stage_presets, 150.0, palette) {
+            ui.ctx().data_mut(|d| d.insert_temp(stage_idx_id, base_stage));
+            let r = ResolvedPlayerStyle::resolve(base_stage, cp, true);
+            cp.layout = r.layout;
+            cp.cover_shape = match base_stage {
+                PlayerAppearance::CornerArc => CustomCoverShape::CornerArc,
+                _ => r.cover_shape,
+            };
+            cp.background = r.background;
+            cp.equalizer = r.equalizer;
+            cp.show_eq = r.equalizer != CustomEqStyle::None;
+            cp.bar_style = r.bar_style;
+            cp.bar_show_title = r.bar_show_title;
+            cp.cover_scale = r.cover_scale;
+            cp.center_lyrics = r.center_lyrics;
+            if base_stage == PlayerAppearance::CornerArc {
+                cp.lyrics_pos = [0.64, 0.44];
+                cp.title_pos = [0.64, 0.16];
+            } else {
+                cp.cover_pos = [0.30, 0.44];
+                cp.lyrics_pos = [0.68, 0.46];
+                cp.title_pos = [0.30, 0.72];
+            }
+            *on_save = true;
+        }
+    });
     ui.add_space(8.0);
 
+    let app_sr = ui.ctx().screen_rect();
+    let app_aspect = (app_sr.height() / app_sr.width().max(1.0)).clamp(0.42, 1.85);
     let (canvas_w, canvas_h) = if is_mobile {
         let cw = (width * 0.62).clamp(180.0, 236.0);
-        (cw, (cw * (16.0 / 9.0)).clamp(310.0, 420.0))
+        (cw, (cw * app_aspect.max(1.25)).clamp(280.0, 420.0))
     } else {
         let cw = width.clamp(240.0, 680.0);
-        (cw, (cw * 0.54).clamp(210.0, 320.0))
+        (cw, (cw * app_aspect).clamp(200.0, 380.0))
     };
     let mut canvas_r = Rect::NOTHING;
     let mut canvas_clicked = false;
@@ -3898,9 +3942,9 @@ pub fn render_custom_player_editor(
     if cp.show_cover {
         if cp.cover_shape == CustomCoverShape::CornerArc {
             let rad = if is_mobile {
-                (canvas_w * 0.46 * cp.cover_scale).clamp(24.0, canvas_w * 0.96)
+                (canvas_w * 0.42 * cp.cover_scale).clamp(24.0, canvas_w.max(canvas_h) * 1.25)
             } else {
-                ((canvas_h * 0.78).min(canvas_w * 0.54) * cp.cover_scale).clamp(24.0, canvas_h * 0.92)
+                ((canvas_h * 0.62).min(canvas_w * 0.44) * cp.cover_scale).clamp(24.0, canvas_h.max(canvas_w) * 1.35)
             };
             let max_bar = (rad * 0.14).clamp(5.0, 20.0);
             paint_quarter_circle_cover_and_eq(
@@ -3927,9 +3971,9 @@ pub fn render_custom_player_editor(
             }
         } else {
             let csz = if is_mobile {
-                (canvas_w * 0.46 * cp.cover_scale).clamp(24.0, canvas_w * 0.96)
+                (canvas_w * 0.46 * cp.cover_scale).clamp(24.0, canvas_w.min(canvas_h) * 1.05)
             } else {
-                ((canvas_h * 0.42).min(canvas_w * 0.34) * cp.cover_scale).clamp(20.0, canvas_h * 0.88)
+                ((canvas_h * 0.42).min(canvas_w * 0.34) * cp.cover_scale).clamp(20.0, canvas_h.min(canvas_w) * 1.05)
             };
             let cx = canvas_r.min.x + canvas_w * cp.cover_pos[0].clamp(0.06, 0.94);
             let cy = canvas_r.min.y + canvas_h * cp.cover_pos[1].clamp(0.08, 0.86);
@@ -4108,25 +4152,18 @@ pub fn render_custom_player_editor(
 
     ui.add_space(12.0);
     // Clean element selector bar
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-        for (item, lbl) in [
-            (CustomEditorSelection::Cover, crate::i18n::t("Cover")),
-            (CustomEditorSelection::Title, crate::i18n::t("Title")),
-            (CustomEditorSelection::Lyrics, crate::i18n::t("Lyrics")),
-            (CustomEditorSelection::PlayerBar, crate::i18n::t("Player Bar")),
-            (CustomEditorSelection::Canvas, crate::i18n::t("Backdrop")),
-        ] {
-            let active = sel == item;
-            let tw = ui.fonts(|f| f.layout_no_wrap(lbl.to_string(), FontId::new(12.0, widgets::semibold()), palette.text_primary).size().x);
-            let (r, resp) = ui.allocate_exact_size(vec2(tw + 24.0, 30.0), Sense::click());
-            ui.painter().rect_filled(r, 15.0, if active { palette.accent } else { Color32::from_white_alpha(12) });
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, lbl, FontId::new(12.0, widgets::semibold()), if active { Color32::WHITE } else { palette.text_secondary });
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                sel = item;
-            }
-        }
-    });
+    let seg_items = [
+        (CustomEditorSelection::Cover, crate::i18n::t("Cover")),
+        (CustomEditorSelection::Title, crate::i18n::t("Title")),
+        (CustomEditorSelection::Lyrics, crate::i18n::t("Lyrics")),
+        (CustomEditorSelection::PlayerBar, crate::i18n::t("Player Bar")),
+        (CustomEditorSelection::Canvas, crate::i18n::t("Backdrop")),
+    ];
+    let cur_seg = seg_items.iter().position(|(k, _)| *k == sel).unwrap_or(0);
+    let seg_labels: Vec<&str> = seg_items.iter().map(|(_, l)| *l).collect();
+    if let Some(new_idx) = widgets::animated_segmented_bar(ui, "custom_player_sel_seg", width.clamp(240.0, 500.0), &seg_labels, cur_seg, palette) {
+        sel = seg_items[new_idx].0;
+    }
     ui.add_space(12.0);
 
     match sel {
