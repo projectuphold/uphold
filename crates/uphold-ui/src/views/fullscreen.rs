@@ -738,39 +738,56 @@ pub fn build_word_synced_job(
     job.halign = halign;
 
     let tint = ACTIVE_LYRIC_TINT.lock().ok().and_then(|g| *g);
-    let dim_factor = if tint.is_some() { 0.46 } else { 0.42 };
-    let dim_alpha = ((base_alpha as f32) * dim_factor).round().clamp(36.0, 255.0) as u8;
+    let dim_factor = if tint.is_some() { 0.52 } else { 0.48 };
+    let dim_alpha = ((base_alpha as f32) * dim_factor).round().clamp(48.0, 165.0) as u8;
     let color_at = |frac: f32, alpha: u8| -> Color32 {
         if let Some((ca, cb)) = tint {
             let m = widgets::mix(ca, cb, frac.clamp(0.0, 1.0));
-            let lifted = if is_light_bg { m } else { widgets::mix(m, Color32::WHITE, 0.28) };
+            let lifted = if is_light_bg {
+                let lum = 0.299 * m.r() as f32 + 0.587 * m.g() as f32 + 0.114 * m.b() as f32;
+                if lum > 155.0 { widgets::mix(m, Color32::from_rgb(18, 22, 30), 0.55) } else { m }
+            } else {
+                widgets::mix(m, Color32::WHITE, 0.28)
+            };
             Color32::from_rgba_unmultiplied(lifted.r(), lifted.g(), lifted.b(), alpha)
         } else {
             adaptive_fg(is_light_bg, alpha)
         }
     };
+    let unlit_base = if is_light_bg {
+        Color32::from_rgba_unmultiplied(128, 128, 132, base_alpha)
+    } else {
+        adaptive_fg(false, dim_alpha)
+    };
     let full_col = color_at(0.5, base_alpha);
-    let dim_col = color_at(0.5, dim_alpha);
+    let dim_col = unlit_base;
 
     let sweep_char_col = |t_start: f64, t_end: f64, char_idx: usize, total_chars: usize, frac: f32| -> Color32 {
         let anim_preset = active_lyric_anim();
         let pre_a = if anim_preset == uphold_core::models::LyricAnimPreset::Typewriter {
             (dim_alpha / 3).max(6)
         } else if anim_preset == uphold_core::models::LyricAnimPreset::LightUp {
-            148
+            base_alpha
+        } else if is_light_bg {
+            base_alpha
         } else {
             dim_alpha
         };
         let dark_unlit = if is_light_bg {
-            Color32::from_rgba_unmultiplied(140, 146, 158, 130)
+            Color32::from_rgba_unmultiplied(128, 128, 132, base_alpha)
         } else {
             Color32::from_rgba_unmultiplied(16, 18, 26, 148)
+        };
+        let unlit_col = if is_light_bg {
+            Color32::from_rgba_unmultiplied(128, 128, 132, pre_a)
+        } else {
+            adaptive_fg(false, pre_a)
         };
         if current_pos <= t_start {
             if anim_preset == uphold_core::models::LyricAnimPreset::LightUp {
                 dark_unlit
             } else {
-                color_at(frac, pre_a)
+                unlit_col
             }
         } else if current_pos >= t_end {
             if anim_preset == uphold_core::models::LyricAnimPreset::LightUp {
@@ -807,7 +824,7 @@ pub fn build_word_synced_job(
                 let lit = widgets::mix(blended, Color32::WHITE, 0.22 * flash);
                 Color32::from_rgba_unmultiplied(lit.r(), lit.g(), lit.b(), a)
             } else {
-                color_at(frac, a)
+                widgets::mix(unlit_col, color_at(frac, base_alpha), s_perc)
             }
         }
     };
@@ -1204,12 +1221,14 @@ fn render_fullscreen_top_controls(
     };
     p.circle_filled(k_c, btn_sz * 0.5 * k_fb, k_fill);
     let k_fg = if karaoke_on { Color32::WHITE } else if k_resp.hovered() { fg_primary } else { fg_muted };
-    widgets::paint_icon(&p, Rect::from_center_size(k_c, vec2(13.5, 13.5) * k_fb), Icon::Mic, k_fg);
-    if k_resp
+    let k_id = k_resp.id;
+    let k_clicked = k_resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if karaoke_on { "Karaoke Mode: ON" } else { "Karaoke Mode (reduce vocals)" })
-        .clicked()
-    {
+        .clicked();
+    let (k_at, k_step) = widgets::trigger_icon_anim(ui.ctx(), k_id.with("anim"), k_clicked, Icon::Mic);
+    widgets::paint_icon_anim(&p, Rect::from_center_size(k_c, vec2(13.5, 13.5) * k_fb), Icon::Mic, k_fg, k_at, k_step);
+    if k_clicked {
         audio.set_karaoke(!karaoke_on);
     }
     x += btn_sz + gap;
@@ -1222,12 +1241,15 @@ fn render_fullscreen_top_controls(
         if m_resp.hovered() {
             p.circle_filled(m_c, btn_sz * 0.5 * m_fb, adaptive_fg(is_light_bg, 28));
         }
-        widgets::paint_icon(&p, Rect::from_center_size(m_c, vec2(13.5, 13.5) * m_fb), Icon::Monitor, if m_resp.hovered() { fg_primary } else { fg_muted });
-        if m_resp
+        let m_id = m_resp.id;
+        let m_hovered = m_resp.hovered();
+        let m_clicked = m_resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text("Switch display (Ctrl+M)")
-            .clicked()
-        {
+            .clicked();
+        let (m_at, m_step) = widgets::trigger_icon_anim(ui.ctx(), m_id.with("anim"), m_clicked, Icon::Monitor);
+        widgets::paint_icon_anim(&p, Rect::from_center_size(m_c, vec2(13.5, 13.5) * m_fb), Icon::Monitor, if m_hovered { fg_primary } else { fg_muted }, m_at, m_step);
+        if m_clicked {
             *on_swap_monitor = true;
         }
         x += btn_sz + gap;
@@ -1244,12 +1266,14 @@ fn render_fullscreen_top_controls(
     };
     p.circle_filled(e_c, btn_sz * 0.5 * e_fb, e_fill);
     let e_fg = if e_resp.hovered() { Color32::WHITE } else { fg_primary };
-    widgets::paint_icon(&p, Rect::from_center_size(e_c, vec2(11.5, 11.5) * e_fb), Icon::Close, e_fg);
-    if e_resp
+    let e_id = e_resp.id;
+    let e_clicked = e_resp
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Exit fullscreen (Esc)")
-        .clicked()
-    {
+        .clicked();
+    let (e_at, e_step) = widgets::trigger_icon_anim(ui.ctx(), e_id.with("anim"), e_clicked, Icon::Close);
+    widgets::paint_icon_anim(&p, Rect::from_center_size(e_c, vec2(11.5, 11.5) * e_fb), Icon::Close, e_fg, e_at, e_step);
+    if e_clicked {
         *is_fullscreen = false;
     }
 }
@@ -1343,8 +1367,7 @@ pub fn render_fullscreen_view(
     }
     }
 
-    let _ = color_luminance(palette.bg_base);
-    let is_light_bg = false;
+    let is_light_bg = color_luminance(palette.bg_base) > 0.52;
 
     let fg_primary = adaptive_fg(is_light_bg, 255);
     let fg_secondary = adaptive_fg(is_light_bg, 195);
@@ -1735,8 +1758,11 @@ pub fn render_fullscreen_view(
                         }
                         let icon = if track.liked { Icon::HeartFilled } else { Icon::Heart };
                         let col = if track.liked { fg_primary } else if heart.hovered() { fg_primary } else { fg_dim };
-                        widgets::paint_icon(&painter, Rect::from_center_size(heart_c, vec2(18.0, 18.0) * h_fb), icon, col);
-                        if heart.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        let heart_id = heart.id;
+                        let heart_clicked = heart.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                        let (h_at, h_step) = widgets::trigger_icon_anim(ui.ctx(), heart_id.with("anim"), heart_clicked, icon);
+                        widgets::paint_icon_anim(&painter, Rect::from_center_size(heart_c, vec2(18.0, 18.0) * h_fb), icon, col, h_at, h_step);
+                        if heart_clicked {
                             *on_toggle_like = Some(track.id.clone());
                         }
                     });
@@ -1774,10 +1800,10 @@ pub fn render_fullscreen_view(
                 let pr = 24.0 * (1.0 + 0.07 * hov_t - 0.14 * press_t);
                 lp.circle_filled(play_r.center(), pr, fg_primary);
                 widgets::click_ripple(ui, play_resp.id, play_r.center(), 24.0, fg_primary, play_resp.clicked());
-                let p_icon = if is_playing { Icon::Pause } else { Icon::Play };
-                let p_off = if is_playing { 0.0 } else { 2.0 };
-                let isz = 18.0 * (1.0 + 0.06 * hov_t - 0.14 * press_t);
-                widgets::paint_icon(&lp, Rect::from_center_size(play_r.center() + vec2(p_off, 0.0), vec2(isz, isz)), p_icon, play_icon_col);
+                let t_raw = ui.ctx().animate_bool_with_time(play_resp.id.with("fs_lp_morph"), is_playing, 0.22);
+                let pause_t = 1.0 - (1.0 - t_raw.clamp(0.0, 1.0)).powi(3);
+                let isz = 20.0 * (1.0 + 0.06 * hov_t - 0.14 * press_t);
+                widgets::paint_play_pause_morph(&lp, Rect::from_center_size(play_r.center(), vec2(isz, isz)), pause_t, play_icon_col);
                 if play_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     audio.toggle_play();
                 }
@@ -2148,10 +2174,10 @@ pub fn render_fullscreen_view(
     let r = 22.0 * (1.0 + 0.07 * hov_t - 0.14 * press_t);
     painter.circle_filled(play_r.center(), r, fg_primary);
     widgets::click_ripple(ui, play_resp.id, play_r.center(), 22.0, fg_primary, play_resp.clicked());
-    let p_icon = if is_playing { Icon::Pause } else { Icon::Play };
-    let p_off = if is_playing { 0.0 } else { 1.5 };
-    let isz = 17.0 * (1.0 + 0.06 * hov_t - 0.14 * press_t);
-    widgets::paint_icon(&painter, Rect::from_center_size(play_r.center() + vec2(p_off, 0.0), vec2(isz, isz)), p_icon, play_icon_col);
+    let t_raw = ui.ctx().animate_bool_with_time(play_resp.id.with("fs_dk_morph"), is_playing, 0.22);
+    let pause_t = 1.0 - (1.0 - t_raw.clamp(0.0, 1.0)).powi(3);
+    let isz = 19.0 * (1.0 + 0.06 * hov_t - 0.14 * press_t);
+    widgets::paint_play_pause_morph(&painter, Rect::from_center_size(play_r.center(), vec2(isz, isz)), pause_t, play_icon_col);
     if play_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         audio.toggle_play();
     }
@@ -2271,11 +2297,14 @@ fn icon_at(
         ui.painter().circle_filled(center, size * 0.5 * scale, adaptive_fg(is_light_bg, (22.0 * hov_t) as u8));
     }
     widgets::click_ripple(ui, resp.id, center, size * 0.42, hover, resp.clicked());
-    widgets::paint_icon(
+    let (anim_t, step) = widgets::trigger_icon_anim(ui.ctx(), resp.id.with("anim"), resp.clicked(), icon);
+    widgets::paint_icon_anim(
         ui.painter(),
         Rect::from_center_size(center, vec2(size * 0.52 * scale, size * 0.52 * scale)),
         icon,
         widgets::mix(color, hover, hov_t),
+        anim_t,
+        step,
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -2732,8 +2761,21 @@ fn render_mobile_fullscreen(
     if icon_at(ui, pos2(cx - 94.0, ctrl_y), 54.0, Icon::Prev, fg_primary, fg_primary, false, "mob_dock_prev").clicked() {
         *on_prev_next = Some(false);
     }
-    let p_icon = if is_playing { Icon::Pause } else { Icon::Play };
-    if icon_at(ui, pos2(cx, ctrl_y), 68.0, p_icon, fg_primary, fg_primary, false, "mob_dock_play").clicked() {
+    let mob_play_r = Rect::from_center_size(pos2(cx, ctrl_y), vec2(68.0, 68.0));
+    let mob_play_resp = ui.interact(mob_play_r, ui.id().with("mob_dock_play"), Sense::click());
+    let mp_hov = ui.ctx().animate_bool_with_time(mob_play_resp.id.with("hov"), mob_play_resp.hovered(), 0.14);
+    let mp_prs = ui.ctx().animate_bool_with_time(mob_play_resp.id.with("prs"), mob_play_resp.is_pointer_button_down_on(), 0.08);
+    let mp_scale = 1.0 + 0.06 * mp_hov - 0.14 * mp_prs;
+    let mp_t_raw = ui.ctx().animate_bool_with_time(mob_play_resp.id.with("morph"), is_playing, 0.22);
+    let mp_pause_t = 1.0 - (1.0 - mp_t_raw.clamp(0.0, 1.0)).powi(3);
+    widgets::click_ripple(ui, mob_play_resp.id, mob_play_r.center(), 30.0, fg_primary, mob_play_resp.clicked());
+    widgets::paint_play_pause_morph(
+        ui.painter(),
+        Rect::from_center_size(mob_play_r.center(), vec2(36.0 * mp_scale, 36.0 * mp_scale)),
+        mp_pause_t,
+        fg_primary,
+    );
+    if mob_play_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         audio.toggle_play();
     }
     if icon_at(ui, pos2(cx + 94.0, ctrl_y), 54.0, Icon::Next, fg_primary, fg_primary, false, "mob_dock_next").clicked() {
@@ -2986,9 +3028,11 @@ fn render_desktop_synced_lyrics(
                 let g_pos = pos2(gx, line_rect.min.y + ((h - meas.size().y) * 0.5).max(0.0));
                 let edge_f = vertical_clip_fade(g_pos.y, g_pos.y + meas.size().y, rect);
                 if edge_f > 0.02 {
-                    let eff_col = if anim_preset == uphold_core::models::LyricAnimPreset::LightUp && idx > active_idx {
-                        let a_dark = ((142.0 * edge_f).round().clamp(0.0, 255.0)) as u8;
-                        if is_light_bg { Color32::from_rgba_unmultiplied(140, 146, 158, a_dark) } else { Color32::from_rgba_unmultiplied(16, 18, 26, a_dark) }
+                    let eff_col = if anim_preset == uphold_core::models::LyricAnimPreset::LightUp && idx >= active_idx {
+                        let a_dark = ((alpha as f32) * edge_f).round().clamp(0.0, 255.0) as u8;
+                        if is_light_bg { Color32::from_rgba_unmultiplied(128, 128, 132, a_dark) } else { Color32::from_rgba_unmultiplied(16, 18, 26, a_dark.min(148)) }
+                    } else if is_light_bg && idx >= active_idx {
+                        Color32::from_rgba_unmultiplied(128, 128, 132, ((alpha as f32) * edge_f).round().clamp(0.0, 255.0) as u8)
                     } else {
                         adaptive_fg(is_light_bg, ((alpha as f32) * edge_f).round().clamp(0.0, 255.0) as u8)
                     };
@@ -3136,11 +3180,13 @@ fn render_desktop_floating_player_bar(
     }
     let play_r = Rect::from_center_size(pos2(cx, ctrl_y), vec2(36.0, 36.0));
     let play_resp = ui.interact(play_r, ui.id().with("pill_play"), Sense::click());
+    let t_raw = ui.ctx().animate_bool_with_time(play_resp.id.with("pill_morph"), is_playing, 0.22);
+    let pause_t = 1.0 - (1.0 - t_raw.clamp(0.0, 1.0)).powi(3);
     p.circle_filled(play_r.center(), 18.0, fg_primary);
-    widgets::paint_icon(
+    widgets::paint_play_pause_morph(
         &p,
-        Rect::from_center_size(play_r.center() + vec2(if is_playing { 0.0 } else { 1.5 }, 0.0), vec2(14.0, 14.0)),
-        if is_playing { Icon::Pause } else { Icon::Play },
+        Rect::from_center_size(play_r.center(), vec2(15.5, 15.5)),
+        pause_t,
         play_icon_col,
     );
     if play_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -3355,10 +3401,11 @@ fn render_desktop_corner_arc(
     }
 
     let top_y = screen_rect.min.y + 28.0;
+    let is_light_bg = color_luminance(palette.bg_base) > 0.52;
     render_fullscreen_top_controls(
         ui,
         pos2(screen_rect.max.x - 18.0, top_y),
-        false,
+        is_light_bg,
         palette,
         audio,
         is_fullscreen,
@@ -3389,7 +3436,7 @@ fn render_desktop_corner_arc(
         time,
         fg_primary,
         fg_secondary,
-        false,
+        is_light_bg,
         resolved.lyric_blur_strength,
         resolved.center_lyrics,
         "ca_desktop_lyrics",
@@ -3456,7 +3503,7 @@ fn render_desktop_editorial_layout(
     render_fullscreen_top_controls(
         ui,
         pos2(screen_rect.max.x - 18.0, top_y),
-        false,
+        color_luminance(palette.bg_base) > 0.52,
         palette,
         audio,
         is_fullscreen,
@@ -3510,7 +3557,7 @@ fn render_desktop_editorial_layout(
                 time,
                 fg_primary,
                 fg_secondary,
-                false,
+                color_luminance(palette.bg_base) > 0.52,
                 resolved.lyric_blur_strength,
                 true,
                 "min_desktop_lyrics",
@@ -3556,7 +3603,7 @@ fn render_desktop_editorial_layout(
                 time,
                 fg_primary,
                 fg_secondary,
-                false,
+                color_luminance(palette.bg_base) > 0.52,
                 resolved.lyric_blur_strength,
                 resolved.center_lyrics,
                 "poster_desktop_lyrics",
@@ -3623,7 +3670,7 @@ fn render_desktop_custom_freeform(
     render_fullscreen_top_controls(
         ui,
         pos2(screen_rect.max.x - 18.0, top_y),
-        false,
+        color_luminance(palette.bg_base) > 0.52,
         palette,
         audio,
         is_fullscreen,
@@ -3729,7 +3776,7 @@ fn render_desktop_custom_freeform(
             time,
             fg_primary,
             fg_secondary,
-            false,
+            color_luminance(palette.bg_base) > 0.52,
             resolved.lyric_blur_strength,
             custom.center_lyrics,
             "cf_desktop_lyrics",

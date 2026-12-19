@@ -11,7 +11,13 @@ pub(crate) fn icon_at(ui: &Ui, center: Pos2, size: f32, icon: Icon, color: Color
     let sq = crate::liquid_glass::spring_squash(ui, resp.id.with("ia_sq"), resp.is_pointer_button_down_on(), resp.hovered());
     let scale = 1.0 + 0.08 * hov_t - 0.14 * sq.max(0.0);
     if hov_t > 0.01 {
-        ui.painter().circle_filled(center, size * 0.5 * scale, Color32::from_white_alpha((16.0 * hov_t) as u8));
+        let is_dark_fg = (0.299 * hover.r() as f32 + 0.587 * hover.g() as f32 + 0.114 * hover.b() as f32) < 128.0;
+        let hov_fill = if is_dark_fg {
+            Color32::from_black_alpha((16.0 * hov_t) as u8)
+        } else {
+            Color32::from_white_alpha((16.0 * hov_t) as u8)
+        };
+        ui.painter().circle_filled(center, size * 0.5 * scale, hov_fill);
     }
     widgets::click_ripple(ui, resp.id, center, size * 0.42, hover, resp.clicked());
     let (anim_t, step) = widgets::trigger_icon_anim(ui.ctx(), resp.id.with("ia_anim"), resp.clicked(), icon);
@@ -140,7 +146,11 @@ pub fn render_player_bar(
                 *on_open_artist = Some(track.artist.clone());
             }
             let heart_icon = if track.liked { Icon::HeartFilled } else { Icon::Heart };
-            let heart_col = if track.liked { Color32::WHITE } else { palette.text_dim };
+            let heart_col = if track.liked {
+                if palette.is_light() { palette.text_primary } else { Color32::WHITE }
+            } else {
+                palette.text_dim
+            };
             if icon_at(ui, pos2(text_x + text_w + 20.0, cy), 30.0, heart_icon, heart_col, palette.text_primary, "pb_like")
                 .on_hover_text("Like")
                 .clicked()
@@ -227,13 +237,13 @@ pub fn render_player_bar(
     let prev_hov = ui.ctx().animate_bool_with_time(prev_resp.id.with("hov"), prev_resp.hovered(), 0.14);
     let prev_s = 1.0 + 0.08 * prev_hov - 0.12 * prev_sq.max(0.0);
     if prev_hov > 0.01 {
-        painter.circle_filled(prev_c, 17.0 * prev_s, Color32::from_white_alpha((18.0 * prev_hov) as u8));
+        painter.circle_filled(prev_c, 17.0 * prev_s, palette.fg_alpha((18.0 * prev_hov) as u8));
     }
-    widgets::click_ripple(ui, prev_resp.id, prev_c, 15.0, Color32::WHITE, prev_resp.clicked());
+    widgets::click_ripple(ui, prev_resp.id, prev_c, 15.0, palette.text_primary, prev_resp.clicked());
     let prev_id = prev_resp.id;
     let prev_clicked = prev_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Previous").clicked();
     let (prev_at, prev_step) = widgets::trigger_icon_anim(ui.ctx(), prev_id.with("anim"), prev_clicked, Icon::Prev);
-    widgets::paint_icon_anim(&painter, Rect::from_center_size(prev_c, vec2(17.7 * prev_s, 17.7 * prev_s)), Icon::Prev, widgets::mix(palette.text_primary, Color32::WHITE, prev_hov), prev_at, prev_step);
+    widgets::paint_icon_anim(&painter, Rect::from_center_size(prev_c, vec2(17.7 * prev_s, 17.7 * prev_s)), Icon::Prev, widgets::mix(palette.text_primary, palette.accent, prev_hov * 0.25), prev_at, prev_step);
     if prev_clicked {
         *on_prev_next = Some(false);
     }
@@ -244,12 +254,12 @@ pub fn render_player_bar(
         if !palette.is_apple && !palette.is_liquid {
             widgets::radial_glow(&painter, play_c, 28.0 + 6.0 * hov_t, widgets::with_alpha(palette.accent, (32.0 + 28.0 * hov_t) as u8));
         }
-        painter.circle_filled(play_c, r, Color32::WHITE);
+        painter.circle_filled(play_c, r, palette.text_primary);
         widgets::click_ripple(ui, play_resp.id, play_c, 18.5, palette.accent, play_resp.clicked());
         let t_raw = ui.ctx().animate_bool_with_time(play_resp.id.with("pb_morph"), is_playing, 0.22);
         let pause_t = 1.0 - (1.0 - t_raw.clamp(0.0, 1.0)).powi(3);
         let isz = 16.5 * (1.0 + 0.06 * hov_t - 0.12 * play_sq.max(0.0));
-        widgets::paint_play_pause_morph(&painter, Rect::from_center_size(play_c, vec2(isz, isz)), pause_t, Color32::from_rgb(10, 10, 12));
+        widgets::paint_play_pause_morph(&painter, Rect::from_center_size(play_c, vec2(isz, isz)), pause_t, palette.contrast_fg(palette.text_primary));
         if play_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             audio.toggle_play();
         }
@@ -258,13 +268,13 @@ pub fn render_player_bar(
     let next_hov = ui.ctx().animate_bool_with_time(next_resp.id.with("hov"), next_resp.hovered(), 0.14);
     let next_s = 1.0 + 0.08 * next_hov - 0.12 * next_sq.max(0.0);
     if next_hov > 0.01 {
-        painter.circle_filled(next_c, 17.0 * next_s, Color32::from_white_alpha((18.0 * next_hov) as u8));
+        painter.circle_filled(next_c, 17.0 * next_s, palette.fg_alpha((18.0 * next_hov) as u8));
     }
-    widgets::click_ripple(ui, next_resp.id, next_c, 15.0, Color32::WHITE, next_resp.clicked());
+    widgets::click_ripple(ui, next_resp.id, next_c, 15.0, palette.text_primary, next_resp.clicked());
     let next_id = next_resp.id;
     let next_clicked = next_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Next").clicked();
     let (next_at, next_step) = widgets::trigger_icon_anim(ui.ctx(), next_id.with("anim"), next_clicked, Icon::Next);
-    widgets::paint_icon_anim(&painter, Rect::from_center_size(next_c, vec2(17.7 * next_s, 17.7 * next_s)), Icon::Next, widgets::mix(palette.text_primary, Color32::WHITE, next_hov), next_at, next_step);
+    widgets::paint_icon_anim(&painter, Rect::from_center_size(next_c, vec2(17.7 * next_s, 17.7 * next_s)), Icon::Next, widgets::mix(palette.text_primary, palette.accent, next_hov * 0.25), next_at, next_step);
     if next_clicked {
         *on_prev_next = Some(true);
     }
@@ -274,7 +284,7 @@ pub fn render_player_bar(
     let rep_hov = ui.ctx().animate_bool_with_time(rep_resp.id.with("hov"), rep_resp.hovered(), 0.14);
     let rep_s = 1.0 + 0.08 * rep_hov - 0.12 * rep_sq.max(0.0);
     if rep_hov > 0.01 {
-        painter.circle_filled(rep_c, 16.0 * rep_s, Color32::from_white_alpha((18.0 * rep_hov) as u8));
+        painter.circle_filled(rep_c, 16.0 * rep_s, palette.fg_alpha((18.0 * rep_hov) as u8));
     }
     widgets::click_ripple(ui, rep_resp.id, rep_c, 14.0, palette.accent, rep_resp.clicked());
     let rep_id = rep_resp.id;
@@ -345,11 +355,11 @@ pub fn render_player_bar(
     }
     if show_vol_slider {
         x -= 22.0;
-        let vol_rect = Rect::from_min_max(pos2(x - vol_w, cy - 8.0), pos2(x, cy + 8.0));
+        let vol_rect = Rect::from_min_max(pos2(x - vol_w, cy - 14.0), pos2(x, cy + 14.0));
         let mut vol_ui = ui.new_child(egui::UiBuilder::new().max_rect(vol_rect));
         let vol = if status.is_muted { 0.0 } else { status.volume };
         let vol_col = if status.is_muted || status.volume <= 0.01 { palette.text_dim } else { palette.accent };
-        if let Some(v) = widgets::volume_bar(&mut vol_ui, vol_w, vol, vol_col, Color32::from_white_alpha(28)) {
+        if let Some(v) = widgets::volume_bar(&mut vol_ui, vol_w, vol, vol_col, palette.fg_alpha(32)) {
             audio.set_volume(v);
         }
         x -= vol_w + 20.0;
@@ -514,7 +524,11 @@ pub fn render_apple_top_player_bar(
             }
 
             let heart_icon = if track.liked { Icon::HeartFilled } else { Icon::Heart };
-            let heart_col = if track.liked { Color32::WHITE } else { palette.text_dim };
+            let heart_col = if track.liked {
+                if palette.is_light() { palette.text_primary } else { Color32::WHITE }
+            } else {
+                palette.text_dim
+            };
             if icon_at(ui, pos2(lcd_rect.max.x - 18.0, lcd_rect.center().y - 3.0), 24.0, heart_icon, heart_col, palette.text_primary, "ap_like")
                 .on_hover_text("Favorite")
                 .clicked()
@@ -610,11 +624,11 @@ pub fn render_apple_top_player_bar(
     if bar.width() >= 820.0 {
         x -= 20.0;
         let vol_w = if is_compact { 56.0 } else { 76.0 };
-        let vol_rect = Rect::from_min_max(pos2(x - vol_w, cy - 8.0), pos2(x, cy + 8.0));
+        let vol_rect = Rect::from_min_max(pos2(x - vol_w, cy - 14.0), pos2(x, cy + 14.0));
         let mut vol_ui = ui.new_child(egui::UiBuilder::new().max_rect(vol_rect));
         let vol = if status.is_muted { 0.0 } else { status.volume };
         let vol_col = if status.is_muted || status.volume <= 0.01 { palette.text_dim } else { palette.text_secondary };
-        if let Some(v) = widgets::volume_bar(&mut vol_ui, vol_w, vol, vol_col, Color32::from_white_alpha(28)) {
+        if let Some(v) = widgets::volume_bar(&mut vol_ui, vol_w, vol, vol_col, palette.fg_alpha(32)) {
             audio.set_volume(v);
         }
         x -= vol_w + 18.0;

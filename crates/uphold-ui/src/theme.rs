@@ -118,6 +118,27 @@ pub const CURATED_CUSTOM_THEMES: &[CuratedCustomTheme] = &[
 ];
 
 impl ThemePalette {
+    pub fn is_light(&self) -> bool {
+        (0.299 * self.bg_base.r() as f32 + 0.587 * self.bg_base.g() as f32 + 0.114 * self.bg_base.b() as f32) > 140.0
+    }
+
+    pub fn fg_alpha(&self, a: u8) -> Color32 {
+        if self.is_light() {
+            Color32::from_black_alpha(a)
+        } else {
+            Color32::from_white_alpha(a)
+        }
+    }
+
+    pub fn contrast_fg(&self, bg: Color32) -> Color32 {
+        let lum = 0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32;
+        if lum > 150.0 {
+            Color32::from_rgb(12, 12, 16)
+        } else {
+            Color32::WHITE
+        }
+    }
+
     pub fn from_config(appearance: &AppearanceConfig) -> Self {
         let mut pal = if appearance.theme == ThemeMode::Custom {
             let accent = parse_hex_color(&appearance.custom_primary, Color32::from_rgb(139, 92, 246));

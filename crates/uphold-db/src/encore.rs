@@ -299,7 +299,6 @@ pub fn compute_encore_report(
         }
     }
 
-    // Recover all historical plays & track durations from legacy listening_history + tracks
     let mut track_play_counts_seen: HashMap<String, u64> = HashMap::new();
     for qp in &raw_plays {
         *track_play_counts_seen.entry(qp.track_id.clone()).or_insert(0) += 1;
@@ -934,7 +933,6 @@ mod tests {
     fn test_midnight_and_year_boundary_split() {
         let conn = setup_mem_db();
         let offset = FixedOffset::west_opt(5 * 3600).unwrap();
-        // Local 2025-12-31 23:59:30 -> 2026-01-01 00:01:00 (90s total: 30s in 2025, 60s in 2026)
         let s_local = offset.with_ymd_and_hms(2025, 12, 31, 23, 59, 30).unwrap();
         let e_local = offset.with_ymd_and_hms(2026, 1, 1, 0, 1, 0).unwrap();
         let rec = PlaybackIntervalRecord {
@@ -957,7 +955,6 @@ mod tests {
         };
         insert_iv(&conn, &rec);
         insert_qp(&conn, &rec, e_local.with_timezone(&Utc));
-        // Duplicate instance_id must not double-count qualified play
         insert_qp(&conn, &rec, e_local.with_timezone(&Utc));
 
         let now = Utc.with_ymd_and_hms(2026, 3, 1, 12, 0, 0).unwrap();
@@ -968,7 +965,6 @@ mod tests {
         assert_eq!(r2025.total_qualified_plays, 0);
         assert!((r2026.total_listening_sec - 60.0).abs() < 0.01);
         assert_eq!(r2026.total_qualified_plays, 1);
-        // Credited artists split equally (30s each) and Tyler, The Creator stays intact!
         assert_eq!(r2026.top_artists.len(), 2);
         assert!((r2026.top_artists[0].listening_sec - 30.0).abs() < 0.01);
         assert!((r2026.top_artist_share_pct.unwrap() - 50.0).abs() < 0.1);
@@ -1005,7 +1001,6 @@ mod tests {
             insert_iv(&conn, &rec);
             insert_qp(&conn, &rec, e.with_timezone(&Utc));
         }
-        // 2 extra plays on day 12 -> 3 plays on 2026-02-12
         for extra in 0..2 {
             let s = offset.with_ymd_and_hms(2026, 2, 12, 21, extra * 5, 0).unwrap();
             let e = s + Duration::seconds(35);

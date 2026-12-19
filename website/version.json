@@ -1,5 +1,5 @@
 {
-  "version": "1.1.1",
+  "version": "1.1.2",
   "download_url": "https://upld.top/downloads",
-  "notes": "Replaced all desktop icons with a unified 24x24 custom geometric icon system and tailored view-box-locked animations (smooth Play/Pause polygon morph, vertical wrap-around Shuffle, 180-degree Repeat rotation, solid white Heart fill, directional Explore compass, moving Recently Played clock hands, animated sidebar nav icons, 60-degree Settings gear, Download/Copy checkmarks, Lyrics/Queue scroll, and 4-bar EQ sweep)."
+  "notes": "Fixed light-theme Liquid Glass surfaces and shader tinting (no longer darkens light themes or turns the sidebar black), fixed fullscreen lyric/control contrast on light themes across all custom layouts, unplayed lyrics now stay neutral before playback sweeps across them, enabled animated icons and Play/Pause morph in fullscreen mode, centered the volume slider and removed hover badge/glow, and cleaned up comments."
 }

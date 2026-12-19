@@ -284,7 +284,7 @@ impl LiquidGlassMaterial {
             refraction_strength: 1.05,
             roughness: 0.84,
             transparency: 0.90,
-            tint: [0.04, 0.04, 0.05, 0.24],
+            tint: [0.0, 0.0, 0.0, 0.0],
             chromatic_dispersion: 0.24,
             fresnel_intensity: 0.92,
             specular_intensity: 0.88,
@@ -1104,10 +1104,9 @@ void main() {
 
     float frost_w = smoothstep(0.06, 0.32, roughness);
     float dark_lift = smoothstep(0.16, 0.0, bg_lum) * 0.078 * (1.0 - om * 0.45) * frost_w;
-    float bright_t = smoothstep(0.30, 0.94, bg_lum);
-    float lum_atten = mix(1.0, 0.56, bright_t * (0.65 + 0.35 * roughness) * frost_w);
-    body_col = body_col * lum_atten + vec3(dark_lift);
-    body_col = mix(body_col, vec3(0.14, 0.14, 0.16), bright_t * 0.16 * frost_w);
+    float bright_t = smoothstep(0.35, 0.92, bg_lum);
+    body_col = body_col + vec3(dark_lift);
+    body_col = mix(body_col, vec3(1.0), bright_t * 0.08 * frost_w);
 
     if (u_mat_tint.a > 0.001) {
         float tint_mix = u_mat_tint.a * (1.1 - transparency * 0.5);

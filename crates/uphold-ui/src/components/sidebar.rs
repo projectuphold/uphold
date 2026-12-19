@@ -560,10 +560,10 @@ fn nav_item(
             let fnr = ui.ctx().cumulative_pass_nr();
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("sidebar_glass_hover_rel"), (fnr, rect.min.y - scroll_origin_y, sq)));
         } else if !palette.is_liquid && hov_t > 0.01 {
-            ui.painter().rect_filled(rect, 10.0, Color32::from_white_alpha((12.0 * hov_t) as u8));
+            ui.painter().rect_filled(rect, 10.0, palette.fg_alpha((14.0 * hov_t) as u8));
         }
 
-        let icon_col = widgets::mix(widgets::mix(palette.text_secondary, palette.text_primary, hov_t), Color32::WHITE, act_t);
+        let icon_col = widgets::mix(widgets::mix(palette.text_secondary, palette.text_primary, hov_t), palette.text_primary, act_t);
         let text_col = widgets::mix(palette.text_secondary, palette.text_primary, hov_t.max(act_t));
         let shift_x = hov_t * 2.0 * (1.0 - act_t);
         let icon_s = 1.0 - 0.10 * prs_t;

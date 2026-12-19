@@ -1149,7 +1149,13 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32, color: Color32, hover: Co
     let scale = 1.0 + 0.08 * hov_t - 0.16 * press_t;
     let col = mix(color, hover, hov_t);
     if hov_t > 0.01 {
-        ui.painter().circle_filled(rect.center(), size * 0.5 * scale, Color32::from_white_alpha((16.0 * hov_t) as u8));
+        let is_dark_fg = (0.299 * hover.r() as f32 + 0.587 * hover.g() as f32 + 0.114 * hover.b() as f32) < 128.0;
+        let hov_fill = if is_dark_fg {
+            Color32::from_black_alpha((16.0 * hov_t) as u8)
+        } else {
+            Color32::from_white_alpha((16.0 * hov_t) as u8)
+        };
+        ui.painter().circle_filled(rect.center(), size * 0.5 * scale, hov_fill);
     }
     click_ripple(ui, resp.id, rect.center(), size * 0.42, hover, resp.clicked());
     let (anim_t, step) = trigger_icon_anim(ui.ctx(), resp.id.with("ic_anim"), resp.clicked(), icon);
@@ -1387,9 +1393,6 @@ pub fn volume_bar(ui: &mut Ui, width: f32, frac: f32, accent: Color32, track: Co
     if fill_w > 0.5 {
         let filled = Rect::from_min_size(bar.min, vec2(fill_w, h));
         let fill_col = mix(with_alpha(accent, 215), accent, hov_t);
-        if hov_t > 0.1 {
-            p.rect_filled(filled.expand(1.5), h * 0.5 + 1.5, with_alpha(accent, (36.0 * hov_t) as u8));
-        }
         p.rect_filled(filled, h * 0.5, fill_col);
     }
 
@@ -1414,12 +1417,6 @@ pub fn volume_bar(ui: &mut Ui, width: f32, frac: f32, accent: Color32, track: Co
 
     if active {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        let pct_txt = format!("{}%", (f * 100.0).round() as u32);
-        let badge_c = pos2(knob_x.clamp(bar.min.x + 16.0, bar.max.x - 16.0), bar.min.y - 14.0);
-        let badge_r = Rect::from_center_size(badge_c, vec2(34.0, 18.0));
-        p.rect_filled(badge_r, 9.0, Color32::from_rgba_unmultiplied(12, 16, 26, 225));
-        p.rect_stroke(badge_r, 9.0, Stroke::new(1.0_f32, with_alpha(accent, 120)));
-        p.text(badge_r.center(), egui::Align2::CENTER_CENTER, pct_txt, egui::FontId::new(10.0, semibold()), Color32::WHITE);
     }
     out
 }

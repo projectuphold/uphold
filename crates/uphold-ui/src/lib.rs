@@ -3105,7 +3105,8 @@ impl UpholdApp {
         self.mini_actively_interacting = window_focused
             && (user_interacting || (now_time - self.mini_last_interaction_at) < 0.40);
         self.passive_throttle = !user_interacting && !self.is_fullscreen && !self.show_glass_lab && self.pending_monitor_swap == 0;
-        let liquid_animating = palette.is_liquid
+        let liquid_animating = self.config.appearance.theme == uphold_core::models::ThemeMode::Liquid
+            && palette.is_liquid
             && self.config.appearance.animations_enabled
             && !self.config.appearance.eco_mode
             && !simple_mode;
@@ -3462,7 +3463,7 @@ impl UpholdApp {
                     );
                 });
         } else if !fs_fully_open {
-            if palette.is_liquid && !self.config.appearance.eco_mode && !self.config.appearance.simple_mode {
+            if self.config.appearance.theme == uphold_core::models::ThemeMode::Liquid && palette.is_liquid && !self.config.appearance.eco_mode && !self.config.appearance.simple_mode {
                 let bg_painter = ctx.layer_painter(egui::LayerId::background());
                 let bg_time = if self.config.appearance.animations_enabled && !self.config.appearance.eco_mode {
                     ctx.input(|i| i.time)
@@ -3532,7 +3533,7 @@ impl UpholdApp {
                     None
                 };
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new("uphold_active_artist_ambient"), artist_amb));
-                let sb_fill = if palette.is_liquid {
+                let sb_fill = if self.config.appearance.theme == uphold_core::models::ThemeMode::Liquid && palette.is_liquid {
                     egui::Color32::TRANSPARENT
                 } else if let Some(amb) = artist_amb {
                     widgets::mix(palette.bg_surface, amb, 0.20)
@@ -3594,7 +3595,7 @@ impl UpholdApp {
                     egui::TopBottomPanel::bottom("player_panel")
                         .resizable(false)
                         .exact_height(84.0)
-                        .frame(egui::Frame::none().fill(if palette.is_liquid { egui::Color32::TRANSPARENT } else { palette.player_bg }))
+                        .frame(egui::Frame::none().fill(if self.config.appearance.theme == uphold_core::models::ThemeMode::Liquid && palette.is_liquid { egui::Color32::TRANSPARENT } else { palette.player_bg }))
                         .show(ctx, |ui| {
                             let prev_rem_time = self.config.playback.show_remaining_time;
                             render_player_bar(
@@ -3625,7 +3626,7 @@ impl UpholdApp {
                 egui::SidePanel::right("queue_drawer")
                     .resizable(false)
                     .exact_width(310.0)
-                    .frame(egui::Frame::none().fill(if palette.is_liquid { egui::Color32::TRANSPARENT } else { palette.bg_surface }))
+                    .frame(egui::Frame::none().fill(if self.config.appearance.theme == uphold_core::models::ThemeMode::Liquid && palette.is_liquid { egui::Color32::TRANSPARENT } else { palette.bg_surface }))
                     .show(ctx, |ui| {
                         render_queue_drawer(
                             ui,
@@ -3643,7 +3644,7 @@ impl UpholdApp {
                 egui::SidePanel::right("lyrics_drawer")
                     .resizable(false)
                     .exact_width(320.0)
-                    .frame(egui::Frame::none().fill(if palette.is_liquid { egui::Color32::TRANSPARENT } else { palette.bg_surface }))
+                    .frame(egui::Frame::none().fill(if self.config.appearance.theme == uphold_core::models::ThemeMode::Liquid && palette.is_liquid { egui::Color32::TRANSPARENT } else { palette.bg_surface }))
                     .show(ctx, |ui| {
                         let display_lyrics = compute_display_lyrics(&self.lyrics, &self.config.playback);
                         render_inline_lyrics_drawer(ui, &mut self.audio, &display_lyrics, &palette, &mut self.show_lyrics_drawer);
@@ -3654,7 +3655,7 @@ impl UpholdApp {
             egui::CentralPanel::default()
                 .frame(
                     egui::Frame::none()
-                        .fill(if palette.is_liquid {
+                        .fill(if self.config.appearance.theme == uphold_core::models::ThemeMode::Liquid && palette.is_liquid {
                             egui::Color32::TRANSPARENT
                         } else if is_mobile {
                             mobile_theme.canvas
@@ -7823,7 +7824,7 @@ fn render_inline_lyrics_drawer(
             ui.add_space(12.0);
             let (close_r, close_resp) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), egui::Sense::click());
             if close_resp.hovered() {
-                ui.painter().circle_filled(close_r.center(), 13.0, Color32::from_white_alpha(18));
+                ui.painter().circle_filled(close_r.center(), 13.0, palette.fg_alpha(18));
             }
             widgets::paint_icon(ui.painter(), egui::Rect::from_center_size(close_r.center(), Vec2::new(11.0, 11.0)), widgets::Icon::Close, palette.text_secondary);
             if close_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -7868,7 +7869,7 @@ fn render_inline_lyrics_drawer(
 
             let active_idx = lyrics.lines.iter().rposition(|l| l.time_sec <= status.position_sec);
             let _is_playing = status.state == uphold_audio::PlaybackState::Playing;
-            let is_light_bg = palette.text_primary.r() < 128;
+            let is_light_bg = palette.is_light();
             for (i, line) in lyrics.lines.iter().enumerate() {
                 let is_active = active_idx == Some(i);
                 let color = if is_active {

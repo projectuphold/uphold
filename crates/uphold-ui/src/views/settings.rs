@@ -309,7 +309,8 @@ pub fn render_settings_view(
                     false,
                     0.0,
                 );
-                ui.painter().rect_filled(rail_rect, 22.0, Color32::from_rgba_unmultiplied(10, 15, 30, 82));
+                let rail_tint = if palette.is_light() { 150 } else { 82 };
+                ui.painter().rect_filled(rail_rect, 22.0, widgets::with_alpha(palette.bg_surface, rail_tint));
             } else {
                 let rail_fill = if palette.is_apple {
                     palette.bg_card
@@ -874,8 +875,9 @@ fn render_settings_body(
                                     sq.max(0.0),
                                 );
                             } else {
-                                ui.painter().rect_filled(rr, 15.0, Color32::from_rgba_unmultiplied(12, 18, 34, 72));
-                                ui.painter().rect_stroke(rr, 15.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(210, 236, 255, 32)));
+                                let tile_a = if palette.is_light() { 150 } else { 72 };
+                                ui.painter().rect_filled(rr, 15.0, widgets::with_alpha(palette.bg_card, tile_a));
+                                ui.painter().rect_stroke(rr, 15.0, Stroke::new(1.0_f32, palette.fg_alpha(32)));
                             }
                             if is_sel {
                                 ui.painter().rect_filled(rr, 15.0, widgets::with_alpha(palette.accent, 34));
@@ -2359,7 +2361,8 @@ fn settings_card(
                     false,
                     0.0,
                 );
-                ui.painter().rect_filled(bg_r, rounding, Color32::from_rgba_unmultiplied(10, 14, 28, 72));
+                let card_tint = if palette.is_light() { 155 } else { 72 };
+                ui.painter().rect_filled(bg_r, rounding, widgets::with_alpha(palette.bg_card, card_tint));
             }
             ui.set_width(inner_w);
             ui.set_max_width(inner_w);
@@ -2372,7 +2375,11 @@ fn sub_panel(ui: &mut Ui, width: f32, palette: &ThemePalette, content: impl FnOn
     let pad = 14.0;
     let sw = (width - pad * 2.0).max(140.0);
     egui::Frame::none()
-        .fill(if palette.is_liquid { Color32::from_rgba_unmultiplied(8, 12, 24, 96) } else { Color32::from_white_alpha(7) })
+        .fill(if palette.is_liquid {
+            widgets::with_alpha(palette.bg_card, if palette.is_light() { 160 } else { 96 })
+        } else {
+            palette.fg_alpha(12)
+        })
         .stroke(Stroke::NONE)
         .rounding(14.0)
         .inner_margin(egui::Margin::same(pad))
@@ -2395,16 +2402,8 @@ fn version_badge(ui: &mut Ui, palette: &ThemePalette) {
     let lbl = format!("v{}", CURRENT_VERSION);
     let tw = ui.fonts(|f| f.layout_no_wrap(lbl.clone(), FontId::new(11.0, widgets::semibold()), palette.accent).size().x);
     let (r, _) = ui.allocate_exact_size(vec2(tw + 16.0, 22.0), Sense::hover());
-    let fill = if palette.is_liquid {
-        Color32::from_rgba_unmultiplied(12, 20, 40, 165)
-    } else {
-        widgets::with_alpha(palette.accent, 34)
-    };
-    let tc = if palette.is_liquid {
-        Color32::from_rgb(215, 245, 255)
-    } else {
-        palette.accent
-    };
+    let fill = widgets::with_alpha(palette.accent, if palette.is_light() { 32 } else { 38 });
+    let tc = palette.accent;
     ui.painter().rect_filled(r, 11.0, fill);
     ui.painter().rect_stroke(r, 11.0, Stroke::new(1.0_f32, widgets::with_alpha(palette.accent, 110)));
     ui.painter().text(r.center(), Align2::CENTER_CENTER, lbl, FontId::new(11.0, widgets::semibold()), tc);
@@ -2421,9 +2420,10 @@ fn search_input_box(ui: &mut Ui, width: f32, query: &mut String, palette: &Theme
             false,
             0.0,
         );
-        ui.painter().rect_filled(r, 18.0, Color32::from_rgba_unmultiplied(10, 15, 28, 70));
+        let srch_tint = if palette.is_light() { 160 } else { 70 };
+        ui.painter().rect_filled(r, 18.0, widgets::with_alpha(palette.bg_card, srch_tint));
     } else {
-        ui.painter().rect_filled(r, 12.0, Color32::from_white_alpha(12));
+        ui.painter().rect_filled(r, 12.0, palette.fg_alpha(12));
         ui.painter().rect_stroke(r, 12.0, Stroke::new(1.0_f32, palette.border));
     }
     widgets::paint_icon(
@@ -2791,9 +2791,10 @@ fn glass_text_field(
             false,
             0.0,
         );
-        ui.painter().rect_filled(r, 12.0, Color32::from_rgba_unmultiplied(10, 14, 28, 72));
+        let inp_tint = if palette.is_light() { 160 } else { 72 };
+        ui.painter().rect_filled(r, 12.0, widgets::with_alpha(palette.bg_card, inp_tint));
     } else {
-        ui.painter().rect_filled(r, 11.0, Color32::from_white_alpha(12));
+        ui.painter().rect_filled(r, 11.0, palette.fg_alpha(12));
         ui.painter().rect_stroke(r, 11.0, Stroke::new(1.0_f32, palette.border));
     }
     let resp = ui.put(
